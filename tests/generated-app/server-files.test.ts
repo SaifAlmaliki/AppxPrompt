@@ -402,3 +402,38 @@ describe("server/auth.ts", () => {
     expect((await auth.requireCaller(request("Bearer t"))).id).toBe("u1")
   })
 })
+
+describe("cloudhike sign-up from a screen", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("uses the email name when the screen signs up without one", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ token: "t", user: { id: "u1", email: "idraq.ai@gmail.com", name: "idraq.ai" } }))
+    vi.stubGlobal("fetch", fetchMock)
+    const stored: Record<string, string> = {}
+    const asyncStorage = {
+      __esModule: true,
+      default: {
+        getItem: async (key: string) => stored[key] ?? null,
+        setItem: async (key: string, value: string) => {
+          stored[key] = value
+        },
+        removeItem: async (key: string) => {
+          delete stored[key]
+        },
+      },
+    }
+    const code = file(generatedAppFiles(planWithBackend, sandbox), "lib/backend/cloudhike.ts")
+    const { createCloudHikeProvider } = load(code, { "@react-native-async-storage/async-storage": asyncStorage })
+    const provider = createCloudHikeProvider({ apiUrl: "https://x/api", authUrl: "https://auth.example.com", authKey: "pk_test" })
+
+    const user = await provider.auth.signUp("  idraq.ai@gmail.com  ", "password1")
+
+    expect(user).toMatchObject({ id: "u1", email: "idraq.ai@gmail.com", name: "idraq.ai" })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe("https://auth.example.com/sign-up/email")
+    expect(JSON.parse(init.body)).toEqual({ name: "idraq.ai", email: "idraq.ai@gmail.com", password: "password1" })
+    expect(init.headers["x-api-key"]).toBe("pk_test")
+  })
+})

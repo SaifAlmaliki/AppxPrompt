@@ -161,7 +161,7 @@ export type AuthUser = { id: string; email: string; name: string };
 export interface Auth {
   getUser(): Promise<AuthUser | null>;
   signIn(email: string, password: string): Promise<AuthUser>;
-  signUp(email: string, password: string, name: string): Promise<AuthUser>;
+  signUp(email: string, password: string, name?: string): Promise<AuthUser>;
   signOut(): Promise<void>;
   subscribe(listener: (user: AuthUser | null) => void): () => void;
 }
@@ -534,18 +534,26 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
     name: user.name || user.email.split("@")[0],
   });
 
+  // Screens often sign up with just an email. An omitted name is the part before @,
+  // the same as the on-device accounts, and must never be trimmed while missing.
+  function text(value: unknown) {
+    return typeof value === "string" ? value.trim() : "";
+  }
+
   const auth: Auth = {
     async getUser() {
       const stored = await AsyncStorage.getItem(USER_KEY);
       return stored ? (JSON.parse(stored) as AuthUser) : null;
     },
     async signIn(email, password) {
-      const { token, user } = await authRequest("/sign-in/email", { method: "POST", body: { email: email.trim(), password } });
+      const { token, user } = await authRequest("/sign-in/email", { method: "POST", body: { email: text(email), password } });
       await setSession(token, toUser(user));
       return toUser(user);
     },
     async signUp(email, password, name) {
-      const { token, user } = await authRequest("/sign-up/email", { method: "POST", body: { name: name.trim(), email: email.trim(), password } });
+      const address = text(email);
+      const displayName = text(name) || address.split("@")[0] || "Account";
+      const { token, user } = await authRequest("/sign-up/email", { method: "POST", body: { name: displayName, email: address, password } });
       await setSession(token, toUser(user));
       return toUser(user);
     },
