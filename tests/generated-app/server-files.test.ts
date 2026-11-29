@@ -409,7 +409,7 @@ describe("cloudhike sign-up from a screen", () => {
   })
 
   it("uses the email name when the screen signs up without one", async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ token: "t", user: { id: "u1", email: "idraq.ai@gmail.com", name: "idraq.ai" } }))
+    const fetchMock: ReturnType<typeof vi.fn> = vi.fn(async () => jsonResponse({ token: "t", user: { id: "u1", email: "idraq.ai@gmail.com", name: "idraq.ai" } }))
     vi.stubGlobal("fetch", fetchMock)
     const stored: Record<string, string> = {}
     const asyncStorage = {
