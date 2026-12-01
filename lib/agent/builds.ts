@@ -225,7 +225,10 @@ async function reconcileBuild(buildId: string) {
   const stalled = job?.status === "succeeded" && Date.now() - build.updatedAt.getTime() > STALLED_MS
   if (job?.status === "failed" || job?.status === "cancelled" || stalled) {
     console.error(`Build ${buildId}: job ${job.id} ended as ${job.status}`, job.error)
-    await failBuild(buildId, "buildStopped", build.jobId)
+    // Every reader of the build reconciles, so another may fail it first. That one saves the events this reader goes on to follow.
+    await failBuild(buildId, "buildStopped", build.jobId).catch((error) => {
+      if (!(error instanceof BuildLostError)) throw error
+    })
   }
   return true
 }
