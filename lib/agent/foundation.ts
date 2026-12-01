@@ -131,10 +131,10 @@ function keepExistingFields(next: DataCollection, current: DataCollection | unde
  * its sample records. A failure here doesn't stop the build. It falls back to
  * themes worked out from the plan's colors, and screens start with no records.
  */
-export async function generateFoundation(plan: AppPlan) {
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+export async function generateFoundation(plan: AppPlan, { signal }: { signal?: AbortSignal } = {}) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS && !signal?.aborted; attempt++) {
     try {
-      const result = await run(foundationAgent, foundationPrompt(plan))
+      const result = await run(foundationAgent, foundationPrompt(plan), { signal })
       const text = String(result.finalOutput ?? "")
       const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)
       const foundation = foundationSchema.parse(JSON.parse(json))
@@ -154,11 +154,11 @@ export async function generateFoundation(plan: AppPlan) {
  * so none are dropped. A failure doesn't stop the build: they stay as they are,
  * and new screens are built on those.
  */
-export async function changeCollections(plan: AppPlan, change: string): Promise<DataCollection[]> {
+export async function changeCollections(plan: AppPlan, change: string, { signal }: { signal?: AbortSignal } = {}): Promise<DataCollection[]> {
   const current = plan.collections ?? []
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS && !signal?.aborted; attempt++) {
     try {
-      const result = await run(dataChangeAgent, dataChangePrompt(plan, change))
+      const result = await run(dataChangeAgent, dataChangePrompt(plan, change), { signal })
       const text = String(result.finalOutput ?? "")
       const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)
       const { collections } = foundationSchema.pick({ collections: true }).parse(JSON.parse(json))

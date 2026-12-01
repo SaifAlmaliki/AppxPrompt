@@ -57,13 +57,13 @@ function checkLibrary(components: AppComponent[]) {
  * build: it keeps the components that came out right, which may be none, and
  * screens draw the rest themselves.
  */
-export async function generateComponents(plan: AppPlan): Promise<AppComponent[]> {
+export async function generateComponents(plan: AppPlan, { signal }: { signal?: AbortSignal } = {}): Promise<AppComponent[]> {
   const prompt = user(componentLibraryPrompt(plan))
   let input: AgentInputItem[] = [prompt]
   let best: AppComponent[] = []
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS && !signal?.aborted; attempt++) {
     try {
-      const result = await run(libraryAgent, input)
+      const result = await run(libraryAgent, input, { signal })
       const text = String(result.finalOutput ?? "")
       const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)
       const { accepted, problems } = checkLibrary(librarySchema.parse(JSON.parse(json)).components)
@@ -89,7 +89,8 @@ export async function writeComponent(
   plan: AppPlan,
   component: Pick<AppComponent, "name" | "purpose">,
   current: string | null,
-  request: string
+  request: string,
+  { signal }: { signal?: AbortSignal } = {}
 ) {
   const library = plan.components ?? []
   const position = library.findIndex((other) => other.name === component.name)
@@ -97,9 +98,9 @@ export async function writeComponent(
   const prompt = user(componentPrompt({ plan, component, earlier, current, request }))
 
   let input: AgentInputItem[] = [prompt]
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS && !signal?.aborted; attempt++) {
     try {
-      const result = await run(componentAgent, input)
+      const result = await run(componentAgent, input, { signal })
       const code = `${visibleCode(String(result.finalOutput ?? "")).trim()}\n`
       const problems = componentProblems(code, component.name, earlier.map((other) => other.name), `${current ?? ""}\n${request}`)
       if (problems.length === 0) return code

@@ -43,9 +43,20 @@ const builderAgent = new Agent({
 })
 
 // A step runs for as long as Jobs allows, but never past the route's own 300 seconds (app/api/jobs/build-step).
-// A function's try and fixes stay within what is left of it, less a margin to answer.
+// Its work stops a margin before that, so the step still answers. A step Jobs cuts off is run again from scratch.
 const STEP_MARGIN_MS = 15_000
-const SERVER_STEP_BUDGET_MS = Math.min(jobTimeoutSeconds(), 300) * 1000 - STEP_MARGIN_MS
+const STEP_BUDGET_MS = Math.min(jobTimeoutSeconds(), 300) * 1000 - STEP_MARGIN_MS
+
+type StepTime = { signal: AbortSignal; timeLeftMs: () => number }
+
+/** A step's time: its signal stops the work when the time is up or another execution takes over. */
+export function stepTime(log: Pick<BuildLog, "signal">, budgetMs = STEP_BUDGET_MS): StepTime {
+  const endsAt = Date.now() + budgetMs
+  return {
+    signal: AbortSignal.any([log.signal, AbortSignal.timeout(Math.max(budgetMs, 0))]),
+    timeLeftMs: () => endsAt - Date.now(),
+  }
+}
 
 /** The sentence about each function built since `since` that failed its test, or an empty string. Earlier failures stay on the Code tab. */
 export function selfTestNote(
@@ -146,7 +157,14 @@ export function changesSummary({ added, updated, removed, failed = [] }: Pending
 }
 
 /** Writes one server function or agent route, and checks it. A route that can't be written is marked failed, so the build carries on. */
-async function buildServerRouteStep(log: BuildLog, project: Project, plan: AppPlan, route: PlannedServerRoute, serverRows: ServerRoute[]) {
+async function buildServerRouteStep(
+  log: BuildLog,
+  { signal, timeLeftMs }: StepTime,
+  project: Project,
+  plan: AppPlan,
+  route: PlannedServerRoute,
+  serverRows: ServerRoute[]
+) {
   const row = serverRows.find((candidate) => candidate.path === route.path)!
   const requests = plan.pendingChanges?.serverRoutes
   const queued = requests !== undefined && Object.hasOwn(requests, route.path)
@@ -154,9 +172,6 @@ async function buildServerRouteStep(log: BuildLog, project: Project, plan: AppPl
   const writing = await setServerRouteStatus(project.id, route.path, "generating")
   log.emit({ type: "server-route", route: toProjectServerRoute({ ...writing, code: null }) })
   log.emit(statusEvent("writingServerFunction", { name: route.purpose }))
-
-  const stepEndsAt = Date.now() + SERVER_STEP_BUDGET_MS
-  const timeLeftMs = () => stepEndsAt - Date.now()
 
   /** Saves the code where the sandbox reads it, and calls the route once. Free: no credits are used. */
   const tryRoute = async (code: string, testBody: Record<string, unknown>) => {
@@ -190,7 +205,7 @@ async function buildServerRouteStep(log: BuildLog, project: Project, plan: AppPl
         dataHosts: serverAllowedHosts(plan, []),
       },
       {
-        signal: log.signal,
+        signal,
         saveHelper: async (path, purpose, code) => {
           await saveServerHelper(project.id, path, purpose, code)
         },
@@ -227,12 +242,14 @@ export async function runBuildStep(log: BuildLog, project: Project): Promise<boo
   // Runs from CloudHike Jobs, with no request, so the chat language of the project words what's said.
   const locale = chatLocale(project)
   const t = translatorFor(locale, "agentMessages")
+  const time = stepTime(log)
+  const { signal, timeLeftMs } = time
 
   if (!plan.themePackage || !plan.collections) {
     log.emit(statusEvent("designingFoundation"))
-    const foundation = await generateFoundation(plan)
+    const foundation = await generateFoundation(plan, { signal })
     if (hasGeneratedImages(foundation.collections)) log.emit(statusEvent("generatingAppImages"))
-    const next = { ...plan, ...foundation, collections: await fillGeneratedImages(project.id, foundation.collections) }
+    const next = { ...plan, ...foundation, collections: await fillGeneratedImages(project.id, foundation.collections, timeLeftMs()) }
     await log.flush()
     await db.update(projects).set({ plan: next }).where(eq(projects.id, project.id))
     log.emit({ type: "plan", plan: next })
@@ -242,7 +259,7 @@ export async function runBuildStep(log: BuildLog, project: Project): Promise<boo
   const changes = plan.pendingChanges
   if (changes?.data) {
     log.emit(statusEvent("updatingData"))
-    const collections = await fillGeneratedImages(project.id, await changeCollections(plan, changes.data))
+    const collections = await fillGeneratedImages(project.id, await changeCollections(plan, changes.data, { signal }), timeLeftMs())
     await log.flush()
     const next = await mergePlan(project.id, { collections, pendingChanges: { ...changes, data: null } })
     log.emit({ type: "plan", plan: next })
@@ -259,7 +276,7 @@ export async function runBuildStep(log: BuildLog, project: Project): Promise<boo
   // Apps built before shared components existed keep their screens as they are.
   if (!plan.components && !rows.some((row) => row.code)) {
     log.emit(statusEvent("buildingComponents"))
-    const components = await fillGeneratedImages(project.id, await generateComponents(plan))
+    const components = await fillGeneratedImages(project.id, await generateComponents(plan, { signal }), timeLeftMs())
     await log.flush()
     const next = await mergePlan(project.id, { components })
     log.emit({ type: "plan", plan: next })
@@ -273,7 +290,11 @@ export async function runBuildStep(log: BuildLog, project: Project): Promise<boo
     const library = plan.components ?? []
     const current = library.find((component) => component.name === name)
     log.emit(statusEvent("updatingComponent", { name: componentLabel(name) }))
-    const code = await fillGeneratedImages(project.id, await writeComponent(plan, { name, purpose }, current?.code ?? null, request))
+    const code = await fillGeneratedImages(
+      project.id,
+      await writeComponent(plan, { name, purpose }, current?.code ?? null, request, { signal }),
+      timeLeftMs()
+    )
     await log.flush()
     const { [name]: _done, ...waiting } = changes.components!
     const next = await mergePlan(project.id, {
@@ -296,7 +317,7 @@ export async function runBuildStep(log: BuildLog, project: Project): Promise<boo
   const serverRows = await ifIntegrations(() => listServerRoutes(project.id))
   const route = nextServerRoute(plan.serverRoutes ?? [], serverRows)
   if (route) {
-    await buildServerRouteStep(log, project, plan, route, serverRows)
+    await buildServerRouteStep(log, time, project, plan, route, serverRows)
     return true
   }
 
@@ -321,7 +342,7 @@ export async function runBuildStep(log: BuildLog, project: Project): Promise<boo
 
     /** Streams one attempt at the file to the client and returns the finished code. */
     const generate = async (input: AgentInputItem[], status: AgentEvent) => {
-      const result = await run(builderAgent, input, { stream: true, signal: log.signal })
+      const result = await run(builderAgent, input, { stream: true, signal })
       let raw = ""
       let shown = ""
       for await (const event of result) {
@@ -334,8 +355,10 @@ export async function runBuildStep(log: BuildLog, project: Project): Promise<boo
           shown = next
         }
       }
+      // A stopped stream ends without an error, so a screen cut off here is never taken as finished.
+      signal.throwIfAborted()
       await result.completed
-      log.signal.throwIfAborted()
+      signal.throwIfAborted()
       return `${visibleCode(raw).trim()}\n`
     }
 
@@ -379,7 +402,7 @@ export async function runBuildStep(log: BuildLog, project: Project): Promise<boo
       if (fatal) throw new Error(fatal)
 
       if (hasGeneratedImages(code)) log.emit(statusEvent("generatingScreenImages", { name: screen.name }))
-      code = await fillGeneratedImages(project.id, code)
+      code = await fillGeneratedImages(project.id, code, timeLeftMs())
 
       // Stops here if a newer execution took over, so it can't overwrite that one's screen.
       await log.flush()

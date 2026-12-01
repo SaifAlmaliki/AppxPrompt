@@ -226,9 +226,9 @@ export function hasGeneratedImages(value: unknown) {
  * `value`, which is code or data the agent wrote, with its generation urls moved to the
  * project's folder and ready to show. The file name comes from the prompt as well, so a
  * rewrite of a screen keeps its image, and one image is never mistaken for another. An image
- * that can't be made gets a placeholder, so a build never fails or shows a broken image over it.
+ * that can't be made in `timeoutMs` gets a placeholder, so a build never fails or shows a broken image over it.
  */
-export async function fillGeneratedImages<T>(projectId: string, value: T): Promise<T> {
+export async function fillGeneratedImages<T>(projectId: string, value: T, timeoutMs = BUILD_AI_TIMEOUT_MS): Promise<T> {
   if (!hasGeneratedImages(value)) return value
   const written = new Map<string, { prompt: string; name: string }>()
   mapStrings(value, (text) =>
@@ -244,7 +244,7 @@ export async function fillGeneratedImages<T>(projectId: string, value: T): Promi
       try {
         const hash = createHash("sha1").update(cleanPrompt(prompt)).digest("hex").slice(0, 8)
         const slug = name.split("/").pop()!.replace(/\.\w+$/, "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 40)
-        finished.set(url, await prepareGeneratedImage(projectId, prompt, `${slug}-${hash}`, BUILD_AI_TIMEOUT_MS))
+        finished.set(url, await prepareGeneratedImage(projectId, prompt, `${slug}-${hash}`, Math.min(timeoutMs, BUILD_AI_TIMEOUT_MS)))
       } catch (cause) {
         console.error(`Generating an image for a build failed: "${prompt}"`, cause)
       }
