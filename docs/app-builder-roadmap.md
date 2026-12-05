@@ -166,7 +166,7 @@
   - the next load of `/` took 0.46 s, and an open of a running VM 0.76 s
 
   Phase 1 measured 3.19 s to healthy. Everything is still well under the 20-second target.
-- **Hand check** (2026-12-05, headless Chromium with axe-core against the launcher on the sample site). It covered the six directions plus editorial in dark mode, bold-modern on the unpaired Signal theme, warm-organic in Arabic, refined-luxury on Velvet and bold-modern on Acid. All five pages were screenshotted at 390, 834 and 1280 px. The final pass found:
+- **Hand check** (2026-12-05, headless Chromium against the launcher running locally on the sample site). axe-core replaced the Lighthouse accessibility audit, and the Next.js "N" indicator was checked on that local launcher with the template's own `next.config.ts`, not in a VM framed by the workspace. It covered the six directions plus editorial in dark mode, bold-modern on the unpaired Signal theme, warm-organic in Arabic, refined-luxury on Velvet and bold-modern on Acid. All five pages were screenshotted at 390, 834 and 1280 px. The final pass found:
   - no horizontal scroll at 360, 390, 834 or 1280
   - one `h1` and no skipped levels on every page
   - no serious or critical axe findings
@@ -185,10 +185,10 @@
   - pressed outline and ghost buttons, range days and the dark-mode theme toggle that looked the same as hover
   - Velvet's primary and accent reading as one colour
   - five stock Tailwind colours
+
+  The review then found HeroMedia's panel losing its column from lg up. Its `lg:col-span-7` reset the start that `md:col-start-1` had set, because Tailwind 4's `col-span-N` is `span N / span N`. The panel moved into a new column beside the photo and squeezed the 12 columns, on the Book page of every direction at 1280 px. It now restates `lg:col-start-1`, and a test checks every section for a span that drops a start set below it. Next also has no fallback metrics for Atkinson Hyperlegible Next, and logged a font-override warning on every compile of a calm-clinical site. Such faces now load with `adjustFontFallback: false` and a generic `fallback`, which silences both webpack and Turbopack.
 - **Follow-ups.**
   - Pricing's narrow action column wraps a long button label onto two lines at 1280 px.
-  - HeroMedia without a photo shows an empty tinted block.
-  - Next has no fallback metrics for Atkinson Hyperlegible Next, so calm-clinical sites log a font-override warning and shift a little when the font loads.
   - The feature quote is still very large on long quotes at lg.
 
 ## Remaining
