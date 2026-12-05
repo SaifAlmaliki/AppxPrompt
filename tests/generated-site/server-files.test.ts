@@ -211,7 +211,9 @@ describe("siteHostsFile", () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://x.com; script-src *")
     expect(JSON.parse(siteHostsFile()).frameAncestors).toEqual([])
     for (const bad of [
-      "http://localhost:3000",
+      "http://example.com",
+      "http://localhost.evil.com:3000",
+      "http://user:pass@localhost:3000",
       "https://x.com;script-src",
       "https://x.com,https://evil.com",
       "https://'unsafe-inline'",
@@ -225,11 +227,23 @@ describe("siteHostsFile", () => {
     }
   })
 
-  it("is empty with nothing set, as when AppxPrompt runs locally over http", () => {
+  it("is empty with nothing set", () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", undefined)
     vi.stubEnv("IMAGEKIT_URL_ENDPOINT", undefined)
     expect(siteHostsFile()).toBe(`{\n  "connect": [],\n  "frameAncestors": [],\n  "images": []\n}\n`)
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://LOCALHOST:8443/path?q=1")
     expect(JSON.parse(siteHostsFile()).connect).toEqual(["https://localhost:8443"])
+  })
+
+  it("lets a local AppxPrompt over http frame the preview, and nothing else", () => {
+    vi.stubEnv("IMAGEKIT_URL_ENDPOINT", undefined)
+    for (const [url, origin] of [
+      ["http://localhost:3000/", "http://localhost:3000"],
+      ["http://127.0.0.1:3000", "http://127.0.0.1:3000"],
+      ["http://LOCALHOST", "http://localhost"],
+    ]) {
+      vi.stubEnv("NEXT_PUBLIC_APP_URL", url)
+      expect(JSON.parse(siteHostsFile()), url).toEqual({ connect: [], frameAncestors: [origin], images: [] })
+    }
   })
 })

@@ -68,6 +68,43 @@
   },
   "overrides": [
     {
+      "includes": [
+        "app/globals.css",
+        "app/icon.svg",
+        "app/layout.tsx",
+        "app/not-found.tsx",
+        "app/opengraph-image.tsx",
+        "app/robots.ts",
+        "app/sitemap.ts",
+        "lib/env.ts",
+        "lib/fonts.ts",
+        "lib/site-config.ts",
+        "lib/site-hosts.json",
+        "lib/types.ts",
+        "server/http.ts",
+        "app/(marketing)/layout.tsx",
+        "app/(marketing)/loading.tsx",
+        "app/(marketing)/error.tsx",
+        "app/(marketing)/not-found.tsx",
+        "app/(app)/layout.tsx",
+        "app/(app)/loading.tsx",
+        "app/(app)/error.tsx",
+        "app/(app)/not-found.tsx",
+        "app/(admin)/layout.tsx",
+        "app/(admin)/loading.tsx",
+        "app/(admin)/error.tsx",
+        "app/(admin)/not-found.tsx",
+        "lib/backend/**",
+        "lib/schemas/**"
+      ],
+      "formatter": {
+        "enabled": false
+      },
+      "assist": {
+        "enabled": false
+      }
+    },
+    {
       "includes": ["proxy.ts", "appx/**"],
       "formatter": {
         "lineWidth": 130
@@ -94,6 +131,16 @@
         "rules": {
           "suspicious": {
             "noControlCharactersInRegex": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["app/globals.css"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noImportantStyles": "off"
           }
         }
       }

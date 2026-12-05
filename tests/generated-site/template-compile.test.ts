@@ -1,0 +1,182 @@
+// Generated files must compile inside the real site template: TypeScript with the template's own compiler and
+// packages, and every stylesheet with the template's Tailwind. Needs `npm install` in site-template/.
+
+import { execFile } from "node:child_process"
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { createRequire } from "node:module"
+import { tmpdir } from "node:os"
+import { dirname, join, relative, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { promisify } from "node:util"
+
+import { afterAll, describe, expect, it } from "vitest"
+
+import { DESIGN_DIRECTIONS, DIRECTION_IDS } from "@/lib/generated-site/directions"
+import type { SiteFile } from "@/lib/generated-site/files"
+import { siteFontsFile } from "@/lib/generated-site/generate/fonts"
+import { siteGlobalsCss } from "@/lib/generated-site/generate/tokens"
+import { generatedSiteFiles } from "@/lib/generated-site/site-files"
+import type { SitePlan } from "@/lib/site-protocol"
+
+import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
+
+const TEMPLATE = resolve("site-template")
+const fromTemplate = createRequire(join(TEMPLATE, "package.json"))
+const run = promisify(execFile)
+
+// The shell files that use kit and section components the template doesn't have yet. Each one compiles here once
+// its components exist; until then scripts/sample-site.mjs check (Task 12) covers them.
+const NEEDS_KIT = new Set([
+  "app/layout.tsx",
+  "app/not-found.tsx",
+  "app/(marketing)/layout.tsx",
+  "app/(app)/layout.tsx",
+  "app/(admin)/layout.tsx",
+  "app/(marketing)/loading.tsx",
+  "app/(app)/loading.tsx",
+  "app/(admin)/loading.tsx",
+])
+
+const RESOLVE = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]
+
+/** The files whose `@/` imports all resolve among the generated files or the template's own. */
+function compilable(files: SiteFile[]): { kept: SiteFile[]; skipped: string[] } {
+  let kept = files
+  for (;;) {
+    const paths = new Set(kept.map((file) => file.path))
+    const resolves = (specifier: string) =>
+      RESOLVE.some((extension) => {
+        const path = specifier.slice(2) + extension
+        return paths.has(path) || (extension !== "" && existsSync(join(TEMPLATE, path)))
+      })
+    const next = kept.filter((file) =>
+      [...file.content.matchAll(/(?:from|import) "(@\/[^"]+)"/g)].every(([, spec]) => resolves(spec)),
+    )
+    if (next.length === kept.length) break
+    kept = next
+  }
+  const keptPaths = new Set(kept.map((file) => file.path))
+  return { kept, skipped: files.filter((file) => !keptPaths.has(file.path)).map((file) => file.path) }
+}
+
+const temps: string[] = []
+
+function removeTemp(dir: string) {
+  const link = join(dir, "node_modules")
+  if (existsSync(link) && lstatSync(link).isSymbolicLink()) {
+    try {
+      unlinkSync(link)
+    } catch {
+      rmdirSync(link)
+    }
+  }
+  // Never delete through the link into the template's own packages.
+  if (existsSync(link)) throw new Error(`Couldn't remove the link at ${link}`)
+  rmSync(dir, { recursive: true, force: true })
+}
+
+afterAll(() => {
+  for (const dir of temps) removeTemp(dir)
+})
+
+/** A copy of the template with `files` written over it, sharing the template's node_modules. */
+function templateCopy(files: SiteFile[]): string {
+  const dir = mkdtempSync(join(tmpdir(), "appx-site-compile-"))
+  temps.push(dir)
+  cpSync(TEMPLATE, dir, {
+    recursive: true,
+    filter: (source) => {
+      const path = relative(TEMPLATE, source)
+      return !/^(?:node_modules|\.next)(?:[\\/]|$)/.test(path) && !path.endsWith(".tsbuildinfo") && path !== "next-env.d.ts"
+    },
+  })
+  symlinkSync(join(TEMPLATE, "node_modules"), join(dir, "node_modules"), "junction")
+  writeFileSync(join(dir, "next-env.d.ts"), '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n')
+  for (const file of files) {
+    mkdirSync(dirname(join(dir, file.path)), { recursive: true })
+    writeFileSync(join(dir, file.path), file.content)
+  }
+  return dir
+}
+
+async function typeCheck(dir: string): Promise<string> {
+  const tsc = join(TEMPLATE, "node_modules", "typescript", "bin", "tsc")
+  try {
+    await run(process.execPath, [tsc, "--noEmit", "--incremental", "false", "-p", dir], { cwd: dir })
+    return ""
+  } catch (error) {
+    const { stdout, stderr, message } = error as { stdout?: string; stderr?: string; message: string }
+    return `${stdout ?? ""}${stderr ?? ""}` || message
+  }
+}
+
+const boldDark = DESIGN_DIRECTIONS["bold-modern"].themes.find((theme) => theme.mode === "dark")!
+const PLANS: Record<string, SitePlan> = {
+  "calm-clinical, light, English": SITE_PLAN_FIXTURE,
+  "bold-modern, dark, Arabic": {
+    ...SITE_PLAN_FIXTURE,
+    locale: "ar",
+    design: { direction: "bold-modern", themeId: boldDark.id, mode: "dark" },
+  },
+}
+
+describe("generated files in the site template", () => {
+  it.each(Object.keys(PLANS))("type-check for %s", { timeout: 120_000 }, async (name) => {
+    const { kept, skipped } = compilable(generatedSiteFiles(PLANS[name]))
+    for (const path of skipped) expect(NEEDS_KIT, `${path} imports something the template lacks`).toContain(path)
+    expect(kept.map((file) => file.path)).toEqual(
+      expect.arrayContaining(["lib/env.ts", "lib/fonts.ts", "lib/backend/index.ts", "server/http.ts", "app/sitemap.ts"]),
+    )
+    // Every direction's font loader, in both scripts, checked against next/font's own option types.
+    const fonts = DIRECTION_IDS.flatMap((direction) =>
+      (["en", "ar"] as const).map((locale) => ({
+        path: `lib/fonts-check/${direction}-${locale}.ts`,
+        content: siteFontsFile(direction, locale),
+      })),
+    )
+    expect(await typeCheck(templateCopy([...kept, ...fonts]))).toBe("")
+  })
+
+  it("compiles every theme's stylesheet with Tailwind", { timeout: 60_000 }, async () => {
+    type Compile = (
+      css: string,
+      options: { base: string; onDependency: (path: string) => void },
+    ) => Promise<{ build: (candidates: string[]) => string }>
+    const { compile } = (await import(pathToFileURL(fromTemplate.resolve("@tailwindcss/node")).href)) as { compile: Compile }
+    const candidates = [
+      "bg-background",
+      "text-foreground",
+      "bg-card",
+      "text-display",
+      "text-title",
+      "eyebrow",
+      "container",
+      "font-display",
+      "shadow-card",
+      "rounded-lg",
+      "dark:bg-surface",
+      "md:px-8",
+    ]
+    for (const direction of DIRECTION_IDS)
+      for (const theme of DESIGN_DIRECTIONS[direction].themes)
+        for (const locale of ["en", "ar"] as const) {
+          const label = `${direction}/${theme.id}/${locale}`
+          const css = siteGlobalsCss({ direction, themeId: theme.id, mode: theme.mode }, locale)
+          const output = (await compile(css, { base: TEMPLATE, onDependency: () => {} })).build(candidates)
+          for (const selector of [".bg-background", ".text-display", ".text-title", ".eyebrow", ".container", ".shadow-card"])
+            expect(output, `${label} ${selector}`).toContain(selector)
+          expect(output, label).toContain(".font-display")
+        }
+  })
+})

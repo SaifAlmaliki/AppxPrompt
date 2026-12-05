@@ -165,6 +165,20 @@ function httpsUrl(value: string | undefined): URL | null {
   return url
 }
 
+// AppxPrompt running on this machine over http. Only a local AppxPrompt writes such an address, so a deployed
+// one never lets a local page frame its previews.
+function localHttpOrigin(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  let url: URL
+  try {
+    url = new URL(value.trim())
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== "http:" || url.username || url.password) return undefined
+  return url.hostname === "localhost" || url.hostname === "127.0.0.1" ? url.origin : undefined
+}
+
 function list(values: (string | undefined)[]): string[] {
   return [...new Set(values.filter((value): value is string => Boolean(value)))].sort()
 }
@@ -172,8 +186,9 @@ function list(values: (string | undefined)[]): string[] {
 /** The content of lib/site-hosts.json, from AppxPrompt's own settings. */
 export function siteHostsFile(): string {
   const app = httpsUrl(process.env.NEXT_PUBLIC_APP_URL)?.origin
+  const localApp = localHttpOrigin(process.env.NEXT_PUBLIC_APP_URL)
   const images = httpsUrl(process.env.IMAGEKIT_URL_ENDPOINT)?.host
-  const hosts: SiteHosts = { images: list([images]), connect: list([app]), frameAncestors: list([app]) }
+  const hosts: SiteHosts = { images: list([images]), connect: list([app]), frameAncestors: list([app, localApp]) }
   const sorted = { connect: hosts.connect, frameAncestors: hosts.frameAncestors, images: hosts.images }
   return JSON.stringify(sorted, null, 2) + "\n"
 }

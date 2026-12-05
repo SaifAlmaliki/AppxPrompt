@@ -1,3 +1,7 @@
 export default function HomePage() {
-  return <p className="p-8 text-foreground">This site is being set up.</p>;
+  return (
+    <p className="container py-16 text-muted-foreground">
+      This page is being built.
+    </p>
+  );
 }
