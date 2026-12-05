@@ -65,6 +65,7 @@ const bookingLabels: BookingWidgetProps["labels"] = {
   error: "That didn't go through. Please try again.",
   taken: "Taken",
   required: "Required",
+  invalidEmail: "Enter an email address like name@example.com",
   noTimes: "No times left on this day.",
 }
 
@@ -77,6 +78,9 @@ const bookingProps = (overrides: Partial<BookingWidgetProps> = {}): BookingWidge
   times: ["09:00", "10:00", "11:00"],
   taken: { "2026-12-07": ["10:00"] },
   today: "2026-12-05",
+  // 8 a.m. on Saturday 5 December at the business, before any of the day's times.
+  now: new Date("2026-12-05T08:00:00Z"),
+  timeZone: "UTC",
   onSubmit: vi.fn(async () => {}),
   labels: bookingLabels,
   ...overrides,
@@ -130,12 +134,58 @@ describe("BookingWidget", () => {
     expect(time("09:00")).toBeNull()
   })
 
-  it("refuses to submit without a name and email", async () => {
+  it("hides the times already past today at the business, and keeps later ones", async () => {
+    await render(<BookingWidget {...bookingProps({ now: new Date("2026-12-05T10:30:00Z") })} />)
+    await click(day("2026-12-05"))
+    expect(time("09:00")).toBeNull()
+    expect(time("10:00")).toBeNull()
+    expect(time("11:00")?.disabled).toBe(false)
+    expect(container.textContent).not.toContain("Taken")
+    // Another day keeps all its times.
+    await click(day("2026-12-07"))
+    expect(time("09:00")).not.toBeNull()
+  })
+
+  it("drops a chosen time that has passed when today is chosen", async () => {
+    await render(<BookingWidget {...bookingProps({ now: new Date("2026-12-05T10:30:00Z") })} />)
+    await click(time("09:00"))
+    await click(day("2026-12-05"))
+    await click(day("2026-12-07"))
+    expect(time("09:00")?.getAttribute("aria-pressed")).toBe("false")
+  })
+
+  it("reads the time in the business's time zone, so the same moment leaves different times", async () => {
+    const at = new Date("2026-12-05T10:30:00Z")
+    // 05:30 in New York: every time is still ahead.
+    await render(<BookingWidget {...bookingProps({ now: at, timeZone: "America/New_York" })} />)
+    await click(day("2026-12-05"))
+    expect(["09:00", "10:00", "11:00"].map((t) => time(t) !== null)).toEqual([true, true, true])
+    // 14:30 in Dubai: the day is over.
+    await render(<BookingWidget {...bookingProps({ now: at, timeZone: "Asia/Dubai" })} />)
+    await click(day("2026-12-05"))
+    expect(time("11:00")).toBeNull()
+    expect(container.textContent).toContain("No times left on this day.")
+  })
+
+  it("starts the calendar on the business's date, not a stale today", async () => {
+    await render(<BookingWidget {...bookingProps({ today: "2026-12-01", maxDays: 3 })} />)
+    expect(day("2026-12-04")?.disabled).toBe(true)
+    expect(day("2026-12-05")?.disabled).toBe(false)
+    expect(day("2026-12-08")?.disabled).toBe(false)
+    expect(day("2026-12-09")?.disabled).toBe(true)
+    // 22:30 UTC on the 5th is already the 6th in Dubai.
+    await render(<BookingWidget {...bookingProps({ now: new Date("2026-12-05T22:30:00Z"), timeZone: "Asia/Dubai" })} />)
+    expect(day("2026-12-05")?.disabled).toBe(true)
+    expect(day("2026-12-06")?.disabled).toBe(false)
+  })
+
+  it("refuses to submit without a name and email, naming each and moving to the first", async () => {
     const onSubmit = vi.fn(async () => {})
     await render(<BookingWidget {...bookingProps({ onSubmit })} />)
     await click($('input[type="radio"][value="assess"]'))
     await click(day("2026-12-07"))
     await click(time("09:00"))
+    await type('input[name="name"]', "   ")
     await click(submitButton())
     expect(onSubmit).not.toHaveBeenCalled()
     for (const name of ["name", "email"]) {
@@ -143,9 +193,65 @@ describe("BookingWidget", () => {
       expect(field?.getAttribute("aria-invalid")).toBe("true")
       const error = document.getElementById(field?.getAttribute("aria-describedby") ?? "")
       expect(error?.textContent).toBe("Required")
-      expect(error?.getAttribute("role")).toBe("alert")
     }
     expect(document.activeElement).toBe($('input[name="name"]'))
+  })
+
+  it("announces a failed check once, through the focus, not an alert per field", async () => {
+    await render(<BookingWidget {...bookingProps()} />)
+    await click(submitButton())
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0)
+    // Focus lands on the first problem, which is described by its error.
+    const focused = document.activeElement as HTMLElement
+    expect(focused).toBe($('input[type="radio"][value="assess"]'))
+    const error = document.getElementById(focused.getAttribute("aria-describedby") ?? "")
+    expect(error?.textContent).toBe("Required")
+    // The time buttons carry their group's error too.
+    expect(document.getElementById(time("09:00")?.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Required")
+  })
+
+  it("refuses an email address that isn't one", async () => {
+    const onSubmit = vi.fn(async () => {})
+    await render(<BookingWidget {...bookingProps({ onSubmit })} />)
+    await fillBooking()
+    await type('input[name="email"]', "aisha@")
+    await click(submitButton())
+    expect(onSubmit).not.toHaveBeenCalled()
+    const email = $<HTMLInputElement>('input[name="email"]')
+    expect(document.getElementById(email?.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "Enter an email address like name@example.com",
+    )
+    expect(document.activeElement).toBe(email)
+  })
+
+  it("confirms each choice politely in the summary line", async () => {
+    await render(<BookingWidget {...bookingProps()} />)
+    const summary = $('[data-slot="booking-summary"]')
+    expect(summary?.getAttribute("aria-live")).toBe("polite")
+    expect(summary?.getAttribute("aria-atomic")).toBe("true")
+    await click($('input[type="radio"][value="assess"]'))
+    expect(summary?.textContent).toContain("Assessment")
+  })
+
+  it("frames the calendar only from sm up, so it fits a 320 px column", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server")
+    const server = renderToStaticMarkup(<BookingWidget {...bookingProps()} />)
+    const frame = /<div\b[^>]*data-slot="booking-calendar"[^>]*>/.exec(server)?.[0] ?? ""
+    const classes = /class="([^"]*)"/.exec(frame)?.[1].split(" ") ?? []
+    expect(classes).toEqual(expect.arrayContaining(["sm:rounded-lg", "sm:border", "sm:p-2"]))
+    expect(classes).not.toEqual(expect.arrayContaining(["border"]))
+    expect(classes.filter((c) => /^p-|^rounded/.test(c))).toEqual([])
+    // Before hydration a placeholder holds the calendar's exact size: 7 days of 44 px plus its p-1 (316 px = w-79), and
+    // the 44 px caption, a gap-4, the 20 px weekday row and 6 fixed weeks of mt-1 + 44 px, plus p-1 (376 px = h-94).
+    expect(server).toMatch(
+      /data-slot="skeleton"[^>]*class="[^"]*\bh-94\b[^"]*\bw-79\b|class="[^"]*\bh-94\b[^"]*\bw-79\b[^"]*"[^>]*data-slot="skeleton"/,
+    )
+
+    await render(<BookingWidget {...bookingProps()} />)
+    const calendar = $('[data-slot="calendar"]')
+    expect(calendar?.className.split(" ")).toEqual(expect.arrayContaining(["p-1", "[--cell-size:--spacing(11)]"]))
+    expect(calendar?.querySelectorAll("tbody tr")).toHaveLength(6)
+    expect(calendar?.querySelectorAll("tbody tr:first-child td")).toHaveLength(7)
   })
 
   it("asks for a service, a day and a time too, and marks them required in words", async () => {
@@ -279,6 +385,8 @@ const contactLabels: ContactSectionProps["labels"] = {
   submitting: "Sending…",
   success: "Thanks, we'll be in touch.",
   error: "That didn't send. Please try again.",
+  required: "Required",
+  invalidEmail: "Enter an email address like name@example.com",
 }
 
 const contactProps = (overrides: Partial<ContactSectionProps> = {}): ContactSectionProps => ({
@@ -302,6 +410,39 @@ const fillContact = async () => {
 }
 
 describe("ContactSection", () => {
+  it("checks the form itself, naming each empty or blank field and moving to the first", async () => {
+    const onSubmit = vi.fn(async () => {})
+    await render(<ContactSection {...contactProps({ onSubmit })} />)
+    expect($<HTMLFormElement>("form")?.noValidate).toBe(true)
+    await type('textarea[name="message"]', "   \n ")
+    await click(submitButton())
+    expect(onSubmit).not.toHaveBeenCalled()
+    for (const selector of ['input[name="name"]', 'input[name="email"]', 'textarea[name="message"]']) {
+      const field = $(selector)
+      expect(field?.getAttribute("aria-invalid"), selector).toBe("true")
+      expect(document.getElementById(field?.getAttribute("aria-describedby") ?? "")?.textContent, selector).toBe("Required")
+    }
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0)
+    expect(document.activeElement).toBe($('input[name="name"]'))
+    // Answering a field clears its error.
+    await type('input[name="name"]', "Tom")
+    expect($('input[name="name"]')?.getAttribute("aria-invalid")).toBeNull()
+  })
+
+  it("refuses an email address that isn't one", async () => {
+    const onSubmit = vi.fn(async () => {})
+    await render(<ContactSection {...contactProps({ onSubmit })} />)
+    await fillContact()
+    await type('input[name="email"]', "tom@")
+    await click(submitButton())
+    expect(onSubmit).not.toHaveBeenCalled()
+    const email = $('input[name="email"]')
+    expect(document.getElementById(email?.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "Enter an email address like name@example.com",
+    )
+    expect(document.activeElement).toBe(email)
+  })
+
   it("keeps the honeypot out of the tab order and the accessibility tree", async () => {
     await render(<ContactSection {...contactProps()} />)
     const trap = $<HTMLInputElement>('input[name="website"]')

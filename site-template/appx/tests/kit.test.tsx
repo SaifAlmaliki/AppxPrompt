@@ -50,6 +50,19 @@ describe("Field", () => {
     expect(out).toMatch(/<p[^>]*id="email-error"[^>]*role="alert"|<p[^>]*role="alert"[^>]*id="email-error"/)
   })
 
+  it("leaves the announcing to the form when told, still describing the control with the error", () => {
+    const out = html(
+      <Field id="email" label="Email" error="Enter an email" announce={false}>
+        {(c) => <Input {...c} />}
+      </Field>,
+    )
+    expect(out).not.toContain('role="alert"')
+    expect(out).toMatch(/<p[^>]*id="email-error"[^>]*>Enter an email</)
+    expect(out).toMatch(
+      /aria-describedby="email-error"[^>]*aria-invalid="true"|aria-invalid="true"[^>]*aria-describedby="email-error"/,
+    )
+  })
+
   it("leaves a plain field undescribed and valid", () => {
     const out = html(
       <Field id="name" label="Name">

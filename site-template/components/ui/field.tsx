@@ -21,6 +21,7 @@ function Field({
   hint,
   error,
   required,
+  announce = true,
   className,
   children,
 }: {
@@ -29,6 +30,11 @@ function Field({
   hint?: React.ReactNode;
   error?: React.ReactNode;
   required?: boolean;
+  /**
+   * Announce the error as an alert when it appears (default). A form that moves focus to its first error on submit
+   * sets false, so several errors don't talk over each other; the focused control still reads its own.
+   */
+  announce?: boolean;
   className?: string;
   children: (control: FieldControlProps) => React.ReactNode;
 }) {
@@ -59,7 +65,7 @@ function Field({
       {error ? (
         <p
           id={errorId}
-          role="alert"
+          role={announce ? "alert" : undefined}
           className="font-medium text-danger text-sm"
         >
           {error}

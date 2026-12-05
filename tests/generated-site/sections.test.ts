@@ -223,6 +223,45 @@ describe("the section library's folder", () => {
     for (const attribute of ["tabIndex={-1}", 'autoComplete="off"', 'aria-hidden="true"']) expect(trap).toContain(attribute)
   })
 
+  it("checks both forms with the shared validation, under noValidate", () => {
+    const parts = read("form-parts.tsx")
+    expect(parts).toMatch(/validity\.typeMismatch/)
+    expect(parts).toMatch(/\.trim\(\)/)
+    for (const name of ["booking-widget.tsx", "contact-section.tsx"]) {
+      const code = read(name)
+      expect(code, name).toMatch(/<form\b[^>]*\bnoValidate\b/)
+      expect(code, name).toMatch(/textFieldProblems\(/)
+      expect(code, name).toMatch(/focusFirstProblem\(/)
+      // Focus moving to the first problem announces it; an alert per field would talk over it.
+      expect(code, name).toMatch(/announce=\{false\}/)
+      expect(code, name).not.toMatch(/role="alert"/)
+    }
+    for (const name of ["BookingWidget", "ContactSection"]) {
+      const props = SECTION_LIBRARY.find((e) => e.name === name)!.props
+      expect(props, name).toContain("required: string; invalidEmail: string")
+    }
+  })
+
+  it("reads the business's clock for today, and frames the calendar only from sm up", () => {
+    const code = read("booking-widget.tsx")
+    expect(code).toMatch(/hourCycle: "h23"/)
+    expect(code).toMatch(/formatToParts\(/)
+    expect(SECTION_LIBRARY.find((e) => e.name === "BookingWidget")!.props).toContain(
+      "closedWeekdays?: number[]; now?: Date; timeZone?: string;",
+    )
+    const frame = /<div\b[^>]*data-slot="booking-calendar"[^>]*>/.exec(code)?.[0] ?? ""
+    expect(frame).toMatch(/sm:rounded-lg sm:border sm:border-border sm:bg-surface sm:p-2/)
+    expect(frame).not.toMatch(/(?<![\w:-])(?:p-\d|border|rounded-lg)(?![\w-])/)
+  })
+
+  it("tells the model the server refuses a reused idempotency key with different details", () => {
+    const purpose = SECTION_LIBRARY.find((e) => e.name === "BookingWidget")!.purpose
+    expect(purpose).toContain(
+      "the server must refuse a repeated idempotencyKey whose details differ (409 conflict); only an identical repeat returns the original booking.",
+    )
+    expect(read("booking-widget.tsx")).toMatch(/409/)
+  })
+
   it("starts-aligns the heroes, centring only the statement hero and only from md: up", () => {
     for (const name of files.filter((n) => n.startsWith("hero-"))) {
       const code = read(name)

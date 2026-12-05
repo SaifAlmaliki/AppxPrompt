@@ -1,6 +1,6 @@
 "use client";
 
-import { addDays, format, parseISO, startOfDay } from "date-fns";
+import { addDays, format, max, parseISO, startOfDay } from "date-fns";
 import { type FormEvent, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -13,9 +13,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 import {
+  type FieldProblems,
   FormStatus,
+  focusFirstProblem,
   pageLocale,
+  problemMessage,
   SubmitButton,
+  textFieldProblems,
+  useFieldProblems,
   useMounted,
   useSubmission,
 } from "./form-parts";
@@ -42,6 +47,8 @@ export type BookingWidgetProps = {
   today?: string;
   maxDays?: number;
   closedWeekdays?: number[];
+  now?: Date;
+  timeZone?: string;
   onSubmit: (booking: BookingRequest) => Promise<void>;
   labels: {
     service: string;
@@ -57,15 +64,55 @@ export type BookingWidgetProps = {
     error: string;
     taken: string;
     required: string;
+    invalidEmail: string;
     noTimes: string;
   };
   headingLevel?: HeadingLevel;
 };
 
-type RequiredField = "service" | "date" | "time" | "name" | "email";
-const REQUIRED: RequiredField[] = ["service", "date", "time", "name", "email"];
+type BookingField = "service" | "date" | "time" | "name" | "email";
+/** The order the form reads in, so focus goes to the first problem on the page. */
+const FIELD_ORDER: BookingField[] = [
+  "service",
+  "date",
+  "time",
+  "name",
+  "email",
+];
 
 type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
+const CLOCK_PARTS = {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+} as const;
+
+/**
+ * The date (yyyy-MM-dd) and time (HH:mm) it is at `now` where the business is: in `timeZone`, or the visitor's own
+ * when there's none or it isn't one Intl knows. "en-CA" only fixes the parts' digits as Latin; nothing is shown.
+ */
+function businessClock(
+  now: Date,
+  timeZone: string | undefined,
+): { date: string; time: string } {
+  let clock: Intl.DateTimeFormat;
+  try {
+    clock = new Intl.DateTimeFormat("en-CA", { ...CLOCK_PARTS, timeZone });
+  } catch {
+    clock = new Intl.DateTimeFormat("en-CA", CLOCK_PARTS);
+  }
+  const parts = clock.formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? "00";
+  return {
+    date: `${part("year")}-${part("month")}-${part("day")}`,
+    time: `${part("hour")}:${part("minute")}`,
+  };
+}
 
 /** The first day of the week where `lang` is spoken, where the browser knows it. */
 function firstWeekday(lang: string | undefined): Weekday | undefined {
@@ -153,36 +200,46 @@ function BookingWidget({
   today,
   maxDays = 60,
   closedWeekdays = [],
+  now,
+  timeZone,
   onSubmit,
   labels,
   headingLevel = 2,
 }: BookingWidgetProps) {
   const id = useId();
   const mounted = useMounted();
-  const formRef = useRef<HTMLFormElement>(null);
   const calendarRef = useRef<HTMLDivElement>(null);
   const timesRef = useRef<HTMLDivElement>(null);
   const onlyService = services.length === 1 ? services[0].id : "";
   const [serviceId, setServiceId] = useState(onlyService);
   const [date, setDate] = useState<Date>();
   const [time, setTime] = useState("");
-  const [errors, setErrors] = useState<Partial<Record<RequiredField, boolean>>>(
-    {},
-  );
+  const { problems, setProblems, clear } = useFieldProblems<BookingField>();
   const [booked, setBooked] = useState("");
   // One key per booking, kept across retries so the server can drop a repeat; replaced only once one goes through.
+  // The server must refuse a repeated key whose details differ (409 conflict); only an identical repeat returns the
+  // original booking, so a retry never books twice and a reused key never books something else.
   const idempotencyKey = useRef<string | null>(null);
   const { state, submit } = useSubmission(onSubmit);
 
   const locale = mounted ? pageLocale() : undefined;
   const formats = localeFormats(locale?.lang);
-  const first = mounted
-    ? startOfDay(today ? parseISO(today) : new Date())
+  const clock = mounted
+    ? businessClock(now ?? new Date(), timeZone)
+    : undefined;
+  const businessToday = clock ? parseISO(clock.date) : undefined;
+  // A `today` baked into the page goes stale, so the calendar never starts before the business's own date.
+  const first = businessToday
+    ? startOfDay(today ? max([parseISO(today), businessToday]) : businessToday)
     : undefined;
   const last = first ? addDays(first, maxDays) : undefined;
   const isoDate = date ? format(date, "yyyy-MM-dd") : "";
+  /** Whether `slot` on `day` (yyyy-MM-dd) has already gone by where the business is. */
+  const isPast = (day: string, slot: string) =>
+    day === clock?.date && slot <= clock.time;
   const takenTimes = new Set(isoDate ? (taken[isoDate] ?? []) : []);
-  const freeTimes = times.filter((t) => !takenTimes.has(t));
+  const shownTimes = times.filter((t) => !isPast(isoDate, t));
+  const freeTimes = shownTimes.filter((t) => !takenTimes.has(t));
   const service = services.find((s) => s.id === serviceId);
   const summary = [
     service?.name,
@@ -190,41 +247,42 @@ function BookingWidget({
     time ? (mounted ? formats.time(time) : time) : undefined,
   ].filter(Boolean);
 
-  const clear = (field: RequiredField) =>
-    setErrors((current) =>
-      current[field] ? { ...current, [field]: false } : current,
-    );
-
   const chooseDate = (next: Date) => {
     setDate(next);
     clear("date");
-    if (taken[format(next, "yyyy-MM-dd")]?.includes(time)) setTime("");
+    const day = format(next, "yyyy-MM-dd");
+    if (taken[day]?.includes(time) || isPast(day, time)) setTime("");
   };
 
-  const focusFirst = (field: RequiredField) => {
-    if (field === "service") {
-      formRef.current
-        ?.querySelector<HTMLInputElement>('input[name="service"]')
-        ?.focus();
-    } else if (field === "date") {
-      calendarRef.current
-        ?.querySelector<HTMLButtonElement>(
-          'button[data-day][tabindex="0"], button[data-day]:not(:disabled)',
-        )
-        ?.focus();
-    } else if (field === "time") {
-      timesRef.current
-        ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
-        ?.focus();
-    } else {
-      document.getElementById(`${id}-${field}`)?.focus();
-    }
+  const groupTarget = (field: BookingField) => {
+    if (field === "date")
+      return calendarRef.current?.querySelector<HTMLButtonElement>(
+        "button[data-day]:not(:disabled)",
+      );
+    if (field === "time")
+      return timesRef.current?.querySelector<HTMLButtonElement>(
+        "button:not(:disabled)",
+      );
+    return undefined;
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (state === "sending") return;
     const form = event.currentTarget;
+    const found: FieldProblems<BookingField> = textFieldProblems(form, [
+      "name",
+      "email",
+    ]);
+    if (!service) found.service = "required";
+    if (!date) found.date = "required";
+    if (!time) found.time = "required";
+    setProblems(found);
+    if (Object.keys(found).length > 0 || !date) {
+      focusFirstProblem(form, FIELD_ORDER, found, groupTarget);
+      return;
+    }
+
     const data = new FormData(form);
     const text = (name: string) => String(data.get(name) ?? "").trim();
     const values = {
@@ -233,20 +291,6 @@ function BookingWidget({
       phone: text("phone"),
       notes: text("notes"),
     };
-    const answered: Record<RequiredField, boolean> = {
-      service: Boolean(service),
-      date: Boolean(date),
-      time: Boolean(time),
-      name: Boolean(values.name),
-      email: Boolean(values.email),
-    };
-    const missing = REQUIRED.filter((field) => !answered[field]);
-    setErrors(Object.fromEntries(missing.map((field) => [field, true])));
-    if (missing.length > 0 || !date) {
-      focusFirst(missing[0]);
-      return;
-    }
-
     idempotencyKey.current ??= crypto.randomUUID();
     const booking: BookingRequest = {
       serviceId,
@@ -270,14 +314,13 @@ function BookingWidget({
     }
   };
 
-  const errorId = (field: RequiredField) =>
-    errors[field] ? `${id}-${field}-error` : undefined;
+  const errorId = (field: BookingField) =>
+    problems[field] ? `${id}-${field}-error` : undefined;
 
   return (
     <section className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24">
       <SectionHeading title={title} level={headingLevel} />
       <form
-        ref={formRef}
         noValidate
         onSubmit={handleSubmit}
         className="grid gap-10 lg:grid-cols-12 lg:gap-12"
@@ -302,6 +345,7 @@ function BookingWidget({
                         clear("service");
                       }}
                       required
+                      aria-describedby={errorId("service")}
                       className="size-5 shrink-0 accent-primary outline-hidden"
                     />
                     <span className="min-w-0 flex-1 font-medium">
@@ -329,8 +373,8 @@ function BookingWidget({
                 </li>
               ))}
             </ul>
-            {errors.service ? (
-              <p id={errorId("service")} role="alert" className={GROUP_ERROR}>
+            {problems.service ? (
+              <p id={errorId("service")} className={GROUP_ERROR}>
                 {labels.required}
               </p>
             ) : null}
@@ -344,7 +388,8 @@ function BookingWidget({
               </legend>
               <div
                 ref={calendarRef}
-                className="w-fit max-w-full rounded-lg border border-border bg-surface p-2"
+                data-slot="booking-calendar"
+                className="w-fit max-w-full sm:rounded-lg sm:border sm:border-border sm:bg-surface sm:p-2"
               >
                 {locale && first && last ? (
                   <Calendar
@@ -373,8 +418,8 @@ function BookingWidget({
                   <Skeleton className="h-94 w-79 max-w-full" />
                 )}
               </div>
-              {errors.date ? (
-                <p id={errorId("date")} role="alert" className={GROUP_ERROR}>
+              {problems.date ? (
+                <p id={errorId("date")} className={GROUP_ERROR}>
                   {labels.required}
                 </p>
               ) : null}
@@ -388,7 +433,7 @@ function BookingWidget({
               <div ref={timesRef}>
                 {freeTimes.length > 0 ? (
                   <ul className="grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] gap-2">
-                    {times.map((slot) => {
+                    {shownTimes.map((slot) => {
                       const isTaken = takenTimes.has(slot);
                       return (
                         <li key={slot}>
@@ -396,6 +441,7 @@ function BookingWidget({
                             variant="outline"
                             data-time={slot}
                             aria-pressed={time === slot}
+                            aria-describedby={errorId("time")}
                             disabled={isTaken}
                             onClick={() => {
                               setTime(slot);
@@ -422,8 +468,8 @@ function BookingWidget({
                   <p className="text-muted-foreground">{labels.noTimes}</p>
                 )}
               </div>
-              {errors.time ? (
-                <p id={errorId("time")} role="alert" className={GROUP_ERROR}>
+              {problems.time ? (
+                <p id={errorId("time")} className={GROUP_ERROR}>
                   {labels.required}
                 </p>
               ) : null}
@@ -437,7 +483,8 @@ function BookingWidget({
               id={`${id}-name`}
               label={labels.name}
               required
-              error={errors.name ? labels.required : undefined}
+              announce={false}
+              error={problemMessage(problems.name, labels)}
             >
               {(control) => (
                 <Input
@@ -452,7 +499,8 @@ function BookingWidget({
               id={`${id}-email`}
               label={labels.email}
               required
-              error={errors.email ? labels.required : undefined}
+              announce={false}
+              error={problemMessage(problems.email, labels)}
             >
               {(control) => (
                 <Input
@@ -478,7 +526,12 @@ function BookingWidget({
               {(control) => <Textarea {...control} name="notes" rows={3} />}
             </Field>
             <div className="flex flex-col gap-4 border-border border-t pt-6">
-              <p className="min-h-6 text-muted-foreground">
+              <p
+                data-slot="booking-summary"
+                aria-live="polite"
+                aria-atomic="true"
+                className="min-h-6 text-muted-foreground"
+              >
                 {summary.join(" · ")}
               </p>
               <SubmitButton

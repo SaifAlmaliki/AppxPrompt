@@ -34,6 +34,74 @@ function pageLocale(): { lang: string | undefined; dir: "ltr" | "rtl" } {
   };
 }
 
+type FieldProblem = "required" | "invalidEmail";
+type FieldProblems<F extends string> = Partial<Record<F, FieldProblem>>;
+
+/**
+ * What's wrong with the form's text fields called `names`: a required one left empty (spaces alone count as empty),
+ * or an email field that doesn't hold an address. `validity` still works under noValidate, which only stops the
+ * browser's own messages.
+ */
+function textFieldProblems<F extends string>(
+  form: HTMLFormElement,
+  names: readonly F[],
+): FieldProblems<F> {
+  const problems: FieldProblems<F> = {};
+  for (const name of names) {
+    const field = form.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      `[name="${name}"]`,
+    );
+    if (!field) continue;
+    if (field.required && !field.value.trim()) problems[name] = "required";
+    else if (
+      field instanceof HTMLInputElement &&
+      field.type === "email" &&
+      field.validity.typeMismatch
+    )
+      problems[name] = "invalidEmail";
+  }
+  return problems;
+}
+
+/**
+ * Moves focus to the first field in `order` that has a problem, which reads out its label, its invalid state and the
+ * error it's described by. `target` names the element to focus for a field that isn't a named control, such as a
+ * group of buttons; otherwise it's the first control with that name.
+ */
+function focusFirstProblem<F extends string>(
+  form: HTMLFormElement,
+  order: readonly F[],
+  problems: FieldProblems<F>,
+  target?: (name: F) => HTMLElement | null | undefined,
+): void {
+  const first = order.find((name) => problems[name]);
+  if (first === undefined) return;
+  const element =
+    target?.(first) ?? form.querySelector<HTMLElement>(`[name="${first}"]`);
+  element?.focus();
+}
+
+/** A form's problems by field, with a way to clear one as soon as it's answered. */
+function useFieldProblems<F extends string>() {
+  const [problems, setProblems] = useState<FieldProblems<F>>({});
+  const clear = (name: F) =>
+    setProblems((current) => {
+      if (!current[name]) return current;
+      const next = { ...current };
+      delete next[name];
+      return next;
+    });
+  return { problems, setProblems, clear };
+}
+
+/** The message for a problem, in the site's words. */
+function problemMessage(
+  problem: FieldProblem | undefined,
+  labels: { required: string; invalidEmail: string },
+): string | undefined {
+  return problem ? labels[problem] : undefined;
+}
+
 type SubmitState = "idle" | "sending" | "sent" | "failed";
 
 /**
@@ -148,10 +216,16 @@ function FormStatus({
 }
 
 export {
+  type FieldProblem,
+  type FieldProblems,
   FormStatus,
+  focusFirstProblem,
   pageLocale,
+  problemMessage,
   SubmitButton,
   type SubmitState,
+  textFieldProblems,
+  useFieldProblems,
   useMounted,
   useSubmission,
 };

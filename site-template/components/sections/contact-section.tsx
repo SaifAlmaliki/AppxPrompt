@@ -9,7 +9,15 @@ import { SectionHeading } from "@/components/ui/section-heading";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-import { FormStatus, SubmitButton, useSubmission } from "./form-parts";
+import {
+  FormStatus,
+  focusFirstProblem,
+  problemMessage,
+  SubmitButton,
+  textFieldProblems,
+  useFieldProblems,
+  useSubmission,
+} from "./form-parts";
 import type { HeadingLevel } from "./types";
 
 export type ContactRequest = {
@@ -38,9 +46,14 @@ export type ContactSectionProps = {
     submitting: string;
     success: string;
     error: string;
+    required: string;
+    invalidEmail: string;
   };
   headingLevel?: HeadingLevel;
 };
+
+const FIELDS = ["name", "email", "message"] as const;
+type ContactField = (typeof FIELDS)[number];
 
 const DETAIL = "flex items-start gap-3";
 const DETAIL_ICON = "mt-3 size-5 shrink-0 text-muted-foreground";
@@ -61,6 +74,7 @@ function ContactSection({
 }: ContactSectionProps) {
   const id = useId();
   const { state, submit } = useSubmission(onSubmit);
+  const { problems, setProblems, clear } = useFieldProblems<ContactField>();
   const hasDetails = Boolean(
     details?.address ||
       details?.phone ||
@@ -72,6 +86,12 @@ function ContactSection({
     event.preventDefault();
     if (state === "sending") return;
     const form = event.currentTarget;
+    const found = textFieldProblems(form, FIELDS);
+    setProblems(found);
+    if (Object.keys(found).length > 0) {
+      focusFirstProblem(form, FIELDS, found);
+      return;
+    }
     const data = new FormData(form);
     const text = (name: string) => String(data.get(name) ?? "").trim();
     const sent = await submit({
@@ -136,28 +156,60 @@ function ContactSection({
       </div>
 
       <form
+        noValidate
         onSubmit={handleSubmit}
         className="flex min-w-0 flex-col gap-6 rounded-lg border border-border bg-surface p-6 md:p-8 lg:col-span-7"
       >
         <div className="grid gap-6 sm:grid-cols-2">
-          <Field id={`${id}-name`} label={labels.name} required>
+          <Field
+            id={`${id}-name`}
+            label={labels.name}
+            required
+            announce={false}
+            error={problemMessage(problems.name, labels)}
+          >
             {(control) => (
-              <Input {...control} name="name" autoComplete="name" />
+              <Input
+                {...control}
+                name="name"
+                autoComplete="name"
+                onInput={() => clear("name")}
+              />
             )}
           </Field>
-          <Field id={`${id}-email`} label={labels.email} required>
+          <Field
+            id={`${id}-email`}
+            label={labels.email}
+            required
+            announce={false}
+            error={problemMessage(problems.email, labels)}
+          >
             {(control) => (
               <Input
                 {...control}
                 type="email"
                 name="email"
                 autoComplete="email"
+                onInput={() => clear("email")}
               />
             )}
           </Field>
         </div>
-        <Field id={`${id}-message`} label={labels.message} required>
-          {(control) => <Textarea {...control} name="message" rows={6} />}
+        <Field
+          id={`${id}-message`}
+          label={labels.message}
+          required
+          announce={false}
+          error={problemMessage(problems.message, labels)}
+        >
+          {(control) => (
+            <Textarea
+              {...control}
+              name="message"
+              rows={6}
+              onInput={() => clear("message")}
+            />
+          )}
         </Field>
         {/* A field only bots fill in: off-screen, out of the tab order and hidden from assistive tech. */}
         <div aria-hidden="true" className="sr-only">
