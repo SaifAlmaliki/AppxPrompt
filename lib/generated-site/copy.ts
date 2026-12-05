@@ -32,7 +32,9 @@ export type SiteUiCopy = {
     success: string
     error: string
     taken: string
+    /** Read after each required group's name as well as shown under a missing answer, so a single word. */
     required: string
+    invalidEmail: string
     noTimes: string
   }
   contact: {
@@ -43,6 +45,8 @@ export type SiteUiCopy = {
     submitting: string
     success: string
     error: string
+    required: string
+    invalidEmail: string
   }
 }
 
@@ -76,7 +80,8 @@ export const SITE_UI_COPY: Record<SiteLocale, SiteUiCopy> = {
       success: "You're booked in. We look forward to seeing you.",
       error: "We couldn't save your booking. Please try again.",
       taken: "already booked",
-      required: "Please fill in this field.",
+      required: "Required",
+      invalidEmail: "Enter an email address like name@example.com",
       noTimes: "No times are free on this day. Try another date.",
     },
     contact: {
@@ -87,6 +92,8 @@ export const SITE_UI_COPY: Record<SiteLocale, SiteUiCopy> = {
       submitting: "Sending…",
       success: "Thanks for your message. We'll reply soon.",
       error: "Your message didn't send. Please try again.",
+      required: "Please fill in this field.",
+      invalidEmail: "Enter an email address like name@example.com",
     },
   },
   ar: {
@@ -118,7 +125,8 @@ export const SITE_UI_COPY: Record<SiteLocale, SiteUiCopy> = {
       success: "تم حجز موعدك. نتطلع إلى رؤيتك.",
       error: "تعذّر حفظ الحجز. يُرجى المحاولة مرة أخرى.",
       taken: "محجوز",
-      required: "يُرجى تعبئة هذا الحقل.",
+      required: "مطلوب",
+      invalidEmail: "أدخل بريدًا إلكترونيًا صحيحًا، مثل name@example.com",
       noTimes: "لا توجد أوقات متاحة في هذا اليوم. جرّب تاريخًا آخر.",
     },
     contact: {
@@ -129,6 +137,8 @@ export const SITE_UI_COPY: Record<SiteLocale, SiteUiCopy> = {
       submitting: "جارٍ الإرسال…",
       success: "شكرًا لرسالتك. سنرد عليك قريبًا.",
       error: "لم تُرسل رسالتك. يُرجى المحاولة مرة أخرى.",
+      required: "يُرجى تعبئة هذا الحقل.",
+      invalidEmail: "أدخل بريدًا إلكترونيًا صحيحًا، مثل name@example.com",
     },
   },
 }

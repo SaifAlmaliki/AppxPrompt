@@ -315,8 +315,9 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     name: "Gallery",
     file: section("gallery"),
     purpose:
-      'Photos of the place or the work. "grid" crops them to squares, and with five or more the first is twice the size, so lead with the best photo; "masonry" flows them through columns at their own shapes, for mixed portrait and landscape work (portfolios, interiors, food). Every image needs real alt text.',
-    props: '{ id?: string; title: string; images: SectionImage[]; variant?: "grid" | "masonry"; headingLevel?: HeadingLevel }',
+      'Photos of the place or the work. "grid" crops them to squares, and with five or more the first is twice the size, so lead with the best photo; "masonry" flows them through columns at their own shapes, for mixed portrait and landscape work (portfolios, interiors, food). Every image needs real alt text. Until the photos exist, placeholders names each one still to come (e.g. "Treatment room"), shown after any images as a labelled, token-coloured block that assistive tech skips; swap each for an image once there is one.',
+    props:
+      '{ id?: string; title: string; images: SectionImage[]; placeholders?: string[]; variant?: "grid" | "masonry"; headingLevel?: HeadingLevel }',
   },
   {
     name: "BookingWidget",

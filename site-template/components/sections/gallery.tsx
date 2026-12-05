@@ -1,5 +1,6 @@
 import Image from "next/image";
 
+import { ImagePlaceholder } from "@/components/ui/image-placeholder";
 import { SectionHeading } from "@/components/ui/section-heading";
 import { cn } from "@/lib/utils";
 
@@ -9,18 +10,24 @@ export type GalleryProps = {
   id?: string;
   title: string;
   images: SectionImage[];
+  placeholders?: string[];
   variant?: "grid" | "masonry";
   headingLevel?: HeadingLevel;
 };
 
+/** Masonry placeholders take turns at these shapes, so the columns still look like mixed photos. */
+const MASONRY_RATIOS = ["3/4", "4/3", "1/1"] as const;
+
 /**
  * Photos of the place or the work. "grid" crops them to squares, the first twice the size when there are five or more
- * (fewer would leave holes beside it); "masonry" flows them through CSS columns, each at its own shape.
+ * (fewer would leave holes beside it); "masonry" flows them through CSS columns, each at its own shape. Placeholders,
+ * labelled blocks for photos still to come, follow the photos and are hidden from assistive tech.
  */
 function Gallery({
   id,
   title,
   images,
+  placeholders = [],
   variant = "grid",
   headingLevel = 2,
 }: GalleryProps) {
@@ -45,9 +52,24 @@ function Gallery({
               />
             </li>
           ))}
+          {placeholders.map((label, index) => (
+            <li
+              key={label}
+              aria-hidden="true"
+              className="mb-4 break-inside-avoid md:mb-6"
+            >
+              <ImagePlaceholder
+                ratio={MASONRY_RATIOS[index % MASONRY_RATIOS.length]}
+                label={label}
+              />
+            </li>
+          ))}
         </ul>
       </section>
     );
+
+  const large = (index: number) =>
+    index === 0 && images.length + placeholders.length >= 5;
 
   return (
     <section
@@ -57,28 +79,37 @@ function Gallery({
     >
       <SectionHeading title={title} level={headingLevel} />
       <ul className="grid grid-flow-dense grid-cols-2 gap-4 md:grid-cols-4 md:gap-6">
-        {images.map((image, index) => {
-          const large = index === 0 && images.length >= 5;
-          return (
-            <li
-              key={image.src}
-              className={cn("min-w-0", large && "col-span-2 row-span-2")}
-            >
-              <Image
-                src={image.src}
-                alt={image.alt}
-                width={image.width}
-                height={image.height}
-                sizes={
-                  large
-                    ? "(min-width: 72rem) 34rem, (min-width: 48rem) 50vw, 100vw"
-                    : "(min-width: 72rem) 17rem, (min-width: 48rem) 25vw, 50vw"
-                }
-                className="aspect-square h-full w-full rounded-lg object-cover"
-              />
-            </li>
-          );
-        })}
+        {images.map((image, index) => (
+          <li
+            key={image.src}
+            className={cn("min-w-0", large(index) && "col-span-2 row-span-2")}
+          >
+            <Image
+              src={image.src}
+              alt={image.alt}
+              width={image.width}
+              height={image.height}
+              sizes={
+                large(index)
+                  ? "(min-width: 72rem) 34rem, (min-width: 48rem) 50vw, 100vw"
+                  : "(min-width: 72rem) 17rem, (min-width: 48rem) 25vw, 50vw"
+              }
+              className="aspect-square h-full w-full rounded-lg object-cover"
+            />
+          </li>
+        ))}
+        {placeholders.map((label, index) => (
+          <li
+            key={label}
+            aria-hidden="true"
+            className={cn(
+              "min-w-0",
+              large(images.length + index) && "col-span-2 row-span-2",
+            )}
+          >
+            <ImagePlaceholder ratio="1/1" label={label} className="h-full" />
+          </li>
+        ))}
       </ul>
     </section>
   );

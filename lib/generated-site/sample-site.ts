@@ -1,206 +1,336 @@
-// A small starter website, written into a new website project until it has a design of its own.
+// The starter website a new website project is written with until it has a design of its own: a five-page
+// physiotherapy clinic, generated from a plan in any design direction, with hand-written pages built from the
+// section library. The pages are written as Biome formats them, so the site passes `biome check` as it is.
 
+import type { DataCollection } from "@/lib/agent-protocol"
+import { type DirectionId, normalizeSiteDesign } from "@/lib/generated-site/directions"
 import type { SiteFile } from "@/lib/generated-site/files"
+import { SAMPLE_COPY, SAMPLE_PAGE_IDS, type SampleCopy, type SamplePageId } from "@/lib/generated-site/sample-copy"
+import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { isWebPlatform, type ProjectPlatform } from "@/lib/projects"
+import { type PlannedPage, pageFilePath, type SiteLocale, type SitePlan } from "@/lib/site-protocol"
 
-const GLOBALS_CSS = `@import "tailwindcss";
+export type SampleSiteOptions = { direction?: DirectionId; themeId?: string; mode?: "light" | "dark"; locale?: SiteLocale }
 
-:root {
-  --background: oklch(0.985 0.006 85);
-  --foreground: oklch(0.23 0.02 250);
-  --muted: oklch(0.96 0.01 85);
-  --muted-foreground: oklch(0.48 0.02 250);
-  --primary: oklch(0.44 0.08 180);
-  --primary-foreground: oklch(0.985 0.006 85);
-  --border: oklch(0.9 0.012 85);
+const PAGE_PATHS: Record<SamplePageId, string> = {
+  home: "/",
+  services: "/services",
+  about: "/about",
+  book: "/book",
+  contact: "/contact",
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-border: var(--border);
-  --font-sans: ui-sans-serif, system-ui, sans-serif;
-  --font-display: ui-serif, Georgia, Cambria, "Times New Roman", serif;
-}
-`
+const FOOTER_PAGES: SamplePageId[] = ["services", "about", "contact"]
+
+const strings = (names: string[]) => names.map((name) => ({ name, type: "string" as const }))
+
+const COLLECTIONS: DataCollection[] = [
+  {
+    name: "bookings",
+    typeName: "Booking",
+    fields: strings(["serviceId", "date", "time", "name", "email", "phone", "notes", "idempotencyKey"]),
+    items: [],
+  },
+  { name: "enquiries", typeName: "Enquiry", fields: strings(["name", "email", "message"]), items: [] },
+]
 
 /** The files a new project starts with: the sample site for a website, nothing for a mobile app. */
 export function newProjectSeed(platform: ProjectPlatform, title: string): SiteFile[] {
   return isWebPlatform(platform) ? sampleSiteFiles(title) : []
 }
 
-/** The sample site, with `siteName` written into its code only as an escaped string literal. */
-export function sampleSiteFiles(siteName: string): SiteFile[] {
-  const name = JSON.stringify(siteName)
-  const titleTemplate = JSON.stringify(`%s · ${siteName}`)
+/** The sample clinic's plan, named `siteName`: five public pages, a header with all of them, bookings and enquiries. */
+export function samplePlan(siteName: string, options: SampleSiteOptions = {}): SitePlan {
+  const locale = options.locale ?? "en"
+  const copy = SAMPLE_COPY[locale]
+  const design = normalizeSiteDesign({
+    direction: options.direction ?? "calm-clinical",
+    themeId: options.themeId,
+    mode: options.mode,
+  })
+  const link = (id: SamplePageId) => ({ label: copy.pages[id].name, path: PAGE_PATHS[id] })
+  const pages: PlannedPage[] = SAMPLE_PAGE_IDS.map((id) => ({
+    id,
+    name: copy.pages[id].name,
+    path: PAGE_PATHS[id],
+    purpose: copy.pages[id].purpose,
+    keyElements: [...copy.pages[id].keyElements],
+    kind: "marketing",
+    access: "public",
+  }))
+  return {
+    siteName,
+    tagline: copy.tagline,
+    summary: copy.summary,
+    targetUsers: copy.targetUsers,
+    design,
+    pages,
+    navigation: { header: SAMPLE_PAGE_IDS.map(link), footer: FOOTER_PAGES.map(link), signIn: false },
+    collections: COLLECTIONS.map((collection) => ({ ...collection, fields: [...collection.fields], items: [] })),
+    components: [
+      { name: "BookingForm", purpose: copy.components.bookingForm },
+      { name: "ContactForm", purpose: copy.components.contactForm },
+    ],
+    serverRoutes: [],
+    locale,
+  }
+}
 
-  return [
-    {
-      path: "app/layout.tsx",
-      content: `import type { Metadata } from "next";
-import type { ReactNode } from "react";
+// ---- Writing data as Biome formats it (80 columns, 2-space indent, trailing commas) ----
 
-import { SiteFooter } from "@/components/site-footer";
-import { SiteHeader } from "@/components/site-header";
+type Data = string | number | boolean | Data[] | { [key: string]: Data | undefined }
 
-import "./globals.css";
+const LINE_WIDTH = 80
+/** Biome breaks a long `key: "text"` after the colon, but not when the key is shorter than this. */
+const SHORT_KEY = 5
+
+/** Columns a line takes: combining marks such as Arabic short vowels take none. */
+function columns(line: string): number {
+  return [...line].filter((char) => !/\p{M}/u.test(char)).length
+}
+
+function scalar(value: string | number | boolean): string {
+  return typeof value === "string"
+    ? JSON.stringify(value).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`)
+    : String(value)
+}
+
+function isScalar(value: Data): value is string | number | boolean {
+  return typeof value !== "object"
+}
+
+function property(key: string, value: Data, indent: number): string {
+  const pad = " ".repeat(indent)
+  if (isScalar(value)) {
+    const line = `${pad}${key}: ${scalar(value)},`
+    if (columns(line) <= LINE_WIDTH || typeof value !== "string" || key.length < SHORT_KEY) return line
+    return `${pad}${key}:\n${pad}  ${scalar(value)},`
+  }
+  if (Array.isArray(value) && value.every(isScalar)) {
+    const line = `${pad}${key}: [${value.map(scalar).join(", ")}],`
+    if (value.length === 0 || columns(line) <= LINE_WIDTH) return line
+    return `${pad}${key}: [\n${value.map((item) => `${pad}  ${scalar(item)},\n`).join("")}${pad}],`
+  }
+  return `${pad}${key}: ${block(value, indent)},`
+}
+
+/** An object, or a list of objects, starting on the current line and closing at `indent`. */
+function block(value: Data, indent: number): string {
+  const pad = " ".repeat(indent)
+  if (Array.isArray(value))
+    return `[\n${value.map((item) => `${pad}  ${block(item, indent + 2)},\n`).join("")}${pad}]`
+  if (isScalar(value)) return scalar(value)
+  const lines = Object.entries(value).flatMap(([key, item]) => (item === undefined ? [] : [property(key, item, indent + 2)]))
+  return `{\n${lines.join("\n")}\n${pad}}`
+}
+
+// ---- The pages ----
+
+type Section = { name: string; from: string; element: string }
+
+const section = (name: string, file: string, element: string): Section => ({
+  name,
+  from: `@/components/sections/${file}`,
+  element,
+})
+
+function importLines(sections: Section[]): string {
+  const imports = new Map<string, string[]>()
+  for (const { name, from } of sections) imports.set(from, [...(imports.get(from) ?? []), name])
+  imports.set("@/lib/site-config", ["siteConfig"])
+  return [...imports.keys()]
+    .sort()
+    .map((from) => `import { ${imports.get(from)!.sort().join(", ")} } from "${from}";`)
+    .join("\n")
+}
+
+function pageFile(component: string, copy: Data, locale: SiteLocale, sections: Section[]): string {
+  return `import type { Metadata } from "next";
+
+${importLines(sections)}
+
+const copy = ${block(copy, 0)};
 
 export const metadata: Metadata = {
-  title: { default: ${name}, template: ${titleTemplate} },
+  title: copy.meta.title,
+  description: copy.meta.description,
+  openGraph: {
+    title: \`\${copy.meta.title} | \${siteConfig.name}\`,
+    description: copy.meta.description,
+    siteName: siteConfig.name,
+    type: "website",
+    locale: ${scalar(locale === "ar" ? "ar_AR" : "en_US")},
+    images: [
+      {
+        url: "/opengraph-image",
+        width: 1200,
+        height: 630,
+        alt: siteConfig.name,
+      },
+    ],
+  },
 };
 
-export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
-  return (
-    <html lang="en">
-      <body className="flex min-h-dvh flex-col bg-background font-sans text-foreground antialiased">
-        <SiteHeader />
-        <main className="flex-1">{children}</main>
-        <SiteFooter />
-      </body>
-    </html>
-  );
-}
-`,
-    },
-    { path: "app/globals.css", content: GLOBALS_CSS },
-    {
-      path: "app/(marketing)/page.tsx",
-      content: `import Link from "next/link";
-
-const services = [
-  {
-    title: "First consultation",
-    description: "An unhurried conversation to understand what you need and how we can help.",
-  },
-  {
-    title: "A plan made for you",
-    description: "Clear next steps built around your goals, your schedule and your budget.",
-  },
-  {
-    title: "Ongoing support",
-    description: "Regular check-ins and adjustments, so progress keeps moving the right way.",
-  },
-];
-
-export default function HomePage() {
+export default function ${component}() {
   return (
     <>
-      <section className="mx-auto max-w-5xl px-6 py-24 sm:py-32">
-        <p className="text-sm font-medium uppercase tracking-widest text-primary">Welcome</p>
-        <h1 className="mt-4 max-w-3xl font-display text-5xl leading-tight tracking-tight sm:text-6xl">{${name}}</h1>
-        <p className="mt-6 max-w-2xl text-lg text-muted-foreground">
-          Thoughtful, personal service from people who care about getting it right.
-        </p>
-        <div className="mt-10 flex flex-wrap gap-4">
-          <Link
-            href="/about"
-            className="rounded-full bg-primary px-6 py-3 text-sm font-medium text-primary-foreground transition hover:opacity-90"
-          >
-            Get to know us
-          </Link>
-        </div>
-      </section>
-
-      <section className="border-y border-border bg-muted">
-        <div className="mx-auto max-w-5xl px-6 py-20">
-          <h2 className="font-display text-3xl tracking-tight">What we offer</h2>
-          <div className="mt-10 grid gap-10 sm:grid-cols-3">
-            {services.map((service) => (
-              <div key={service.title}>
-                <h3 className="text-lg font-semibold">{service.title}</h3>
-                <p className="mt-3 text-muted-foreground">{service.description}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section className="mx-auto max-w-5xl px-6 py-24 text-center">
-        <h2 className="font-display text-3xl tracking-tight sm:text-4xl">Ready when you are</h2>
-        <p className="mx-auto mt-4 max-w-xl text-muted-foreground">
-          Tell us a little about what you are looking for, and we will take it from there.
-        </p>
-        <Link
-          href="/about"
-          className="mt-8 inline-block rounded-full border border-border px-6 py-3 text-sm font-medium transition hover:bg-muted"
-        >
-          Get in touch
-        </Link>
-      </section>
-    </>
+${sections.map((s) => `      ${s.element}\n`).join("")}    </>
   );
 }
-`,
-    },
-    {
-      path: "app/(marketing)/about/page.tsx",
-      content: `import type { Metadata } from "next";
+`
+}
 
-export const metadata: Metadata = {
-  title: "About",
-};
+function pages(copy: SampleCopy, locale: SiteLocale): Record<SamplePageId, string> {
+  const { home, services, about, book, contact } = copy
+  return {
+    home: pageFile("HomePage", home, locale, [
+      section("HeroSplit", "hero-split", "<HeroSplit {...copy.hero} />"),
+      section("FeatureGrid", "feature-grid", '<FeatureGrid {...copy.steps} variant="numbered" />'),
+      section("Testimonials", "testimonials", '<Testimonials {...copy.testimonials} variant="feature" />'),
+      section("CtaBand", "cta-band", '<CtaBand {...copy.cta} variant="solid" />'),
+    ]),
+    services: pageFile("ServicesPage", services, locale, [
+      section("HeroStatement", "hero-statement", "<HeroStatement {...copy.hero} />"),
+      section("ServiceList", "service-list", "<ServiceList {...copy.services} />"),
+      section("Pricing", "pricing", '<Pricing id="packages" {...copy.pricing} />'),
+      section("Faq", "faq", "<Faq {...copy.faq} />"),
+    ]),
+    about: pageFile(
+      "AboutPage",
+      { ...about, gallery: { title: about.gallery.title, images: [], placeholders: about.gallery.placeholders } },
+      locale,
+      [
+        section("HeroEditorial", "hero-editorial", "<HeroEditorial {...copy.hero} />"),
+        section("Team", "team", '<Team id="team" {...copy.team} />'),
+        section("Gallery", "gallery", '<Gallery {...copy.gallery} variant="grid" />'),
+      ],
+    ),
+    book: pageFile("BookPage", book, locale, [
+      section("HeroMedia", "hero-media", "<HeroMedia {...copy.hero} />"),
+      { name: "BookingForm", from: "@/components/booking/booking-form", element: "<BookingForm {...copy.booking} />" },
+    ]),
+    contact: pageFile("ContactPage", contact, locale, [
+      section("HeroStatement", "hero-statement", "<HeroStatement {...copy.hero} />"),
+      { name: "ContactForm", from: "@/components/contact/contact-form", element: "<ContactForm {...copy.contact} />" },
+    ]),
+  }
+}
 
-export default function AboutPage() {
+const BOOKING_FORM = `"use client";
+
+import {
+  type BookingRequest,
+  BookingWidget,
+  type BookingWidgetProps,
+} from "@/components/sections/booking-widget";
+import { useCollection } from "@/lib/backend";
+import { siteConfig } from "@/lib/site-config";
+
+export type BookingFormProps = Omit<
+  BookingWidgetProps,
+  "onSubmit" | "labels" | "taken"
+>;
+
+const sameDetails = (a: BookingRequest, b: BookingRequest) =>
+  a.serviceId === b.serviceId &&
+  a.date === b.date &&
+  a.time === b.time &&
+  a.name === b.name &&
+  a.email === b.email &&
+  (a.phone ?? "") === (b.phone ?? "") &&
+  (a.notes ?? "") === (b.notes ?? "");
+
+/** The booking widget, saving each booking to the bookings collection. */
+export function BookingForm(props: BookingFormProps) {
+  const { items, add } = useCollection("bookings");
+
+  const taken: Record<string, string[]> = {};
+  for (const booking of items) {
+    taken[booking.date] = [...(taken[booking.date] ?? []), booking.time];
+  }
+
+  const onSubmit = async (request: BookingRequest) => {
+    // A retry of a booking that went through comes back with the same key: only an identical one is accepted.
+    const earlier = items.find(
+      (booking) => booking.idempotencyKey === request.idempotencyKey,
+    );
+    if (earlier) {
+      if (sameDetails(earlier, request)) return;
+      throw new Error("This booking key was used for a different booking.");
+    }
+    if (taken[request.date]?.includes(request.time)) {
+      throw new Error("That time has just been booked.");
+    }
+    await add({
+      serviceId: request.serviceId,
+      date: request.date,
+      time: request.time,
+      name: request.name,
+      email: request.email,
+      phone: request.phone ?? "",
+      notes: request.notes ?? "",
+      idempotencyKey: request.idempotencyKey,
+    });
+  };
+
   return (
-    <section className="mx-auto max-w-3xl px-6 py-24">
-      <p className="text-sm font-medium uppercase tracking-widest text-primary">About</p>
-      <h1 className="mt-4 font-display text-4xl tracking-tight sm:text-5xl">{${name}}</h1>
-      <div className="mt-8 space-y-6 text-lg text-muted-foreground">
-        <p>We started with a simple idea: everyone deserves care that is attentive, honest and easy to arrange.</p>
-        <p>
-          Every visit begins by listening. From there we work alongside you, explain each step, and keep things
-          moving at a pace that suits you.
-        </p>
-      </div>
-    </section>
+    <BookingWidget
+      {...props}
+      taken={taken}
+      onSubmit={onSubmit}
+      labels={siteConfig.ui.booking}
+    />
   );
 }
-`,
-    },
-    {
-      path: "components/site-header.tsx",
-      content: `import Link from "next/link";
+`
 
-export function SiteHeader() {
+const CONTACT_FORM = `"use client";
+
+import {
+  type ContactRequest,
+  ContactSection,
+  type ContactSectionProps,
+} from "@/components/sections/contact-section";
+import { useCollection } from "@/lib/backend";
+import { siteConfig } from "@/lib/site-config";
+
+export type ContactFormProps = Omit<ContactSectionProps, "onSubmit" | "labels">;
+
+/** The contact section, saving each message to the enquiries collection. */
+export function ContactForm(props: ContactFormProps) {
+  const { add } = useCollection("enquiries");
+
+  const onSubmit = async (message: ContactRequest) => {
+    // Only bots fill in the hidden website field: their messages are dropped, though the form thanks them.
+    if (message.website !== "") return;
+    await add({
+      name: message.name,
+      email: message.email,
+      message: message.message,
+    });
+  };
+
   return (
-    <header className="border-b border-border">
-      <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
-        <Link href="/" className="font-display text-lg tracking-tight">
-          {${name}}
-        </Link>
-        <nav className="flex gap-6 text-sm text-muted-foreground">
-          <Link href="/" className="transition hover:text-foreground">
-            Home
-          </Link>
-          <Link href="/about" className="transition hover:text-foreground">
-            About
-          </Link>
-        </nav>
-      </div>
-    </header>
+    <ContactSection
+      {...props}
+      onSubmit={onSubmit}
+      labels={siteConfig.ui.contact}
+    />
   );
 }
-`,
-    },
-    {
-      path: "components/site-footer.tsx",
-      content: `export function SiteFooter() {
-  return (
-    <footer className="border-t border-border">
-      <div className="mx-auto flex max-w-5xl flex-col gap-2 px-6 py-10 text-sm text-muted-foreground sm:flex-row sm:justify-between">
-        <p>
-          © {new Date().getFullYear()} {${name}}
-        </p>
-        <p>All rights reserved.</p>
-      </div>
-    </footer>
-  );
-}
-`,
-    },
+`
+
+/**
+ * The sample site: the generated files for its plan, its five pages and the two client components that connect the
+ * booking and contact widgets to their collections. `siteName` only reaches code through lib/site-config.ts, as JSON.
+ */
+export function sampleSiteFiles(siteName: string, options: SampleSiteOptions = {}): SiteFile[] {
+  const plan = samplePlan(siteName, options)
+  const written = pages(SAMPLE_COPY[plan.locale], plan.locale)
+  return [
+    ...generatedSiteFiles(plan),
+    ...plan.pages.map((page) => ({ path: pageFilePath(page), content: written[page.id as SamplePageId] })),
+    { path: "components/booking/booking-form.tsx", content: BOOKING_FORM },
+    { path: "components/contact/contact-form.tsx", content: CONTACT_FORM },
   ]
 }

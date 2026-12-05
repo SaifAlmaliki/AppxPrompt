@@ -224,12 +224,12 @@ export const metadata: Metadata = {
 export default function AdminLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <>
-      <header className="border-b border-border bg-surface">
+      <header className="border-border border-b bg-surface">
         <div className="container flex min-h-14 items-center justify-between gap-4">
-          <Link href="/" className="inline-flex min-h-11 items-center font-display text-lg text-foreground">
+          <Link href="/" className="inline-flex min-h-11 items-center font-display text-foreground text-lg">
             {siteConfig.name}
           </Link>
-          <span className="text-sm text-muted-foreground">{siteConfig.ui.admin}</span>
+          <span className="text-muted-foreground text-sm">{siteConfig.ui.admin}</span>
         </div>
       </header>
       ${MAIN}
@@ -515,7 +515,10 @@ function iconSvg(plan: SitePlan, shell: Shell): string {
   const label = letter
     ? `<text x="32" y="34" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, sans-serif" font-size="34" font-weight="700" fill="${xml(foreground)}">${xml(letter)}</text>`
     : ""
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${xml(primary)}"/>${label}</svg>\n`
+  const name = text(plan.siteName).trim()
+  // Named for anything that shows the file on its own; a site with no name gets a purely decorative icon.
+  const named = name ? `><title>${xml(name)}</title>` : ` aria-hidden="true">`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"${named}<rect width="64" height="64" rx="14" fill="${xml(primary)}"/>${label}</svg>\n`
 }
 
 /** The shell's files, in no particular order. Every one is the same for the same plan. */

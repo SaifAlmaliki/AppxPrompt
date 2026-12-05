@@ -269,6 +269,26 @@ describe("Gallery", () => {
     expect(six[0][1]).toContain("row-span-2")
   })
 
+  it.each(["grid", "masonry"] as const)(
+    "stands in token-coloured blocks for photos still to come in the %s layout",
+    (variant) => {
+      const out = html(<Gallery title="Clinic" images={[img]} placeholders={["Reception", "Treatment room"]} variant={variant} />)
+      expect(tags(out, "li")).toBe(3)
+      expect(count(out, " alt=")).toBe(1)
+      expect(count(out, 'data-slot="image-placeholder"')).toBe(2)
+      // Decoration, like every placeholder: the list's items for them are hidden from assistive tech too.
+      expect(count(out, '<li aria-hidden="true"')).toBe(2)
+      expect(out).toContain("Treatment room")
+      expect(out.indexOf(" alt=")).toBeLessThan(out.indexOf("image-placeholder"))
+    },
+  )
+
+  it("counts placeholders with photos when it enlarges the grid's first tile", () => {
+    const labels = ["Reception", "Room one", "Studio", "Room two", "Equipment"]
+    expect(largeTiles(html(<Gallery title="Clinic" images={[]} placeholders={labels.slice(0, 4)} />))).toEqual([])
+    expect(largeTiles(html(<Gallery title="Clinic" images={[]} placeholders={labels} />)).map(([i]) => i)).toEqual([0])
+  })
+
   it("keeps each photo's own shape in the masonry layout, set in CSS columns", () => {
     const out = html(<Gallery title="Clinic" images={[img, img2]} variant="masonry" />)
     expect(out).toMatch(/<ul[^>]*class="[^"]*\bcolumns-2\b/)

@@ -19,7 +19,7 @@ const HEALTH_WAIT_MS = 3 * 60_000
 const PAGE_TIMEOUT_MS = 3 * 60_000
 const INTERNAL_HEADER = "x-appxprompt-internal"
 /** Never copied into the VM: installed or generated there, or local-only. */
-const SKIPPED = new Set(["node_modules", ".next", "next-env.d.ts", "AGENTS.md", "CLAUDE.md", ".vercel"])
+const SKIPPED = new Set(["node_modules", ".next", "next-env.d.ts", "AGENTS.md", "CLAUDE.md", ".vercel", ".sample-files.json", ".next-before-sample"])
 
 const { VERCEL_TEAM_ID: teamId, VERCEL_PROJECT_ID: projectId, VERCEL_TOKEN: token } = process.env
 if (!teamId || !projectId || !token) {

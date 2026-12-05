@@ -12,7 +12,9 @@ describe("newProjectSeed", () => {
   it("seeds the sample site for a website project", () => {
     const files = newProjectSeed("web", "Physio Clinic")
     expect(files.map((f) => f.path)).toContain("app/(marketing)/page.tsx")
-    expect(files.find((f) => f.path === "app/layout.tsx")?.content).toContain('"Physio Clinic"')
+    // The layout reads the name from lib/site-config.ts, where it's written as a JSON string.
+    expect(files.find((f) => f.path === "lib/site-config.ts")?.content).toContain('"name": "Physio Clinic"')
+    expect(files.find((f) => f.path === "app/layout.tsx")?.content).toContain("siteConfig.name")
   })
 })
 

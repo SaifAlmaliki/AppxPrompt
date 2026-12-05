@@ -26,6 +26,7 @@ import { DESIGN_DIRECTIONS, DIRECTION_IDS } from "@/lib/generated-site/direction
 import type { SiteFile } from "@/lib/generated-site/files"
 import { siteFontsFile } from "@/lib/generated-site/generate/fonts"
 import { siteGlobalsCss } from "@/lib/generated-site/generate/tokens"
+import { type SampleSiteOptions, sampleSiteFiles } from "@/lib/generated-site/sample-site"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import type { SitePlan } from "@/lib/site-protocol"
 
@@ -148,6 +149,22 @@ describe("generated files in the site template", () => {
       })),
     )
     expect(await typeCheck(templateCopy([...kept, ...fonts]))).toBe("")
+  })
+
+  // The sample site's pages are the first that compose the library's sections, so they check the sections' props too.
+  const SAMPLES: Record<string, SampleSiteOptions> = {
+    "calm-clinical, English": { direction: "calm-clinical" },
+    "editorial, Arabic": { direction: "editorial", locale: "ar" },
+  }
+
+  it.each(Object.keys(SAMPLES))("type-checks the sample site for %s", { timeout: 120_000 }, async (name) => {
+    const files = sampleSiteFiles("Harbour Physio", SAMPLES[name])
+    const { kept, skipped } = compilable(files)
+    expect(skipped).toEqual([])
+    expect(kept.map((file) => file.path)).toEqual(
+      expect.arrayContaining(["app/(marketing)/page.tsx", "app/(marketing)/book/page.tsx", "components/booking/booking-form.tsx"]),
+    )
+    expect(await typeCheck(templateCopy(kept))).toBe("")
   })
 
   it("compiles every theme's stylesheet with Tailwind", { timeout: 60_000 }, async () => {

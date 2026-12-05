@@ -421,6 +421,21 @@ describe("SEO files", () => {
     expect(icon2(">x")).toContain(">&gt;</text>")
     expect(icon2("   ")).not.toContain("<text")
   })
+
+  it("names the icon after the site, or hides a nameless one, so Biome's SVG title rule passes", () => {
+    const icon = (siteName: string) => file(siteShellFiles({ ...plan, siteName }), "app/icon.svg")
+    expect(icon("Harbour Physio")).toMatch(/^<svg [^>]*><title>Harbour Physio<\/title><rect /)
+    expect(icon("<b> & co")).toContain("<title>&lt;b&gt; &amp; co</title>")
+    expect(icon("   ")).toMatch(/^<svg [^>]*aria-hidden="true"[^>]*><rect /)
+    expect(icon("   ")).not.toContain("<title>")
+  })
+
+  it("sorts the admin header's classes as Biome does", () => {
+    const layout = file(siteShellFiles(plan), "app/(admin)/layout.tsx")
+    expect(layout).toContain('className="border-border border-b bg-surface"')
+    expect(layout).toContain('className="inline-flex min-h-11 items-center font-display text-foreground text-lg"')
+    expect(layout).toContain('className="text-muted-foreground text-sm"')
+  })
 })
 
 describe("the shell", () => {

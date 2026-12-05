@@ -36,6 +36,10 @@ yarn-error.log*
 # vercel
 .vercel
 
+# what `node scripts/sample-site.mjs write` replaced, for `clean` to put back, and the .next its check sets aside
+/.sample-files.json
+/.next-before-sample/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

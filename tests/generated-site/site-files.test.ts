@@ -157,6 +157,16 @@ describe("generatedSiteFiles", () => {
     for (const v of Object.values(flatten(SITE_UI_COPY.en))) expect(v.trim()).not.toBe("")
   })
 
+  it("has every label the booking and contact sections take", () => {
+    for (const locale of ["en", "ar"] as const) {
+      const { booking, contact } = SITE_UI_COPY[locale]
+      expect(Object.keys(booking)).toEqual(expect.arrayContaining(["required", "invalidEmail", "noTimes", "taken"]))
+      expect(Object.keys(contact)).toEqual(expect.arrayContaining(["required", "invalidEmail"]))
+    }
+    // The booking widget reads `required` after each required group's name, as well as under a missing answer.
+    expect(SITE_UI_COPY.en.booking.required).toBe("Required")
+  })
+
   it("uses tokens and logical sides only", () => {
     const ar = generatedSiteFiles({ ...plan, locale: "ar" })
     const dark = generatedSiteFiles({ ...plan, design: { direction: "bold-modern", themeId: "volt", mode: "dark" } })
