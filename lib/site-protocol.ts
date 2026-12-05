@@ -1,0 +1,118 @@
+// Types shared by the website agent (server) and the website workspace (client).
+// Client-safe: the only runtime import is DIRECTION_IDS.
+
+import type { DataCollection, PlannedServerRoute } from "@/lib/agent-protocol"
+import type { AppBackend } from "@/lib/backend-protocol"
+import { DIRECTION_IDS, type DirectionId } from "@/lib/generated-site/directions"
+
+export const PAGE_KINDS = ["marketing", "app", "admin"] as const
+export type PageKind = (typeof PAGE_KINDS)[number]
+
+export const PAGE_ACCESS = ["public", "signed-in", "owner"] as const
+export type PageAccess = (typeof PAGE_ACCESS)[number]
+
+export const SITE_LOCALES = ["en", "ar"] as const
+export type SiteLocale = (typeof SITE_LOCALES)[number]
+
+export type PlannedPage = {
+  /** kebab-case slug. */
+  id: string
+  name: string
+  /** The URL path, e.g. "/" or "/bookings/[bookingId]". Matches SITE_PAGE_PATH. */
+  path: string
+  purpose: string
+  keyElements: string[]
+  kind: PageKind
+  access: PageAccess
+}
+
+export type SiteNavLink = { label: string; path: string }
+
+export type SiteNavigation = {
+  header: SiteNavLink[]
+  footer: SiteNavLink[]
+  signIn: boolean
+  /** A header layout from SECTION_LIBRARY. Absent means the direction's default. */
+  headerVariant?: string
+  /** A footer layout from SECTION_LIBRARY. Absent means the direction's default. */
+  footerVariant?: string
+}
+
+export type SiteDesign = { direction: DirectionId; themeId: string; mode: "light" | "dark" }
+
+/** A piece of UI that pages share. Its code lives in site_files, so `code` stays unset. */
+export type SiteComponent = {
+  /** PascalCase, e.g. "BookingCard". */
+  name: string
+  purpose: string
+  code?: string
+  /** The feature folder it belongs to (Phase 3). */
+  feature?: string
+}
+
+/** What a generated site needs to reach its backend. Safe to ship inside the site. */
+export type SiteBackend = AppBackend
+
+/** Placeholder until Phase 7 defines web server routes; `SitePlan.serverRoutes` is always [] before then. */
+export type SiteServerRoute = PlannedServerRoute
+
+/** Placeholder until Phase 4 defines the shape. */
+export type SitePendingChanges = Record<string, unknown>
+
+/** Placeholder until Phase 3 defines the build's finished steps. */
+export type SiteBuildSteps = Record<string, boolean>
+
+export type SitePlan = {
+  siteName: string
+  tagline: string
+  summary: string
+  targetUsers: string
+  design: SiteDesign
+  pages: PlannedPage[]
+  navigation: SiteNavigation
+  collections: DataCollection[]
+  components: SiteComponent[]
+  serverRoutes: SiteServerRoute[]
+  pendingChanges?: SitePendingChanges
+  backend?: SiteBackend
+  buildSteps?: SiteBuildSteps
+  locale: SiteLocale
+}
+
+export const ROUTE_GROUPS: Record<PageKind, "(marketing)" | "(app)" | "(admin)"> = {
+  marketing: "(marketing)",
+  app: "(app)",
+  admin: "(admin)",
+}
+
+/** "/" or one or more segments, each a kebab-case name or `[param]`. */
+export const SITE_PAGE_PATH = /^\/$|^(?:\/(?:[a-z0-9][a-z0-9-]*|\[[a-z][A-Za-z0-9]*\]))+$/
+
+/** The page's file: "/about" in marketing is "app/(marketing)/about/page.tsx". */
+export function pageFilePath(page: Pick<PlannedPage, "path" | "kind">): string {
+  if (!SITE_PAGE_PATH.test(page.path)) throw new Error(`Invalid page path: ${page.path}`)
+  const group = ROUTE_GROUPS[page.kind]
+  return page.path === "/" ? `app/${group}/page.tsx` : `app/${group}${page.path}/page.tsx`
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+/** Whether a stored plan is a website's plan rather than an app's. */
+export function isSitePlan(plan: unknown): plan is SitePlan {
+  if (!isRecord(plan)) return false
+  const { design, navigation } = plan
+  return (
+    typeof plan.siteName === "string" &&
+    isRecord(design) &&
+    (DIRECTION_IDS as readonly unknown[]).includes(design.direction) &&
+    Array.isArray(plan.pages) &&
+    Array.isArray(plan.collections) &&
+    Array.isArray(plan.components) &&
+    Array.isArray(plan.serverRoutes) &&
+    isRecord(navigation) &&
+    Array.isArray(navigation.header) &&
+    (SITE_LOCALES as readonly unknown[]).includes(plan.locale)
+  )
+}
