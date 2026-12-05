@@ -16,9 +16,19 @@ export const EDIT_CREDITS = 5
 export const IMAGE_CREDITS = 1
 export const SMALL_APP_CREDITS = 4 * SCREEN_CREDITS
 
-export const PLANS: Record<PlanId, { name: string; maxProjects: number | null; maxScreens: number; nativePublish: boolean }> = {
-  free: { name: "Free", maxProjects: 2, maxScreens: 5, nativePublish: false },
-  pro: { name: "Pro", maxProjects: null, maxScreens: 10, nativePublish: true },
+export const PLANS: Record<
+  PlanId,
+  {
+    name: string
+    maxProjects: number | null
+    maxScreens: number
+    nativePublish: boolean
+    /** How long a website's live preview may run per UTC day: for one project, and across all of a person's projects. */
+    sitePreviewDailyMs: { project: number; user: number }
+  }
+> = {
+  free: { name: "Free", maxProjects: 2, maxScreens: 5, nativePublish: false, sitePreviewDailyMs: { project: 45 * 60_000, user: 45 * 60_000 } },
+  pro: { name: "Pro", maxProjects: null, maxScreens: 10, nativePublish: true, sitePreviewDailyMs: { project: 3 * 3_600_000, user: 5 * 3_600_000 } },
 }
 
 /** Shown on the pricing page. Keep it the same as the Stripe price in `STRIPE_PRO_PRICE_ID`. */

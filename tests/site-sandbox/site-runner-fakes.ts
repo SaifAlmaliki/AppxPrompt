@@ -1,0 +1,194 @@
+// A fake Vercel SDK, an in-memory SiteSandboxStore, a fake clock and a fake fetch for the site runner's tests.
+
+import type { SiteFile } from "@/lib/generated-site/files"
+import type { SiteSandboxState, SiteSandboxStore } from "@/lib/site-sandbox/state"
+import { createSiteRunner, type SiteSandboxHandle } from "@/lib/site-sandbox/vercel-site-runner"
+
+export const T0 = Date.UTC(2026, 0, 1, 12)
+export const SECRET_VALUE = "sk-live-" + "s".repeat(40)
+
+export function memoryStore(clock: () => number) {
+  const rows = new Map<string, SiteSandboxState>()
+  const users = new Map<string, number>()
+  const blank = (userId: number): SiteSandboxState => ({
+    userId, sandboxId: null, domain: null, startingUntil: null, sessionStartedAt: null, deadlineAt: null, usageDay: null, usageMs: 0,
+  })
+  const store: SiteSandboxStore & { rows: Map<string, SiteSandboxState>; users: Map<string, number> } = {
+    rows,
+    users,
+    async get(id) {
+      const found = rows.get(id)
+      return found ? { ...found } : null
+    },
+    async claimStart(id, userId, until) {
+      const current = rows.get(id)
+      if (current?.startingUntil && current.startingUntil.getTime() > clock()) return false
+      rows.set(id, { ...(current ?? blank(userId)), userId, startingUntil: until })
+      return true
+    },
+    async releaseClaim(id) {
+      const current = rows.get(id)
+      if (current) rows.set(id, { ...current, startingUntil: null })
+    },
+    async saveStarted(id, s) {
+      const current = rows.get(id)
+      if (current) rows.set(id, { ...current, ...s, startingUntil: null })
+    },
+    async saveDeadline(id, deadlineAt) {
+      const current = rows.get(id)
+      if (current) rows.set(id, { ...current, deadlineAt })
+    },
+    async clearIfCurrent(id, sandboxId) {
+      const current = rows.get(id)
+      if (!current || current.sandboxId !== sandboxId) return false
+      rows.set(id, { ...current, sandboxId: null, domain: null, sessionStartedAt: null, deadlineAt: null })
+      return true
+    },
+    async addProjectUsage(id, ms, day) {
+      const current = rows.get(id)
+      if (!current) throw new Error("no row")
+      const usageMs = Math.max(0, (current.usageDay === day ? current.usageMs : 0) + ms)
+      rows.set(id, { ...current, usageDay: day, usageMs })
+      return usageMs
+    },
+    async addUserUsage(userId, ms, day) {
+      const key = `${userId}:${day}`
+      const usageMs = Math.max(0, (users.get(key) ?? 0) + ms)
+      users.set(key, usageMs)
+      return usageMs
+    },
+    async countRunning(now) {
+      return [...rows.values()].filter((row) => row.sandboxId && row.deadlineAt && row.deadlineAt.getTime() > now.getTime()).length
+    },
+  }
+  return store
+}
+
+export type FakeHandle = SiteSandboxHandle & {
+  stdin: string
+  stops: number
+  deletes: number
+  extended: number[]
+  writes: { path: string; content: string }[][]
+  runArgs: Record<string, unknown> | null
+  healthy: boolean
+}
+
+export type SelfcheckAnswer = { status?: number; body: string }
+
+export function setup(
+  options: {
+    selfcheck?: unknown
+    selfcheckAnswer?: SelfcheckAnswer
+    files?: SiteFile[]
+    credentials?: Record<string, string>
+    maxRunning?: number
+    neverHealthy?: boolean
+  } = {},
+) {
+  let now = T0
+  const clock = () => now
+  const state = memoryStore(clock)
+  const handles = new Map<string, FakeHandle>()
+  const created: Record<string, unknown>[] = []
+  const kept: Promise<unknown>[] = []
+  const fetchCalls: { url: string; headers: Record<string, string> }[] = []
+  const credentials = options.credentials ?? {}
+  const selfcheck = {
+    answer:
+      options.selfcheckAnswer ??
+      ({ status: 200, body: JSON.stringify(options.selfcheck ?? { egressBlocked: true, envKeys: Object.keys(credentials).length }) } as SelfcheckAnswer),
+  }
+  let files: SiteFile[] = options.files ?? [{ path: "app/page.tsx", content: "export default function Page() { return null }" }]
+
+  const sdk = {
+    async create(opts: object) {
+      created.push(opts as Record<string, unknown>)
+      const name = (opts as { name: string }).name
+      const fake: FakeHandle = {
+        name,
+        stdin: "",
+        stops: 0,
+        deletes: 0,
+        extended: [],
+        writes: [],
+        runArgs: null,
+        healthy: !options.neverHealthy,
+        domain: () => `https://${name}.vercel.run`,
+        async writeFiles(list) {
+          fake.writes.push(list.map((file) => ({ path: file.path, content: Buffer.from(file.content).toString("utf8") })))
+        },
+        async runCommand(params) {
+          fake.runArgs = params as unknown as Record<string, unknown>
+          for await (const chunk of params.stdin) fake.stdin += String(chunk)
+          return {}
+        },
+        async extendTimeout(ms) {
+          fake.extended.push(ms)
+        },
+        async stop() {
+          fake.stops++
+          fake.healthy = false
+        },
+        async delete() {
+          fake.deletes++
+        },
+      }
+      handles.set(name, fake)
+      return fake
+    },
+    async get(name: string) {
+      const found = handles.get(name)
+      if (!found) throw new Error("not found")
+      return found
+    },
+  }
+
+  const fetchFake = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input))
+    fetchCalls.push({ url: url.href, headers: { ...((init?.headers as Record<string, string>) ?? {}) } })
+    const handle = handles.get(url.hostname.replace(/\.vercel\.run$/, ""))
+    if (!handle || !handle.healthy) throw new TypeError("fetch failed")
+    if (url.pathname === "/appx-internal/health") return new Response("ok", { status: 200 })
+    if (url.pathname === "/appx-internal/selfcheck") {
+      return new Response(selfcheck.answer.body, { status: selfcheck.answer.status ?? 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response("not found", { status: 404 })
+  }) as typeof fetch
+
+  const runner = createSiteRunner({
+    sdk,
+    state,
+    files: async () => files,
+    credentials: async () => credentials,
+    allowedHosts: async () => ["appxprompt.test", "fonts.googleapis.com", "fonts.gstatic.com"],
+    fetch: fetchFake,
+    now: clock,
+    snapshotId: "snap_template",
+    maxRunning: options.maxRunning ?? 100,
+    keepAlive: (work) => kept.push(work),
+    sleep: async (ms) => {
+      await new Promise((resolve) => setImmediate(resolve))
+      now += ms
+    },
+  })
+
+  /** Waits until every background start has finished. */
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+      await Promise.allSettled(kept)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+
+  return {
+    runner, state, handles, created, kept, fetchCalls, selfcheck, settle,
+    setFiles: (value: SiteFile[]) => { files = value },
+    setNow: (value: number) => { now = value },
+    advance: (ms: number) => { now += ms },
+    now: clock,
+    day: () => new Date(now).toISOString().slice(0, 10),
+    projectUsage: async (id: string) => (await state.get(id))?.usageMs ?? 0,
+    userUsage: (userId: number, day = new Date(now).toISOString().slice(0, 10)) => state.users.get(`${userId}:${day}`) ?? 0,
+  }
+}
