@@ -216,6 +216,19 @@ describe("route-group layouts", () => {
     expect(none.recorded.header).not.toHaveProperty("cta")
   })
 
+  it.each([
+    [["/books", "/contacts", "/bookshop", "/book"], "/book"],
+    [["/books", "/book-now"], "/book-now"],
+    [["/contacts", "/contact/form"], "/contact/form"],
+    [["/contact-us"], "/contact-us"],
+    [["/books", "/contacts", "/bookshop", "/booking"], undefined],
+  ])("chooses the call to action from %j as %s", (paths, chosen) => {
+    const header = paths.map((path) => ({ label: `Go ${path}`, path }))
+    const { recorded } = render({ ...plan, navigation: { ...plan.navigation, header } }, "app/(marketing)/layout.tsx")
+    if (chosen) expect(recorded.header.cta).toEqual({ label: `Go ${chosen}`, href: chosen })
+    else expect(recorded.header).not.toHaveProperty("cta")
+  })
+
   it("passes empty link lists as [] (an empty `as const` list can't be mapped) and leaves out an empty tagline", () => {
     const bare: SitePlan = { ...plan, tagline: " ", navigation: { header: [], footer: [], signIn: false } }
     const source = file(siteShellFiles(bare), "app/(marketing)/layout.tsx")
@@ -316,6 +329,52 @@ describe("SEO files", () => {
       rules: { userAgent: "*", allow: "/" },
       sitemap: "https://harbour.example/sitemap.xml",
     })
+  })
+
+  // Robots rules match by plain string prefix (RFC 9309): "/members" also matches "/membership".
+  const page = (path: string, access: SitePlan["pages"][number]["access"]): SitePlan["pages"][number] => ({
+    id: path.replace(/\W+/g, "-") || "home",
+    name: path,
+    path,
+    purpose: "",
+    keyElements: [],
+    kind: access === "public" ? "marketing" : access === "owner" ? "admin" : "app",
+    access,
+  })
+  const withPages = (...extra: SitePlan["pages"]): SitePlan => ({ ...plan, pages: [...plan.pages, ...extra] })
+  const ROBOTS_PLANS: [string, SitePlan, string[]][] = [
+    ["the fixture", plan, ["/account", "/admin"]],
+    ["the wide plan", wide, ["/account", "/admin", "/members"]],
+    ["a gym: private /members, public /membership", withPages(page("/members", "signed-in"), page("/membership", "public")), ["/account", "/admin", "/members$"]],
+    ["a gym's member pages", withPages(page("/members/[memberId]", "signed-in"), page("/membership", "public")), ["/account", "/admin", "/members/"]],
+    [
+      "an accountant: public /accounting",
+      withPages(page("/accounting", "public")),
+      ["/account/bookings", "/admin"],
+    ],
+    ["private /account, public /account/help", withPages(page("/account", "signed-in"), page("/account/help", "public")), ["/account$", "/account/bookings", "/admin"]],
+    ["private /blog/drafts under a public /blog/[slug]", withPages(page("/blog/[slug]", "public"), page("/blog/drafts", "owner")), ["/account", "/admin", "/blog/drafts$"]],
+    ["private /administrator and /admin-tools", withPages(page("/administrator", "owner"), page("/admin-tools", "owner")), ["/account", "/admin"]],
+  ]
+
+  function blocks(rule: string, url: string): boolean {
+    return rule.endsWith("$") ? url === rule.slice(0, -1) : url.startsWith(rule)
+  }
+
+  it.each(ROBOTS_PLANS)("disallows exactly what it must for %s", (_name, sitePlan, expected) => {
+    expect(load(sitePlan, "app/robots.ts").exports.default().rules.disallow).toEqual(expected)
+  })
+
+  it.each(ROBOTS_PLANS)("never blocks a public URL and blocks every private one, for %s", (_name, sitePlan) => {
+    const disallow: string[] = load(sitePlan, "app/robots.ts").exports.default().rules.disallow ?? []
+    const listed: string[] = load(sitePlan, "app/sitemap.ts").exports.default().map((entry: { url: string }) => entry.url.slice(SITE_URL.length))
+    const publicUrls = sitePlan.pages.filter((p) => p.access === "public").map((p) => p.path.replace(/\[\w+\]/g, "sample"))
+    for (const url of [...listed, ...publicUrls])
+      expect(disallow.filter((rule) => blocks(rule, url)), url).toEqual([])
+    for (const p of sitePlan.pages.filter((p) => p.access !== "public")) {
+      const url = p.path.replace(/\[\w+\]/g, "sample")
+      expect(disallow.some((rule) => blocks(rule, url)), url).toBe(true)
+    }
   })
 
   it("draws a share image in the default theme's colours", () => {

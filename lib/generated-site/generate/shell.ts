@@ -119,7 +119,7 @@ const MAIN = `<main id="main" tabIndex={-1} className="flex-1 outline-none">
       </main>`
 
 function siteHeader(shell: Shell): string {
-  const cta = shell.header.findIndex((link) => /^\/(?:book|contact)/.test(link.path))
+  const cta = shell.header.findIndex((link) => /^\/(?:book|contact)(?:[-/]|$)/.test(link.path))
   const props = [
     "siteName={siteConfig.name}",
     linksProp(shell.header, "header"),
@@ -357,26 +357,51 @@ function sitemapPaths(plan: SitePlan): string[] {
   return [...new Set(paths)]
 }
 
-/** Each non-public page's first segment, or a longer prefix when the first one would also hide a public page. */
+/**
+ * Robots rules for the non-public pages. A rule matches every URL it's a string prefix of (RFC 9309), so
+ * `/members` would also hide `/membership`. Each page gets its shortest leading segments that no public URL
+ * starts with; when even its full path is the start of a public URL, an end-anchored `<path>$` rule.
+ */
 function disallowedPaths(plan: SitePlan): string[] {
   const pages = validPages(plan)
-  const open = pages.filter((page) => page.access === "public").map((page) => page.path)
-  const hidesOpenPage = (prefix: string) => open.some((path) => path === prefix || path.startsWith(`${prefix}/`))
-  const disallowed = new Set<string>()
+  // A public `/blog/[slug]` is every URL starting `/blog/`.
+  const publicUrls = pages
+    .filter((page) => page.access === "public")
+    .map((page) => {
+      const param = page.path.indexOf("[")
+      return param < 0 ? { fixed: page.path, open: false } : { fixed: page.path.slice(0, param), open: true }
+    })
+  const hidesPublicUrl = (rule: string) =>
+    publicUrls.some(({ fixed, open }) => fixed.startsWith(rule) || (open && rule.startsWith(fixed)))
+  const rules = new Set<string>()
   for (const page of pages) {
-    if (page.access === "public") continue
+    if (page.access === "public" || page.path === "/") continue
     const segments = page.path.split("/").slice(1)
-    for (let n = 1; n <= segments.length; n++) {
-      const segment = segments[n - 1]
-      if (segment === "" || segment.startsWith("[")) break
-      const prefix = `/${segments.slice(0, n).join("/")}`
-      if (!hidesOpenPage(prefix)) {
-        disallowed.add(prefix)
+    let ruled = false
+    let fixed = true
+    for (let n = 1; n <= segments.length && !ruled; n++) {
+      if (segments[n - 1].startsWith("[")) {
+        // `/members/[id]` next to a public `/membership` can still be `/members/`.
+        const folder = `/${segments.slice(0, n - 1).join("/")}/`
+        if (n > 1 && !hidesPublicUrl(folder)) {
+          rules.add(folder)
+          ruled = true
+        }
+        fixed = false
         break
       }
+      const prefix = `/${segments.slice(0, n).join("/")}`
+      if (!hidesPublicUrl(prefix)) {
+        rules.add(prefix)
+        ruled = true
+      }
     }
+    if (!ruled && fixed && !publicUrls.some((url) => !url.open && url.fixed === page.path)) rules.add(`${page.path}$`)
   }
-  return [...disallowed].sort()
+  // A rule inside another unanchored rule adds nothing.
+  const covered = (rule: string) =>
+    [...rules].some((other) => other !== rule && !other.endsWith("$") && rule.startsWith(other))
+  return [...rules].filter((rule) => !covered(rule)).sort()
 }
 
 const SITE_URL_BASE = `const base = env.SITE_URL.replace(/\\/+$/, "");`
