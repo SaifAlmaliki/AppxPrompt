@@ -1,0 +1,67 @@
+// Pure helpers for launcher.mjs: what the VM's one line of stdin may contain, and the env next dev gets.
+// Error messages name fields, never values.
+
+const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/
+
+/** @param {unknown} value */
+const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value)
+
+/** @param {unknown} value */
+const isText = (value) => typeof value === "string" && value.length > 0
+
+/**
+ * @param {string} line
+ * @returns {{ projectId: string; previewSecret: string; internalSecret: string; port: number; secrets: Record<string, string> }}
+ */
+export function parseLaunchInput(line) {
+  let value
+  try {
+    value = JSON.parse(line)
+  } catch {
+    throw new Error("The launch input is not JSON.")
+  }
+  if (!isRecord(value)) throw new Error("The launch input is not an object.")
+  for (const field of ["projectId", "previewSecret", "internalSecret"]) {
+    if (!isText(value[field])) throw new Error(`The launch input has no ${field}.`)
+  }
+  const { port } = value
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("The launch input has no valid port.")
+  }
+  if (!isRecord(value.secrets)) throw new Error("The launch input has no secrets object.")
+  /** @type {Record<string, string>} */
+  const secrets = {}
+  for (const [name, secret] of Object.entries(value.secrets)) {
+    if (!SECRET_NAME.test(name)) throw new Error("A secret name isn't upper snake case.")
+    if (name.startsWith("NEXT_PUBLIC_")) throw new Error(`The secret ${name} would be sent to browsers.`)
+    if (typeof secret !== "string") throw new Error(`The secret ${name} is not a string.`)
+    secrets[name] = secret
+  }
+  return {
+    projectId: value.projectId,
+    previewSecret: value.previewSecret,
+    internalSecret: value.internalSecret,
+    port,
+    secrets,
+  }
+}
+
+/**
+ * The preview settings come last, so neither the base env nor a secret can replace them.
+ * @param {ReturnType<typeof parseLaunchInput>} input
+ * @param {Record<string, string>} base
+ * @param {{ egressBlocked: boolean; envKeys: number }} selfcheck
+ * @returns {Record<string, string>}
+ */
+export function childEnv(input, base, selfcheck) {
+  return {
+    ...base,
+    ...input.secrets,
+    APPX_PROJECT_ID: input.projectId,
+    APPX_PREVIEW_SECRET: input.previewSecret,
+    APPX_INTERNAL_SECRET: input.internalSecret,
+    APPX_SELFCHECK: JSON.stringify({ egressBlocked: selfcheck.egressBlocked, envKeys: selfcheck.envKeys }),
+    PORT: String(input.port),
+    NEXT_TELEMETRY_DISABLED: "1",
+  }
+}
