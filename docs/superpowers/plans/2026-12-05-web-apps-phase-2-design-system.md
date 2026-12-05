@@ -697,6 +697,7 @@ git commit -m "feat(web): generate the layout shell, route-group boundaries and 
     There's **no** `X-Frame-Options`, because `frame-ancestors` is the frame protection and AppxPrompt must be able to frame the site. Any host value with whitespace, `;`, `,` or a quote is dropped.
 - `next.config.ts`:
   - `poweredByHeader: false`, and no `cacheComponents`
+  - `devIndicators: false`, so Next's floating "N" dev-tools indicator doesn't show inside the workspace's preview frame. In the template's Next 16.4.6 the type is `devIndicators?: false | { position?: ... }` (`site-template/node_modules/next/dist/server/config-shared.d.ts`), and `devIndicators.md` says compile and runtime errors are still shown, so Phase 3's page check (which reads the error page and the dev log) is unaffected. Task 13's snapshot rebuild picks it up.
   - `images.remotePatterns` from `hosts.images` as `{ protocol: "https", hostname }`
   - `async headers()` → `[{ source: "/:path*", headers: securityHeaders(hosts, process.env.NODE_ENV === "development") }]`
   - `hosts` is read with `readFileSync(path.join(process.cwd(), "lib/site-hosts.json"))`. If the file is missing or invalid, it's `{ images: [], connect: [], frameAncestors: [] }`.
@@ -715,7 +716,7 @@ git commit -m "feat(web): generate the layout shell, route-group boundaries and 
 - `appx/vitest.kit.config.ts`: the same aliases, plus `include: ["appx/tests/**/*.test.tsx"]`. `package.json` scripts: `"test": "vitest run"`, `"test:kit": "vitest run --config appx/vitest.kit.config.ts"`.
 - `app/globals.css` equals `siteGlobalsCss(DEFAULT_SITE_DESIGN, "en")`, so the kit renders correctly in the bare template. The placeholder `app/(marketing)/page.tsx` shows one line, "This page is being built.", styled only with tokens.
 
-Read first: `node_modules/next/dist/docs/01-app/03-api-reference/05-config/01-next-config-js/headers.md`, `images.md`, `cacheComponents.md`, and `01-app/02-guides/content-security-policy.md` (section "Without Nonces").
+Read first: `node_modules/next/dist/docs/01-app/03-api-reference/05-config/01-next-config-js/headers.md`, `images.md`, `cacheComponents.md`, `devIndicators.md`, and `01-app/02-guides/content-security-policy.md` (section "Without Nonces").
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -741,6 +742,7 @@ expect(JSON.parse(readFileSync("site-template/biome.json", "utf8")).overrides[0]
 expect(readFileSync("site-template/app/globals.css", "utf8")).toBe(siteGlobalsCss(DEFAULT_SITE_DESIGN, "en"))
 for (const gone of ["site-template/lib/fonts.ts", "site-template/lib/site-config.ts", "site-template/env.mjs", "site-template/app/page.tsx", "site-template/app/sitemap.ts"]) expect(existsSync(gone)).toBe(false)
 expect(readFileSync("site-template/next.config.ts", "utf8")).not.toContain("cacheComponents")
+expect(readFileSync("site-template/next.config.ts", "utf8")).toMatch(/devIndicators:\s*false/)
 for (const file of templateSourceFiles()) expect(readFileSync(file, "utf8")).not.toMatch(/next\/font\/google[\s\S]*\b(Inter|Roboto|Arial|Space_Grotesk)\b/) // walk site-template excluding node_modules/.next
 for (const p of ["components/ui/button.tsx", "components/sections/hero-split.tsx", "lib/utils.ts", "vitest.config.ts", "lib/security-headers.ts", "lib/server-only-stub.ts"]) expect(isSafeSitePath(p)).toBe(false)
 expect(existsSync("site-template/appx/security-headers.ts")).toBe(false)               // production code never lives under appx/
@@ -1090,7 +1092,7 @@ git commit -m "feat(web): sample site generated from a design direction"
 - [ ] **Step 1: Rebuild the snapshot**
 
 Run: `node scripts/build-site-template.mjs`
-Expected: prints `SITE_TEMPLATE_SNAPSHOT_ID=snap_…`. Put it in `.env` (not committed). Open a new Website project's preview once, and record the cold-start time next to Phase 1's. If the median is now over 20 s, report it before continuing.
+Expected: prints `SITE_TEMPLATE_SNAPSHOT_ID=snap_…`. Put it in `.env` (not committed). Open a new Website project's preview once: no floating Next.js "N" indicator shows in the frame (Task 7's `devIndicators: false`). Record the cold-start time next to Phase 1's. If the median is now over 20 s, report it before continuing.
 
 - [ ] **Step 2: Check each direction by hand**
 

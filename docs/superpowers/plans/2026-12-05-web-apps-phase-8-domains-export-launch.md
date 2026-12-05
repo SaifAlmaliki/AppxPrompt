@@ -13,7 +13,7 @@
 ## Contract changes
 
 Folded into the contract on 2026-12-05. Specific to this plan's internals:
-- `exportedSiteFiles(plan, files)` is built on `publishFiles(plan, files, { badge: false })`, so the export and the published site are the same production project. `files` are filtered by role **before** the call (`siteFilesForRole`, Task 5), not inside it.
+- `exportedSiteFiles(plan, files)` is built on `publishFiles(plan, files, { badge: false })`, so the export and the published site are the same production project. `files` are filtered by role **before** the call (`siteFilesForRole`, Phase 3), not inside it.
 - The custom domain's www/apex companion is added by `domain-service.ts` with its redirect; Phase 6's `reconcileSiteDomains` keeps it (Task 2) rather than adding or removing it.
 
 ## Global Constraints
@@ -380,9 +380,8 @@ git commit -m "feat(web): Your domain section in the website Publish dialog"
 
 **Interfaces:**
 - Consumes: `publishFiles(plan, files, { badge })` and `siteTemplateFiles()` (Phase 6, `lib/generated-site/template-files.ts`); `generatedSiteFiles`, `GENERATED_SITE_PATHS` (Phase 2); `SitePlan`, `pageFilePath`; `projectSlug`, `ExportedFile` from `lib/generated-app/export-project.ts` (imported, not changed); `redactKeys` from `lib/services/key-patterns`.
+- Consumes (Phase 3 Task 14, `lib/generated-site/roles.ts`, unchanged): `isSiteServerFile` (`app/api/**` and `server/**`, generated server plumbing included, so a viewer's copy may not build, as the README says) and `siteFilesForRole`, which the Code tab already uses.
 - Produces (`export.ts`):
-  - `isSiteServerFile(path: string): boolean`. True for `app/api/**` and `server/**`. Generated server plumbing the client needs to build (`server/http.ts`, `server/data.ts`, `server/auth.ts`, `server/owner.ts`, `app/api/appx/**`) counts too, so a viewer's copy may not build, as the README says.
-  - `siteFilesForRole<T extends { path: string }>(files: T[], role: ProjectRole): T[]`. Owners get everything. Viewers get the files without `isSiteServerFile`.
   - `EXPORT_EXCLUDED: (path: string) => boolean`. True for everything Phase 6's `isPublishedPath` already drops (`proxy.ts`, `instrumentation-client.ts`, anything under `appx/`, `.github/`, `.env*`), plus `node_modules/`, `.next/`, `next-env.d.ts`, and the template's own `README.md`. Template-owned production code under `lib/` (`lib/security-headers.ts`, `lib/server-only-stub.ts`, `lib/appx-server/**`) is kept.
   - `EXPORT_SCRIPTS = { dev: "next dev", build: "next build", start: "next start", lint: "biome check", format: "biome check --write", typecheck: "next typegen && tsc --noEmit", test: "vitest run --passWithNoTests" }`. Confirm `next typegen` in `node_modules/next/dist/docs/01-app/03-api-reference/06-cli/next.md`.
   - `EXPORT_CI_PATH = ".github/workflows/ci.yml"`, and `EXPORT_CI_WORKFLOW: string`, adapted from the starter's `.github/workflows/lint.yml` at the commit recorded in `site-template/README.md` (fetch it from GitHub at that commit). The workflow is named `CI` and runs on `push` and `pull_request` on `ubuntu-latest`. Its steps:
@@ -499,14 +498,14 @@ git commit -m "feat(web): export a website as the owner's Next.js project"
 - Modify: `app/api/projects/[projectId]/export/route.ts` (one branch by platform; remove the `mobileOnly` call)
 - Modify: `components/workspace/download-dialog.tsx` (optional `kind` prop)
 - Create: `components/workspace/site/site-export-menu.tsx`
-- Modify: `components/workspace/site/site-workspace.tsx` (or the header component it renders: add the Export menu)
+- Modify: `components/workspace/site/site-workspace.tsx` (passes `SiteExportMenu` as `SiteWorkspaceHeader`'s `actions.export`, which enables the Export button Phase 3 rendered as "Coming soon for websites", for owners and viewers alike)
 - Modify: `app/workspace/[projectId]/page.tsx` (web branch only: pass `githubConnectResult` to `SiteWorkspace`)
 - Modify: `tests/web-projects/guard.test.ts` (`export` leaves `MOBILE_ONLY_ROUTES` in this task; `github` leaves it in Task 7)
 - Modify: `messages/en.json`, `messages/ar.json` (`download.site.*`)
 - Test: `tests/generated-site/load-export.test.ts`
 
 **Interfaces:**
-- Consumes: `exportedSiteFiles`, `siteFilesForRole` (Task 5); `listSiteFiles`; `mergeSiteFiles`, `projectSiteServerFiles` (Phase 7); `site_pages` (Phase 3); `ExportUnavailableError`, `LoadedExport` from `lib/project-access.ts`; `activeBuild`, `getRun`.
+- Consumes: `exportedSiteFiles` (Task 5), `siteFilesForRole` (Phase 3); `listSiteFiles`; `mergeSiteFiles`, `projectSiteServerFiles` (Phase 7); `site_pages` (Phase 3); `ExportUnavailableError`, `LoadedExport` from `lib/project-access.ts`; `activeBuild`, `getRun`.
 - Produces:
   - `loadSiteExport(project: Project, options: { includeServer: boolean }, deps?: SiteExportDeps): Promise<LoadedExport>`.
     - It throws `ExportUnavailableError("exportBusy")` under the same conditions as `loadProjectExport`.
@@ -688,7 +687,7 @@ Spec §5: "home page cards, public visitors and shared viewers never start a VM.
 - Test: `tests/web-projects/site-card.test.ts`
 
 **Interfaces:**
-- Consumes: `PageWireframe` (Phase 4), `isWebPlatform`, `site_publishes` through Phase 6's store.
+- Consumes: `PageWireframe` (Phase 3 Task 15), `isWebPlatform`, `site_publishes` through Phase 6's store.
 - Produces:
   - `ProjectSummary.site?: { liveUrl: string | null; pages: { name: string; kind: PageKind }[] }` — set only for web projects. `liveUrl` is `site_publishes.live_url` unless the row is `suspended`; `pages` come from `projects.plan->'pages'` (first 4).
   - `siteCardView(site: ProjectSummary["site"]): { kind: "live"; url: string } | { kind: "wireframes"; pages: { name: string; kind: PageKind }[] } | { kind: "empty" }` in `lib/site-card.ts` (pure).

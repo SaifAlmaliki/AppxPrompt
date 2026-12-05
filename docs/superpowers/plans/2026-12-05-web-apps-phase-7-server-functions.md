@@ -823,14 +823,13 @@ git commit -m "feat(web): the website planner plans, fixes and learns about serv
 
 **Files:**
 - Modify: `components/workspace/site/site-workspace.tsx`:
-  - for the owner only, an **Activity** tab (`ActivityPanel`), next to the existing tabs
-  - Services & keys (`ServicesButton`) and `ServiceDialog`, mounted as in `workspace-layout.tsx` lines 138–320, if Phase 3 didn't
-  - the Code tab lists `server_routes` for the owner
+  - the owner's **Activity** tab, which Phase 3 already shows (`ActivityPanel` with an empty list), now gets `onFix`
+  - Services & keys (`ServicesButton`), passed as `SiteWorkspaceHeader`'s `actions.services`, which enables the button Phase 3 rendered as "Coming soon for websites", and `ServiceDialog`, mounted as in `workspace-layout.tsx` lines 138–320
+  - the Code tab (Phase 3's `SiteCodeView`) adds the `server_routes` code to its `files` for the owner, through `siteFilesForRole`
 - Modify: `components/workspace/site/site-preview.tsx` (listens for `service-needed` from its own frame), `hooks/use-site-preview.ts` (`reload()` after a service is saved or removed)
 - Modify: `site-template/appx/inspector-protocol.ts` (Phase 4's; `InspectorMessage` gains `{ type: "service-needed"; slug: string }`, validated by its existing `readInspectorMessage`), re-exported unchanged by `lib/site-inspector-protocol.ts`
 - Modify: `app/workspace/[projectId]/page.tsx` (web branch: server routes and services only for the owner; `[]` otherwise)
-- Modify: `messages/en.json`, `messages/ar.json` (`workspace.site.tabs.activity`: "Activity" / "النشاط")
-- Test: `tests/web-projects/site-frame-messages.test.ts`
+- Test: `tests/web-projects/site-frame-messages.test.ts` (`workspace.site.tabs.activity` is Phase 3's)
 
 **Interfaces:**
 - Consumes: `ActivityPanel({ projectId, onFix })`, `ServiceDialog`, `ServicesButton`, `toProjectServerRoute`, and the website chat's send function from Phase 3. "Fix it" sends `{ content, failure }` to the agent route exactly as mobile's `fixServerFailure` does, so `storedUserMessage` adds the `<server-failure>` block.

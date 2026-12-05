@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Behind `WEB_PROJECTS=1`, the owner of a Website project chats with a web planner and confirms a plan of pages. The plan card shows each page's path and access, the navigation, and the chosen design direction with its two typefaces and palette swatches. The site is then built through the existing job chain: foundation, site shell, components, then each page. Every page gets a render check in the sandbox (up to 2 fix rounds) and one design review, and the site gets a Biome / `tsc` / Vitest quality gate. Pages cost what screens cost, and a page that fails is refunded. Project cards say "Website" or "Mobile app".
+**Goal:** Behind `WEB_PROJECTS=1`, the owner of a Website project chats with a web planner and confirms a plan of pages. The plan card shows each page's path and access, the navigation, and the chosen design direction with its two typefaces and palette swatches. The site is then built through the existing job chain: foundation, site shell, components, then each page. Every page gets a render check in the sandbox (up to 2 fix rounds) and one design review, and the site gets a Biome / `tsc` / Vitest quality gate. Pages cost what screens cost, and a page that fails is refunded. The website workspace has the mobile workspace's shell (spec §6, owner's direction of 2026-12-05): the same header, the same three resizable panels (chat, a page canvas, and Preview / Code / Activity tabs), a Code tab that follows the file being written as it streams in, and a project title taken from the plan. Project cards say "Website" or "Mobile app".
 
 **Architecture:** The agent route and `POST /api/jobs/build-step` each branch once on `isWebPlatform(project.platform)`. A web project goes to `runWebPlannerTurn` and `runSiteBuildStep` in `lib/agent/web/`. Builds reuse `builds`/`build_events`, `BuildLog`, `startBuild`, `failBuild`, the credits ledger and `followBuild`. `startBuild`, `failBuild`, `chargeForBuild` and `refundUnfinishedBuild` each gain a web branch. The site build is a state machine: `nextSiteStep()` is a pure function, and its state lives in `site_pages` (per-page stage and fix rounds), `site_builds` (gate rounds) and `SitePlan.buildSteps`. Each Jobs delivery does exactly one stage and is safe to repeat. The model writes only feature components and pages. Everything else is Phase 2's deterministic `generatedSiteFiles(plan)`: tokens, schemas, env, the root and group layouts with the section library's header and footer, and `lib/site-config.ts` with the navigation. Checks that need Next.js or the toolchain run in the project's preview VM through the new `SiteRunner.openForBuild/request/exec`, never in AppxPrompt's functions.
 
@@ -13,7 +13,9 @@
 ## Contract changes
 
 Folded into the contract on 2026-12-05. Specific to this plan's internals:
-- Mobile files touched beyond an entry-point branch, none changing behaviour, each covered by Task 0's characterization test, the existing tests and the unchanged `tests/mobile-guard` snapshots: the planner's streaming loop moves unchanged into `lib/agent/planner-run.ts`; `chat-panel.tsx` exports five presentational pieces; `use-project-agent.ts` exports `readEvents`; `runs.ts` treats `site-message` like `message`.
+- Mobile files touched beyond an entry-point branch, none changing behaviour, each covered by Task 0's characterization tests, the existing tests and the unchanged `tests/mobile-guard` snapshots: the planner's streaming loop moves unchanged into `lib/agent/planner-run.ts`; `chat-panel.tsx` exports five presentational pieces; `use-project-agent.ts` exports `readEvents`; `preview-panel.tsx` exports `FileTree` (Task 14; the `export` keyword only, so `tsc` and the existing tests are its coverage); `runs.ts` treats `site-message` like `message`; the rename route (`app/api/projects/[projectId]/route.ts`) gains a web branch in `PATCH` (Task 5; pinned by Task 0's rename test).
+- `WorkspaceHeader` is **not** reused for websites. It hardwires `platform: MobilePlatform` and the phone icon, its Export menu carries "Open in Expo Snack", `ServicesButton` rotates the server key through a route that is mobile-only until Phase 7, and a "coming soon" state for four controls plus the per-phase enabling would mean Phases 5–8 each editing a mobile file. `SiteWorkspaceHeader` (Task 13) renders the same pieces with the same classes, and takes each control as a slot that later phases fill.
+- The page canvas moved here from Phase 4 (Task 15), so the website workspace has its middle panel from the first building phase.
 - The site shell is Phase 2's deterministic output (`generatedSiteFiles`: root and group layouts with the library's `SiteHeader`/`SiteFooter`, and `lib/site-config.ts` with the navigation). The `shell` build step writes it and calls no model, so the model writes only feature components and pages.
 - The quality gate's `format` step saves what Biome writes (read back with the template script `appx/read-files.mjs`), so `site_files` stays the source of truth. The launcher tees the dev server's output to `/tmp/appx-dev.log`, and `next.config.ts` honours `APPX_DIST_DIR`.
 
@@ -33,6 +35,7 @@ Folded into the contract on 2026-12-05. Specific to this plan's internals:
 - Agent-written files never edit `GENERATED_SITE_PATHS` (which include the layout shell) or `TEMPLATE_OWNED`, and import only `SITE_ALLOWED_PACKAGES` (minus tooling) and existing `@/` modules.
 - Text that came from tools (dev log, Biome/`tsc`/Vitest output) goes through `cleanToolOutput` before it reaches a model, a log or the browser. It strips ANSI codes, applies `redactKeys` and keeps the last 4,000 characters.
 - Every new interface string goes in both `messages/en.json` and `messages/ar.json`. Use logical classes and `dir="auto"` on user and agent text, and `dir="ltr"` on paths.
+- The website workspace looks and behaves like the mobile one (spec §6): `workspace-layout.tsx`'s three `ResizablePanel`s (`chat` 24% / min 280 / max 40%, `canvas` 46% / min 320, `preview` 30% / min 340 / max 45%), its `(min-width: 1024px)` switch, and its Chat / Canvas / Preview bar below that. "No VM for anyone else": the workspace holds one `useSitePreview` status, disabled for shared viewers, and the canvas frames only reuse its address.
 - Migrations ship before the code that reads them.
 - Tests: `npx vitest run <path> --configLoader runner`; at the end of every task, `npx tsc --noEmit` and `npm test`.
 
@@ -48,13 +51,14 @@ Folded into the contract on 2026-12-05. Specific to this plan's internals:
 
 ### Task 0: Pin the mobile planner turn before touching shared agent code
 
-This task comes before every edit to `lib/agent/planner.ts`, `lib/agent/runs.ts`, `components/workspace/chat-panel.tsx` and `hooks/use-project-agent.ts` (Tasks 1, 5 and 13), and is committed on its own.
+This task comes before every edit to `lib/agent/planner.ts`, `lib/agent/runs.ts`, `app/api/projects/[projectId]/route.ts`, `components/workspace/chat-panel.tsx`, `components/workspace/preview-panel.tsx` and `hooks/use-project-agent.ts` (Tasks 1, 5, 13 and 14), and is committed on its own. The two component files and the hook only gain `export` keywords, so `tsc` and the existing tests cover them; the planner and the rename route change shape or gain a branch, so they get the tests below.
 
 **Files:**
-- Create: `tests/mobile-guard/planner-turn.test.ts`
+- Create: `tests/mobile-guard/planner-turn.test.ts`, `tests/mobile-guard/project-rename.test.ts`
 
 **Interfaces:**
 - Consumes: `runPlannerTurn(projectRun, project, assetNames, account)` from `lib/agent/planner.ts`, `MOBILE_PLAN` from `tests/mobile-guard/fixtures.ts`. Mock `@openai/agents` with a scripted model (one turn that streams reasoning and text and calls `propose_plan`, one that streams text only) and `@/db` with the chain helper from `tests/agent/follow-build.test.ts`, as `tests/agent/planner-tools.test.ts` does.
+- Consumes (rename): `PATCH` from `app/api/projects/[projectId]/route.ts`, with `getCurrentUser`, `getProjectAccess`, `getRun`, `activeBuild` and `@/db` mocked; it records every `db.update(...).set(values)`.
 
 - [ ] **Step 1: Write the characterization test**
 
@@ -67,26 +71,33 @@ it("keeps the mobile planner turn's events and saved messages", async () => {
 })
 it("keeps a text-only turn", async () => expect(await runScriptedTurn(TEXT_SCRIPT)).toMatchSnapshot())
 it("keeps the leaked-call retry", async () => expect(await runScriptedTurn(LEAKED_CALL_SCRIPT)).toMatchSnapshot())
+// project-rename.test.ts
+it("keeps renaming a mobile project with a plan", async () => {
+  const { status, body, sets } = await rename({ platform: "ios-android", plan: MOBILE_PLAN }, "  Habit   Tracker ")
+  expect([status, body]).toEqual([200, { name: "Habit Tracker" }])
+  expect(sets).toMatchSnapshot()                                  // title plus the plan.appName jsonb_set, nothing else
+})
+it("keeps renaming a mobile project without a plan", async () => expect((await rename({ platform: "ios", plan: null }, "X")).sets).toMatchSnapshot())
 ```
 
-Pin ids and clocks (`vi.useFakeTimers`, a fixed `crypto.randomUUID`) so the snapshot is deterministic.
+Pin ids and clocks (`vi.useFakeTimers`, a fixed `crypto.randomUUID`) so the snapshot is deterministic. Serialise drizzle `sql` chunks to their text and params so the `jsonb_set` lands in the snapshot.
 
-- [ ] **Step 2: Run twice** — `npx vitest run tests/mobile-guard/planner-turn.test.ts --configLoader runner` → the first run writes the snapshot, the second passes with 0 written.
+- [ ] **Step 2: Run twice** — `npx vitest run tests/mobile-guard/planner-turn.test.ts tests/mobile-guard/project-rename.test.ts --configLoader runner` → the first run writes the snapshots, the second passes with 0 written.
 - [ ] **Step 3: Commit**
 
 ```bash
-git add tests/mobile-guard/planner-turn.test.ts tests/mobile-guard/__snapshots__
-git commit -m "test: pin the mobile planner turn before sharing its stream loop"
+git add tests/mobile-guard/planner-turn.test.ts tests/mobile-guard/project-rename.test.ts tests/mobile-guard/__snapshots__
+git commit -m "test: pin the mobile planner turn and rename before sharing them"
 ```
 
-From here on this snapshot, like Phase 1's, is never updated: it must keep passing after Tasks 1, 5 and 13.
+From here on these snapshots, like Phase 1's, are never updated: they must keep passing after Tasks 1, 5, 13 and 14.
 
 ---
 
 ### Task 1: Tables, protocol types and events
 
 **Files:**
-- Modify: `db/schema.ts` (add `sitePages`, `siteBuilds`; `messages.sitePlan`; `siteSandboxes.buildUsageDay`, `.buildUsageMs`; `projects.plan` typed `$type<AppPlan | SitePlan>()`)
+- Modify: `db/schema.ts` (add `sitePages`, `siteBuilds`; `messages.sitePlan`; `siteSandboxes.buildUsageDay`, `.buildUsageMs`; `projects.titleByOwner`; `projects.plan` typed `$type<AppPlan | SitePlan>()`)
 - Modify: `lib/projects.ts` (`mobilePlanOf`), and each mobile reader of `projects.plan` that `tsc` flags after the widening (type narrowing only)
 - Generate: `drizzle/00NN_*.sql` (next free number after Phases 1–2)
 - Modify: `lib/site-protocol.ts`, `lib/agent-protocol.ts` (`AgentEvent` union only), `lib/agent/runs.ts` (`case "site-message"` falls through with `"message"`)
@@ -111,6 +122,7 @@ From here on this snapshot, like Phase 1's, is never updated: it must keep passi
     - `vm_waits integer default 0 not null`, `vm_unavailable boolean default false not null`
   - `messages.site_plan jsonb $type<SitePlan>`.
   - `site_sandboxes.build_usage_day text`, `.build_usage_ms integer default 0 not null`.
+  - `projects.title_by_owner boolean default false not null`: set only when the owner renames a website by hand (Task 5), after which the plan no longer names the project. Mobile code never reads or writes it.
 - Produces (`lib/site-protocol.ts`):
   - `PAGE_STAGES = ["write", "check", "review", "done"] as const`, `type PageStage`
   - `type SiteBuildSteps = { foundation: boolean; shell: boolean }`, and `SitePlan.buildSteps?: SiteBuildSteps`
@@ -119,8 +131,10 @@ From here on this snapshot, like Phase 1's, is never updated: it must keep passi
   - `type SiteChatMessage = Omit<ChatMessage, "plan"> & { plan?: SitePlan | null }`
   - `type GateStep = "format" | "lint" | "types" | "tests" | "build"`, `type GateFailure = { step: GateStep; output: string }`
   - `siteComponentPath(c: Pick<SiteComponent, "name" | "feature">): string`, which returns `components/${feature ?? "shared"}/${kebab(name)}.tsx`
+  - `siteComponentStreamId(name: string): string`, which returns `component:${name}`. A `code-delta`'s `screenId` is the page id for a page and this for a component; page ids are kebab slugs, so the two never collide.
+  - `type SiteWritingFile = { path: string; streamId: string; name: string; kind: "page" | "component" }`: the file a build step is writing right now (Tasks 12 and 14)
 - Produces (`projects.plan` widening, which Phase 2 deferred to here, the first code that stores a `SitePlan`): the column stays one jsonb, typed `AppPlan | SitePlan`. `mobilePlanOf(project: { platform: ProjectPlatform; plan: AppPlan | SitePlan | null }): AppPlan | null` in `lib/projects.ts` returns the plan only when `isMobilePlatform(project.platform)`. Mobile code gets `AppPlan` through it (or an `isMobilePlatform` check at the point the row enters mobile code), web code through `isSitePlan`. Never widen a mobile type.
-- Produces (`AgentEvent` additions): `{ type: "site-plan"; plan: SitePlan }`, `{ type: "site-message"; message: SiteChatMessage }`, `{ type: "pages"; pages: ProjectPage[] }`, `{ type: "page"; page: ProjectPage }`.
+- Produces (`AgentEvent` additions): `{ type: "site-plan"; plan: SitePlan }`, `{ type: "site-message"; message: SiteChatMessage }`, `{ type: "pages"; pages: ProjectPage[] }`, `{ type: "page"; page: ProjectPage }`, `{ type: "site-writing"; file: SiteWritingFile | null }` (a model write starts, or `null` when it ends), `{ type: "site-files"; put: SiteFile[]; removed: string[] }` (what a build step saved or deleted), `{ type: "project-title"; title: string }` (Task 5). Only the owner reads agent and build streams (the agent route matches `projects.userId`), so these may carry file contents. The mobile reducer ignores them.
 - Produces (`store.ts`): `deleteSiteFiles(projectId: string, paths: string[], tx?: Tx): Promise<void>`.
 - Produces (`pages-store.ts`), with `type SitePageRow = typeof sitePages.$inferSelect`:
   - `pageRowsFor(projectId: string, plan: SitePlan): (typeof sitePages.$inferInsert)[]` (pure; `position` is the index in `plan.pages`)
@@ -143,6 +157,7 @@ expect(pagesMatchPlan(rowsFrom(plan), { ...plan, pages: plan.pages.map((p) => (p
 expect(toProjectPage(rowsFrom(plan)[2], null).filePath).toBe("app/(admin)/admin/page.tsx")
 expect(siteComponentPath({ name: "BookingForm", feature: "booking" })).toBe("components/booking/booking-form.tsx")
 expect(siteComponentPath({ name: "PriceTag" })).toBe("components/shared/price-tag.tsx")
+expect(siteComponentStreamId("BookingForm")).toBe("component:BookingForm")
 expect(mobilePlanOf({ platform: "ios", plan: MOBILE_PLAN })).toBe(MOBILE_PLAN)
 expect(mobilePlanOf({ platform: "web", plan: sitePlanFixture() })).toBeNull()
 ```
@@ -152,7 +167,7 @@ Put `sitePlanFixture()` in `tests/agent/web/fixtures.ts`; later tasks reuse it.
 - [ ] **Step 2: Run to verify it fails.** Run `npx vitest run tests/agent/web --configLoader runner`. Expected: FAIL.
 - [ ] **Step 3: Implement the schema, the types, the events, `deleteSiteFiles`, `pages-store.ts` and `build-state.ts`.**
 - [ ] **Step 4: Widen `projects.plan` and narrow its readers.** Change the column's `$type`, add `mobilePlanOf`, then run `npx tsc --noEmit` and fix each error in mobile code with `mobilePlanOf` or an `isMobilePlatform` check where the row enters mobile code. No behaviour change: `tests/mobile-guard` (including Task 0's snapshot) stays unchanged.
-- [ ] **Step 5: Generate the migration.** Run `npm run db:generate`. Expected: one new file that creates `site_pages` and `site_builds` and adds `messages.site_plan`, `site_sandboxes.build_usage_day` and `site_sandboxes.build_usage_ms`, and nothing else (the `projects.plan` change is type-only).
+- [ ] **Step 5: Generate the migration.** Run `npm run db:generate`. Expected: one new file that creates `site_pages` and `site_builds` and adds `messages.site_plan`, `site_sandboxes.build_usage_day`, `site_sandboxes.build_usage_ms` and `projects.title_by_owner`, and nothing else (the `projects.plan` change is type-only).
 - [ ] **Step 6: Run the tests and types.** Run `npx tsc --noEmit` and `npm test`. Expected: PASS, with the mobile guard snapshots unchanged.
 - [ ] **Step 7: Commit**
 
@@ -316,7 +331,15 @@ Read before writing the builders' rules (they teach the model current Next.js):
 - Rules the strings must carry (the wording is the builder's call, as the spec allows):
   - **Planner:**
     - Role: a senior web designer and Next.js engineer.
-    - The project flow: interview → plan → confirm, and `firstPlanGate`'s minimum replies.
+    - The project flow: interview → plan → confirm, with "A question and a plan never happen in the same turn."
+    - An "Interviewing before the plan" section that carries mobile's rules from `plannerInstructions` (`lib/agent/instructions.ts`, that section and "Talking with the person") in substance, so a new website opens with questions exactly as a new app does:
+      - only while the current plan is "none yet"; each reply is exactly one question, with no page list, design or tool call
+      - at least `MIN_INTERVIEW_REPLIES` questions and never more than `MAX_INTERVIEW_REPLIES` (from `lib/agent/first-plan-gate.ts`, interpolated, not retyped), building each on the last; report honest `confidence` and every `openDecisions` item with the first `propose_plan`
+      - two or three concrete options under the question, numbered `1. `, `2. `, `3. ` each on its own line, then one line saying they can reply with a number, several such as "1 and 3", or their own words; a reply of only numbers picks those options (the parsing is `lib/interview-choices.ts`, already shared)
+      - what the questions settle for a website: who the site is for, what a visitor must be able to do (book, buy, contact, sign up), which pages that needs, and the real business details still missing from the prompt (name, services, prices, location, opening hours, tone). A detailed first message is still interviewed.
+      - don't ask about colours, visual style, the design direction or sign-in: the plan chooses those
+      - stop and plan when they say to decide, skip the questions or just build it
+      - don't call `propose_plan` or `confirm_plan` in a turn that asks a question
     - Business-site conventions: hero, social proof, clear calls to action, booking and contact.
     - SEO basics, responsive layouts, accessibility.
     - Pages: kinds, access, paths, `PLANS[plan].maxScreens` pages including account and admin pages, and the cost at 10 credits each.
@@ -352,6 +375,11 @@ expect(text).toContain("5 pages")
 for (const phrase of ["Unlock your potential", "Elevate your experience", "Welcome to our website"]) expect(text).toContain(phrase)
 expect(text).not.toMatch(/React Native|Expo/)
 expect(webPlannerInstructions(state({ locale: "ar" }))).toMatch(/Arabic/)
+// interview-first, as mobile
+expect(text).toContain("Interviewing before the plan")
+expect(text).toContain(`at least ${MIN_INTERVIEW_REPLIES}`); expect(text).toContain(String(MAX_INTERVIEW_REPLIES))
+for (const must of ['"1. "', "reply with a number", "exactly one question", "Don't call `propose_plan` or `confirm_plan` in a turn where you ask a question", "opening hours"]) expect(text).toContain(must)
+expect(webPlannerInstructions(state({ plan: sitePlanFixture() }))).toContain("Once a plan is on screen")
 for (const s of [SITE_COMPONENT_INSTRUCTIONS, SITE_PAGE_INSTRUCTIONS]) {
   for (const must of ['"use client"', "next/link", "next/image", "lib/site-config.ts", "lib/env.ts", "components/ui", "biome check", "focus-visible"]) expect(s).toContain(must)
 }
@@ -378,13 +406,15 @@ git commit -m "feat(web): web planner and site builder instructions"
 - Create: `lib/agent/planner-run.ts` (a move from `lib/agent/planner.ts`, no behaviour change)
 - Modify: `lib/agent/planner.ts` (import the moved functions; nothing else)
 - Create: `lib/agent/web/planner.ts`
+- Modify: `lib/agent/web/site-plan.ts` (`sitePlanTitle`)
+- Modify: `app/api/projects/[projectId]/route.ts` (`PATCH`: one web branch for the name; nothing else)
 - Modify: `messages/en.json`, `messages/ar.json` (`agentMessages.sitePlanProposed`)
-- Test: `tests/agent/web/planner.test.ts`
+- Test: `tests/agent/web/planner.test.ts`, `tests/web-projects/site-rename.test.ts`
 
 **Interfaces:**
 - Produces (`planner-run.ts`):
   - `streamAgentRun<C extends { confirmed: boolean; changes: unknown; proposedPlan: unknown }>(agent: Agent<C>, projectRun: ProjectRun, context: C, input: AgentInputItem[], before: string, signal: AbortSignal, opts: { maxTurns: number; toolStatus: Record<string, StatusKey> }): Promise<{ text: string; leaked: string | null; toolRan: boolean; stopped: boolean }>`: `streamPlannerRun`'s body, with the agent and `TOOL_STATUS` passed in
-  - `toInputItems`, `leakedCallNudge`, `declinesInterview`, and the `RawChunk` type, all moved unchanged
+  - `toInputItems` (which turns a number-only reply into the option text with `expandNumberReply` from `lib/interview-choices.ts`), `leakedCallNudge`, `declinesInterview`, and the `RawChunk` type, all moved unchanged
 - Produces (`lib/agent/web/planner.ts`):
   - `type WebPlannerContext = WebPlannerState & { project; projectId; run: ProjectRun; pageRows: { slug: string; code: string | null }[]; proposedPlan: SitePlan | null; confirmed: boolean; changes: null; priorAssistantReplies: number; latestUserMessage: string; interviewBlocked: boolean; turnStartedAt: number }`
   - `webPlannerTools(): Tool<WebPlannerContext>[]`, in this order: `propose_plan`, `confirm_plan`, `update_app`, `set_theme`, `setup_backend`, `request_backend`
@@ -396,6 +426,9 @@ git commit -m "feat(web): web planner and site builder instructions"
     - Applies `firstPlanGate` with `declinesInterview`.
     - When there are more than `maxScreens` pages: Free emits `{ type: "upgrade", reason: "screens" }` and the answer uses `pageLimitMessage`.
     - Runs `normalizeSitePlan`, keeps `buildSteps` unset, saves `plan` and `status: "planning"`, and emits `site-plan`.
+    - **Names the project from the plan.** Mobile never does this (no planner or `lib/agent` code writes `projects.title`; a mobile project keeps the name `projectNameFromPrompt` gave it, and a site prompt usually gives "Website App"), so it's web-only. In the same update, unless `project.titleByOwner`, it sets `title: sitePlanTitle(plan)` when that is non-null and differs from the current title, and then emits `{ type: "project-title", title }`. Each revised plan renames again; `confirm_plan` doesn't (the plan it confirms was already proposed).
+  - `sitePlanTitle(plan: Pick<SitePlan, "siteName">): string | null` (in `site-plan.ts`, pure): `siteName` trimmed, inner whitespace collapsed, cut to `MAX_PROJECT_NAME_LENGTH` (from `lib/projects.ts`) and trimmed again; `null` when empty.
+  - **Rename route, web branch.** `PATCH` keeps every check. Where it writes, `isWebPlatform(project.platform)` sets `{ title: name, titleByOwner: true }` and leaves `plan` alone (the site's own name is site content; Phase 4 changes it by chat). The mobile write is the same line as today, which Task 0's rename snapshot pins.
   - `confirm_plan`: the same as mobile, with `buildCost(plan, pageRows)` for the credit check.
   - `set_theme({ direction: DirectionId | null, themeId: string | null })`:
     - Validates the theme against `DESIGN_DIRECTIONS[direction ?? plan.design.direction].themes`, and runs `mergeSitePlan({ design })`.
@@ -410,6 +443,17 @@ expect(names(webPlannerTools())).toEqual(["propose_plan", "confirm_plan", "updat
 it("saves a valid plan and emits site-plan", ...)            // db.update called with status "planning"; run.emit({ type: "site-plan", plan }) with plan.locale from ctx
 it("refuses six pages on Free and opens the upgrade popup", ...) // result starts "Plan not saved:", emit({ type: "upgrade", reason: "screens" })
 it("refuses before the interview is done", ...)              // priorAssistantReplies: 0, no db write
+it("asks first on a new website instead of planning", ...)  // runWebPlannerTurn on a thread of one user message, "a site for my physiotherapy clinic"; the scripted model calls propose_plan, then writes a question with "1. … 2. … 3. …":
+  // the tool answer starts "Plan not saved. Ask exactly one question now."; no projects update with a plan; no site-plan or project-title event;
+  // the saved site-message has plan null and chatPieces(content, true) contains a "choices" piece
+it("plans at once when the person says to just build it", ...) // latestUserMessage "just build it" → plan saved on the first turn
+it("reads a number reply as the option", ...)                   // thread: assistant question with "1. Online booking\n2. Phone only", user "1" → the model's input has "Online booking"
+it("names the project from the plan's site name", ...)          // titleByOwner false, title "Website App", siteName "  Physio   Clinic " → update sets title "Physio Clinic"; emit({ type: "project-title", title: "Physio Clinic" })
+it("keeps a name the owner chose", ...)                         // titleByOwner true → update has no title; no project-title event
+expect(sitePlanTitle({ siteName: "x".repeat(100) })).toHaveLength(MAX_PROJECT_NAME_LENGTH)
+expect(sitePlanTitle({ siteName: "   " })).toBeNull()
+// site-rename.test.ts (mocks as Task 0's project-rename test)
+it("renaming a website sets titleByOwner and leaves the plan", ...) // sets === [{ title: "My Clinic", titleByOwner: true }]
 it("refuses once pages are built", ...)                       // builtPages: 1 → "already built"
 it("checks credits with page costs on confirm", ...)          // credits 10, 2 unbuilt pages → "Not started:" and upgrade "credits"
 it("set_theme refuses a theme of another direction", ...)
@@ -419,12 +463,12 @@ it("set_theme rewrites generated files once the shell step has written them", ..
 
 - [ ] **Step 2: Run to verify it fails.** Expected: FAIL.
 - [ ] **Step 3: Move the stream loop into `planner-run.ts`.** Run `npx vitest run tests/agent tests/mobile-guard --configLoader runner`. Expected: every existing test PASSes, including Task 0's `planner-turn` snapshot with 0 written, before any web code is written.
-- [ ] **Step 4: Implement `lib/agent/web/planner.ts` and the message copy.**
-- [ ] **Step 5: Run** `npx tsc --noEmit` and `npm test`. Expected: PASS.
+- [ ] **Step 4: Implement `lib/agent/web/planner.ts`, `sitePlanTitle`, the rename branch and the message copy.** Read `node_modules/next/dist/docs/01-app/03-api-reference/03-file-conventions/route.md` before the route.
+- [ ] **Step 5: Run** `npx tsc --noEmit` and `npm test`. Expected: PASS, with Task 0's `project-rename` snapshot unchanged.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add lib/agent/planner-run.ts lib/agent/planner.ts lib/agent/web/planner.ts messages tests/agent/web/planner.test.ts
+git add lib/agent/planner-run.ts lib/agent/planner.ts lib/agent/web/planner.ts lib/agent/web/site-plan.ts app/api/projects/[projectId]/route.ts messages tests/agent/web/planner.test.ts tests/web-projects/site-rename.test.ts
 git commit -m "feat(web): web planner turn with page plans and direction themes"
 ```
 
@@ -838,6 +882,12 @@ export const runSiteBuildStep: (log: BuildLog, project: Project) => Promise<bool
   4. the first page by position that is `pending` or `generating`, at its `stage`. When `vmUnavailable` is set, skip to `finish`.
   5. When any page is done and the gate hasn't passed: `gate` if there's no `gateFailure`; `gate-fix` if `gateRounds < MAX_GATE_FIX_ROUNDS`; otherwise `finish`.
   6. Otherwise `finish`.
+- **Live code for every file the model writes** (spec §6, Lovable-style; Task 14 shows it). Today only the page write streams. Every model write streams, whatever its kind: the component write, the page write, the page fix, the review rewrite and each gate-fix file. Each one:
+  1. emits `{ type: "site-writing", file: { path, streamId, name, kind } }`, where `streamId` is the page id for a page and `siteComponentStreamId(name)` for a component (a gate-fix finds which by `siteFileKind`)
+  2. passes `onDelta: (delta) => log.emit({ type: "code-delta", screenId: streamId, delta })` to `writeSiteFile` / `fixSiteFile`, and on `onRewrite` emits the same `site-writing` again, so the browser restarts the file
+  3. ends with `{ type: "site-writing", file: null }`
+  
+  Every `files.put` and `files.remove` a step makes (shell, component, page save, a restored pre-review version, a failed page, the gate's format save, gate-fix) is followed by `log.emit({ type: "site-files", put, removed })` with exactly what it stored or deleted, so the Code tab always ends on the stored code. `BuildLog` already merges consecutive `code-delta`s of one `screenId`, so components need no change there.
 - What each step does (one step per Jobs delivery, after which it returns `true` unless it's `finish`):
   - **foundation:**
     - Emits `designingFoundation`. Calls `generateSiteFoundation` and fills generated images in the collections.
@@ -849,7 +899,7 @@ export const runSiteBuildStep: (log: BuildLog, project: Project) => Promise<bool
     - When the VM runs, syncs the files and runs `rm -f` on the stale paths.
     - Merges `buildSteps.shell = true`.
   - **component:**
-    - Emits `writingSiteComponent { name }`. Calls `writeSiteFile("component")`.
+    - Emits `writingSiteComponent { name }`. Calls `writeSiteFile("component")`, streaming as above with `streamId: siteComponentStreamId(name)`.
     - On success, fills images, puts and syncs. On failure, removes the component from `plan.components` (pages then draw it themselves, as on mobile).
   - **page / write:**
     - Sets `generating` and emits `page`. Emits `designingPage` with `{ name, position, total }`, then `writingPage`, and `polishingPage` on a rewrite.
@@ -928,6 +978,9 @@ it("waits for a starting VM, then marks the build unavailable after five waits",
 it("finishes ready when every page is done and the gate passed", ...) // project status "ready"; messages handled; no refund
 it("refunds the whole build when the gate fails on files the agent didn't write", ...) // refund({ all: true })
 it("never charges credits", ...) // deps contain no spend function; credits module not imported by build-step
+it("streams a component's code under its stream id", ...) // writer calls onDelta("export "); events: site-writing { path: "components/booking/booking-form.tsx", streamId: "component:BookingForm", kind: "component" }, code-delta { screenId: "component:BookingForm" }, site-writing null, site-files { put: [that file], removed: [] }
+it("streams a page fix and restarts the file on a rewrite", ...) // check step fails once → site-writing for the page, code-delta { screenId: "services" }; onRewrite → a second site-writing with the same file
+it("emits site-files for every save and removal", ...)    // shell: put = generatedSiteFiles(plan), removed = staleSitePaths; failed page: removed = [its path]; restored review: put = [previous code]
 // summary.test.ts: en and ar wording for ready / some failed / none / gate / unavailable; names isolated in ar
 ```
 
@@ -943,28 +996,46 @@ git commit -m "feat(web): build websites page by page with checks, review and th
 
 ---
 
-### Task 13: Website chat, page plan card and build progress in `SiteWorkspace`
+### Task 13: The website workspace in the mobile shell: header, panels, chat, page plan card and build progress
+
+The owner tried Phase 1 and asked for the website workspace to look and behave like a mobile project's (spec §6, owner's direction). This task replaces Phase 1's full-width preview with `workspace-layout.tsx`'s shell. Tasks 14 and 15 fill its Code tab and its canvas.
 
 **Files:**
 - Modify: `components/workspace/chat-panel.tsx` (add `export` to `MessageText`, `UserMessage`, `AgentAvatar`, `ActivityLine`, `Reasoning`; nothing else)
 - Modify: `hooks/use-project-agent.ts` (add `export` to `readEvents`; nothing else)
 - Create: `lib/site-agent-state.ts`, `hooks/use-site-agent.ts`, `lib/site-plan-view.ts`
-- Create: `components/workspace/site/site-chat-panel.tsx`, `page-plan-card.tsx`, `site-build-progress.tsx`
-- Modify: `components/workspace/site/site-workspace.tsx`, `site-preview.tsx` (`path` prop), `lib/site-preview-protocol.ts` (`withPreviewPath`)
-- Modify: `app/workspace/[projectId]/page.tsx` (the web branch passes the chat, plan and pages; nothing else changes)
-- Modify: `messages/en.json`, `messages/ar.json` (`sitePlanCard.*`, `workspace.site.*`)
-- Test: `tests/web-projects/site-agent-state.test.ts`, `tests/web-projects/site-plan-view.test.ts`
+- Create: `components/workspace/site/site-workspace-header.tsx`, `site-chat-panel.tsx`, `page-plan-card.tsx`, `site-build-progress.tsx`
+- Modify: `components/workspace/site/site-workspace.tsx` (rewritten as the three-panel shell), `site-preview.tsx` (`preview` and `path` props; the hook moves out), `hooks/use-site-preview.ts` (`enabled`), `lib/site-preview-protocol.ts` (`withPreviewPath`, `framedPreviewUrl`)
+- Modify: `app/workspace/[projectId]/page.tsx` (the web branch passes the credits, chat, plan and pages; nothing else changes)
+- Modify: `messages/en.json`, `messages/ar.json` (`sitePlanCard.*`, `workspace.site.*`; remove Phase 1's `workspace.site.chatNotice`)
+- Test: `tests/web-projects/site-agent-state.test.ts`, `tests/web-projects/site-plan-view.test.ts`, `tests/web-projects/site-workspace-header.test.ts`
 
-Read first: `03-api-reference/03-file-conventions/page.md` (for the workspace page edit) and `01-app/01-getting-started/05-server-and-client-components.md`.
+Read first: `03-api-reference/03-file-conventions/page.md` (for the workspace page edit) and `01-app/01-getting-started/05-server-and-client-components.md`. Then read `components/workspace/workspace-layout.tsx`, `workspace-header.tsx`, `preview-panel.tsx` and `chat-panel.tsx`: this task copies their structure and classes, and edits none of them beyond the exports above.
 
 **Interfaces:**
 - Produces (`lib/site-agent-state.ts`):
-  - `type SiteAgentState = { messages: SiteChatMessage[]; status: ProjectStatus; plan: SitePlan | null; pages: ProjectPage[]; busy: boolean; activity: Activity | null; streamingText: string; reasoning: string; error: string | null }`
-  - `siteAgentReducer(state, action: { type: "begin"; optimistic?: SiteChatMessage } | { type: "reconnect" } | { type: "event"; event: AgentEvent } | { type: "fail"; message: string; removeId?: string } | { type: "end" }): SiteAgentState`. It handles `status`, `reasoning-delta`, `text-delta`, `message`, `site-message` (both de-duplicated by id), `site-plan`, `project-status`, `pages`, `page`, `code-delta` (by page id), `error`, and ignores anything else.
-- Produces (`hooks/use-site-agent.ts`): `useSiteAgent(projectId: string, initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages">, readOnly: boolean): SiteAgentState & { send(request: AgentRequest): Promise<boolean> }`. It uses the same POST, reconnect loop (`readEvents`, at most 5 reconnects), upgrade dialog and start-on-mount rule as `useProjectAgent`.
+  - `type SiteAgentState = { messages: SiteChatMessage[]; status: ProjectStatus; plan: SitePlan | null; pages: ProjectPage[]; title: string; busy: boolean; activity: Activity | null; streamingText: string; reasoning: string; error: string | null }` (Task 14 adds `files` and `writing`)
+  - `siteAgentReducer(state, action: { type: "begin"; optimistic?: SiteChatMessage } | { type: "reconnect" } | { type: "event"; event: AgentEvent } | { type: "fail"; message: string; removeId?: string } | { type: "end" }): SiteAgentState`. It handles `status`, `reasoning-delta`, `text-delta`, `message`, `site-message` (both de-duplicated by id), `site-plan`, `project-status`, `project-title`, `pages`, `page`, `code-delta` (by page id), `error`, and ignores anything else.
+- Produces (`hooks/use-site-agent.ts`): `useSiteAgent(projectId: string, initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages" | "title">, readOnly: boolean): SiteAgentState & { send(request: AgentRequest): Promise<boolean> }`. It uses the same POST, reconnect loop (`readEvents`, at most 5 reconnects), upgrade dialog and start-on-mount rule as `useProjectAgent`.
 - Produces (`lib/site-plan-view.ts`): `planCardView(plan: SitePlan): { directionName: string; fonts: { display: string; text: string }; swatches: string[]; pages: { id: string; name: string; path: string; purpose: string; access: PageAccess; kind: PageKind }[]; header: { label: string; path: string }[]; footer: { label: string; path: string }[]; signIn: boolean }`. `swatches` are the active theme's `background`, `surface`, `foreground`, `primary` and `accent`.
-- Produces (`site-preview-protocol.ts`): `withPreviewPath(url: string, path: string): string`, which replaces the enter URL's `to` (and keeps it `/` unless `path` matches `PAGE_PATH`).
+- Produces (`site-preview-protocol.ts`):
+  - `withPreviewPath(url: string, path: string): string`, which replaces the enter URL's `to` (and keeps it `/` unless `path` matches `PAGE_PATH`).
+  - `framedPreviewUrl(status: SitePreviewStatus | null, appOrigin: string): string | null`: `status.url` when `status.state === "running"` and `isSafePreviewUrl(status.url, appOrigin)`, otherwise `null`. It's Phase 1's rule inside `SitePreview`, moved here so the canvas (Task 15) frames exactly what the preview frames.
+- Produces (`hooks/use-site-preview.ts`): `useSitePreview(projectId: string, enabled = true)`. With `enabled` false it never asks, never listens for visibility, and `status` stays `null`. The workspace holds the only call, so the preview tab, the canvas and the build share one status and one VM.
+- Produces (`site-preview.tsx`): `SitePreview({ preview, title, path }: { preview: ReturnType<typeof useSitePreview>; title: string; path: string })`. It calls no hook of its own for the status, and frames `withPreviewPath(framedPreviewUrl(...), path)`. The rest of Phase 1's frame is unchanged.
+- Produces (`site-workspace-header.tsx`):
+  - `SITE_HEADER_ACTIONS = ["backend", "services", "export", "publish"] as const`, `type SiteHeaderAction`
+  - `headerActionsFor(readOnly: boolean): SiteHeaderAction[]`: all four for the owner, `["export"]` for a shared viewer, as mobile shows them
+  - `SiteWorkspaceHeader({ name, status, credits, readOnly, actions = {} }: { name: string; status: ProjectStatus; credits: number; readOnly: boolean; actions?: Partial<Record<SiteHeaderAction, React.ReactNode>> })`
+- Consumes: `ActivityPanel({ projectId, onFix })` from `components/workspace/activity-panel.tsx`, unchanged. It reads `/api/projects/[projectId]/activity`, which isn't mobile-only and answers the owner with `{ calls: [] }` for a website, so it shows its own empty state. Phase 7 passes `onFix`.
 - UI (AppxPrompt's design system, `components/ui`; real loading and empty states; keyboard accessible; RTL-correct):
+  - **`SiteWorkspaceHeader`:** the same `<header>` grid and classes as `WorkspaceHeader`, with the same pieces in the same places: the `Logo` link home (`header.homeLabel`), the title (`dir="auto"`, truncated, `title` attribute), the status pill (`STATUS_STYLES[status].dot`, `projects.status.*`), the platform pill with `GlobeIcon` and `platforms.web` ("Website"), the "View only" pill for viewers, `LanguageToggle`, and the credits link to `/pricing`. Then each of `headerActionsFor(readOnly)`, in order: `actions[slot]` when a later phase passes one, otherwise a **coming-soon control** drawn exactly like the mobile control it stands for:
+    - `backend`: ghost button, `DatabaseIcon`, `workspace.header.backend.connect` (enabled by Phase 5)
+    - `services`: ghost button, `KeyRoundIcon`, `services.menu.label` (enabled by Phase 7)
+    - `export`: outline button, `DownloadIcon`, `workspace.header.export`, `ChevronDownIcon`. **Enabled from Phase 3** as a menu (Ruling 2026-12-05: owners must be able to share a website, and mobile's Share lives in this menu): "Share project" works now and opens the existing `ShareDialog`, which is platform-neutral (it uses `app/api/projects/[projectId]/shares`, not on the mobile-only list); "Download ZIP" and "Push to GitHub" are coming-soon items with the same tooltip until Phase 8 enables them. Viewers don't get the menu, as on mobile.
+    - `publish`: the gradient button, `RocketIcon`, `workspace.header.publish` (enabled by Phase 6)
+    
+    A coming-soon control is the `TooltipTrigger` of a `Tooltip` reading `workspace.site.comingSoon`. It has `aria-disabled="true"`, no click handler and `opacity-60 cursor-not-allowed`, and stays focusable (not `disabled`), so hover and keyboard focus both show the tooltip. The header never changes shape as phases land.
   - **`PagePlanCard({ plan, state: PlanCardState, pages, disabled, onConfirm })`:**
     - Header: site name and tagline.
     - Design row: the direction's name, "Display · Text" font names, and five swatches with `title` set to the hex values.
@@ -972,19 +1043,29 @@ Read first: `03-api-reference/03-file-conventions/page.md` (for the workspace pa
     - A navigation sketch: a header bar with its links and a sign-in pill when `signIn` is set, and a footer row.
     - The confirm button: "Confirm & build {count} pages", with "{count} credits" from `buildCost(plan, pages as cost rows)`.
     - `PlanCardState` is imported as a type from `plan-card.tsx`.
-  - **`SiteBuildProgress({ pages, onOpenPage })`:** each page with its status, using the same dots and spinner as `BuildProgress`. A done page is a button that opens it in the frame.
-  - **`SiteChatPanel({ agent, readOnly, onOpenPage })`:** the thread, built from the exported chat pieces, including numbered interview choices.
-    - Plan cards appear on messages with a plan; the latest one is pending while the status is `planning`/`failed`.
+  - **`SiteBuildProgress({ pages, onOpenPage })`:** the `BuildProgress` card's look (title, count, gradient progress bar, one row per page with the same dots and spinner). A done page is a button that opens it in the Preview tab. (Task 14 adds the file being written.)
+  - **`SiteChatPanel({ agent, readOnly, onOpenPage })`:** `ChatPanel`'s layout and classes (the `h-11` title row with the agent name and "Working", the scrolling thread that follows the bottom unless the person scrolls up, the gradient composer, the support line), built from the exported chat pieces, including numbered interview choices that can be tapped (`chatPieces`, `numberReply`, as `ChatPanel` does).
+    - Plan cards sit where mobile's do: on messages with a plan, plus the waiting plan when the message holding it was archived; the latest one is pending while the status is `planning`/`failed`.
     - It shows streaming text, reasoning and the activity line, `SiteBuildProgress` while building, the error with "Try again", and the composer (locked while building).
     - Shared viewers get the read-only note. There's no element attach and no new-session button in Phase 3.
   - **`SiteWorkspace`:**
-    - Props: `project: { id; title; status; plan: SitePlan | null }`, `messages: SiteChatMessage[]`, `pages: ProjectPage[]`, `readOnly: boolean`.
-    - Layout: chat in a start-side column (`w-[380px]` at `lg`), the preview filling the rest. Below `lg`, a Chat / Preview segmented toggle.
-    - Phase 1's "building by chat arrives" notice is removed. Opening a page sets the `SitePreview` path.
+    - Props: `project: { id; title; status; plan: SitePlan | null }`, `credits: number`, `messages: SiteChatMessage[]`, `pages: ProjectPage[]`, `readOnly: boolean`.
+    - State: `agent = useSiteAgent(...)`; `preview = useSitePreview(project.id, !readOnly)`; `useAuth()` refreshed on `agent.busy`/`agent.status` changes, as `workspace-layout.tsx` does; `path` (`"/"`); `rightTab: "preview" | "code" | "activity"` (`"preview"`); `isDesktop` from `useSyncExternalStore` on `(min-width: 1024px)` with `true` on the server; `mobileView: "chat" | "canvas" | "preview"` (`"chat"`). The few lines of media-query plumbing are written here, not imported from `workspace-layout.tsx`, so that file stays untouched.
+    - Header: `SiteWorkspaceHeader` with `name={agent.title}`, `credits={user?.credits ?? credits}` and no `actions` yet.
+    - **Desktop:** `ResizablePanelGroup orientation="horizontal"` with the same three panels, ids, sizes and handle classes as `workspace-layout.tsx`: `chat` (`24%`, min 280, max `40%`), `canvas` (`46%`, min 320), `preview` (`30%`, min 340, max `45%`).
+    - **Below `lg`:** the same view switcher as mobile: one view at a time over a three-button `nav` with `workspace.sections.label`, `chat` (`MessageSquareIcon`), `canvas` (`LayoutGridIcon`) and `preview` (`GlobeIcon`), labelled `workspace.sections.*`, with the same classes.
+    - **Chat slot:** `SiteChatPanel`.
+    - **Canvas slot:** a `bg-neutral-50` panel with the canvas's empty state (`workspace.site.canvas.empty`) until Task 15 puts `SiteCanvas` there.
+    - **Right panel:** `Tabs` with `value={rightTab}`, laid out as `PreviewPanel`'s: an `h-11` row with a rounded `TabsList` and triggers `preview` (`GlobeIcon`, `workspace.site.tabs.preview`), `code` (`Code2Icon`, `workspace.site.tabs.code`) and, for the owner only, `activity` (`ActivityIcon`, `workspace.site.tabs.activity`).
+      - Preview (`keepMounted`, so switching tabs never reloads the site): the owner gets `SitePreview` with `preview` and `path`; a viewer gets Phase 1's read-only card (`workspace.site.readOnly.*`).
+      - Code: `preview.code.emptyTitle` with `workspace.site.code.awaitingPlan` until Task 14.
+      - Activity: `ActivityPanel` with no `onFix`.
+    - `openPage(page)` sets `path`, switches `rightTab` to `preview` and, below `lg`, `mobileView` to `preview`.
+    - Phase 1's "building by chat arrives" notice is gone.
   - **Workspace page, web branch:**
     - loads the non-archived thread, mapped to `SiteChatMessage` (`plan: sitePlan`), and `listSitePages`
-    - maps the pages with `toProjectPage(row, ownerOnly ? fileContent : null)`
-    - narrows `project.plan` with `isSitePlan`
+    - maps the pages with `toProjectPage(row, code)`, the code from `site_files`, for owners and viewers alike (pages aren't server code; mobile shows viewers its screens' code too)
+    - narrows `project.plan` with `isSitePlan`, and passes `credits={user.credits}`
 - Copy:
   - `sitePlanCard.label`: "Plan for {name}" / "خطة {name}"
   - `sitePlanCard.title`: "Website plan" / "خطة الموقع"
@@ -1001,8 +1082,12 @@ Read first: `03-api-reference/03-file-conventions/page.md` (for the workspace pa
   - `sitePlanCard.signIn`: "Sign in" / "تسجيل الدخول"
   - `sitePlanCard.confirm`: "Confirm & build {count, plural, one {# page} other {# pages}}" / "أكّد وابنِ {count, plural, one {صفحة واحدة} other {# صفحات}}"
   - `sitePlanCard.cost`, `.earlier`, `.confirmed`, `.showDetails`, `.hideDetails`: the same texts as their `planCard.*` counterparts
-  - `workspace.site.chatTab`: "Chat" / "المحادثة"
-  - `workspace.site.previewTab`: "Preview" / "المعاينة"
+  - `workspace.site.tabs.preview`: "Preview" / "المعاينة"
+  - `workspace.site.tabs.code`: "Code" / "الشيفرة"
+  - `workspace.site.tabs.activity`: "Activity" / "النشاط"
+  - `workspace.site.comingSoon`: "Coming soon for websites" / "قريبًا للمواقع"
+  - `workspace.site.canvas.empty`: "Your pages appear here once there's a plan." / "تظهر صفحاتك هنا بعد وضع الخطة."
+  - `workspace.site.code.awaitingPlan`: "Once you confirm the plan, each page's code streams in here as the agent writes it." / "بعد تأكيد الخطة، تظهر شيفرة كل صفحة هنا أثناء كتابتها."
   - `workspace.site.empty`: "Describe your business and the site you want." / "صف نشاطك التجاري والموقع الذي تريده."
   - `workspace.site.openPage`: "Open {name}" / "افتح {name}"
 
@@ -1016,6 +1101,7 @@ expect(siteAgentReducer(s1, { type: "event", event: { type: "site-message", mess
 const withPages = siteAgentReducer(initial, { type: "event", event: { type: "pages", pages: [p("home"), p("book")] } })
 expect(siteAgentReducer(withPages, { type: "event", event: { type: "code-delta", screenId: "book", delta: "x" } }).pages[1].code).toBe("x")
 expect(siteAgentReducer(withPages, { type: "event", event: { type: "page", page: { ...p("home"), status: "done" } } }).pages[0].status).toBe("done")
+expect(siteAgentReducer(initial, { type: "event", event: { type: "project-title", title: "Physio Clinic" } }).title).toBe("Physio Clinic")
 expect(siteAgentReducer(initial, { type: "event", event: { type: "screens", screens: [] } as AgentEvent })).toBe(initial)
 // site-plan-view.test.ts
 const view = planCardView(plan)
@@ -1025,21 +1111,204 @@ expect(view.swatches).toHaveLength(5)
 expect(view.pages.find((p) => p.path === "/admin")!.access).toBe("owner")
 expect(withPreviewPath("https://a.vercel.run/appx-enter?t=x&to=%2F", "/services")).toBe("https://a.vercel.run/appx-enter?t=x&to=%2Fservices")
 expect(withPreviewPath("https://a.vercel.run/appx-enter?t=x&to=%2F", "//evil.com")).toContain("to=%2F")
+const running = { state: "running", url: "https://a.vercel.run/appx-enter?t=x&to=%2F" } as const
+expect(framedPreviewUrl(running, "https://appxprompt.com")).toBe(running.url)
+expect(framedPreviewUrl({ state: "starting" }, "https://appxprompt.com")).toBeNull()
+expect(framedPreviewUrl({ state: "running", url: "javascript:alert(1)" }, "https://appxprompt.com")).toBeNull()
+// site-workspace-header.test.ts
+expect(headerActionsFor(false)).toEqual(["backend", "services", "export", "publish"])
+expect(headerActionsFor(true)).toEqual(["export"])
+const header = readFileSync("components/workspace/site/site-workspace-header.tsx", "utf8")
+expect(header).not.toMatch(/SmartphoneIcon|openSnack|components\/workspace\/workspace-header/)
+expect(header).toContain('"workspace.site"'); expect(header).toContain("comingSoon")
+const shell = readFileSync("components/workspace/site/site-workspace.tsx", "utf8")
+for (const must of ['defaultSize="24%"', 'defaultSize="46%"', 'defaultSize="30%"', "(min-width: 1024px)", "useSitePreview(project.id, !readOnly)"]) expect(shell).toContain(must)
+expect(readFileSync("components/workspace/site/site-preview.tsx", "utf8")).not.toMatch(/useSitePreview\(/)
 ```
 
 - [ ] **Step 2: Run to verify it fails.** Expected: FAIL.
-- [ ] **Step 3: Implement the state, the hook, the view helper, the components, the workspace wiring and the copy.**
-- [ ] **Step 4: Run** `npx tsc --noEmit` and `npm test`. Expected: PASS, including `tests/i18n/no-literal-text.test.ts`, `logical-classes.test.ts` and the mobile guard.
-- [ ] **Step 5: Commit**
+- [ ] **Step 3: Implement the state, the hook changes, the view helper, the header, the components, the workspace shell, the page wiring and the copy.**
+- [ ] **Step 4: Run** `npx tsc --noEmit` and `npm test`. Expected: PASS, including `tests/i18n/no-literal-text.test.ts`, `logical-classes.test.ts` and the mobile guard. `git diff --stat components/workspace/workspace-layout.tsx components/workspace/workspace-header.tsx components/workspace/preview-panel.tsx` is empty.
+- [ ] **Step 5: Check by hand.** Open a Website project and a mobile project side by side at 1440 px and at 390 px. Expected: the same header layout (the website's pill reads "Website", and Connect Backend, Services & keys, Export and Publish show "Coming soon for websites" on hover and on Tab focus and do nothing on click), the same three panels with the same default widths and drag handles, and the same Chat / Canvas / Preview bar on the phone. A shared viewer's workspace sends no `site-preview` request (Network tab) and sees only the Export placeholder.
+- [ ] **Step 6: Commit**
 
 ```bash
 git add components/workspace hooks lib/site-agent-state.ts lib/site-plan-view.ts lib/site-preview-protocol.ts app/workspace messages tests/web-projects
-git commit -m "feat(web): website chat, page plan card and build progress in the workspace"
+git commit -m "feat(web): website workspace in the mobile shell, with chat, page plan card and build progress"
 ```
 
 ---
 
-### Task 14: Project cards say "Website" or "Mobile app"
+### Task 14: Live code view, Lovable-style
+
+Spec §6: "While a build runs, the Code tab follows the file being written: the file tree marks it as writing, the code view switches to it and shows the code appearing as the agent writes it, auto-scrolling until the person scrolls up themselves. The chat's build progress names the file being written, and clicking it opens that file in the Code tab. After the build, the Code tab is the normal file browser (owner sees server code; viewers don't)." Task 12 streams every model-written file (pages and components) and reports every save with `site-files`; this task shows it.
+
+**Files:**
+- Create: `lib/site-code-follow.ts`, `lib/generated-site/roles.ts`, `components/workspace/site/site-code-view.tsx`
+- Modify: `components/workspace/preview-panel.tsx` (add `export` to `FileTree`; nothing else)
+- Modify: `lib/site-agent-state.ts` (`files`, `writing`; the `site-writing` and `site-files` events; component deltas), `hooks/use-site-agent.ts` (`files` in `initial`)
+- Modify: `components/workspace/site/site-build-progress.tsx`, `site-chat-panel.tsx` (`onOpenFile`), `site-workspace.tsx` (the Code tab; `files` prop)
+- Modify: `app/workspace/[projectId]/page.tsx` (web branch: `files`)
+- Modify: `messages/en.json`, `messages/ar.json` (`workspace.site.code.*`, `workspace.site.progress.*`)
+- Test: `tests/web-projects/site-code-follow.test.ts`, `tests/web-projects/site-agent-state.test.ts` (extend), `tests/generated-site/roles.test.ts`
+
+**Interfaces:**
+- Consumes: `SiteWritingFile`, `siteComponentStreamId`, the `site-writing` and `site-files` events (Task 1, emitted by Task 12); `FileTree` (exported here, used with `serverTests={{}}`); `CodeBlock*` from `components/ui/code-block`; `useHighlightedCode` and `languageForPath` as `preview-panel.tsx`'s `CodeFile` uses them; `buildFileTree` from `lib/workspace-data`.
+- Produces (`lib/generated-site/roles.ts`, pure):
+  - `isSiteServerFile(path: string): boolean`: true for `app/api/**` and `server/**`, generated server plumbing included (`server/http.ts`, `server/data.ts`, `server/auth.ts`, `server/owner.ts`, `app/api/appx/**`)
+  - `siteFilesForRole<T extends { path: string }>(files: T[], role: ProjectRole): T[]`: owners get everything, viewers the files without `isSiteServerFile`. Phase 8's export uses these two, unchanged.
+- Produces (`lib/site-agent-state.ts`):
+  - `SiteAgentState` gains `files: SiteFile[]` (every stored file the person may see) and `writing: (SiteWritingFile & { code: string }) | null`.
+  - `site-writing` with a file sets `writing = { ...file, code: "" }` and, when `kind === "page"`, sets that page's `code` to `""`; with `null` it clears `writing`.
+  - `code-delta` appends to `writing.code` when its `screenId` is `writing.streamId`, and to the page with that id (as in Task 13). A component's delta changes no page. A delta for neither returns the state unchanged.
+  - `site-files` replaces or adds each `put` file and drops each `removed` path in `files`, sets the matching page's `code` for page paths, and clears `writing` when its path is among them.
+- Produces (`lib/site-code-follow.ts`, pure):
+
+```ts
+export type CodeFollowState = Pick<SiteAgentState, "status" | "writing">
+export const FOLLOW_BOTTOM_PX = 48
+export function isWriting(path: string, state: CodeFollowState): boolean                 // building, and writing?.path === path
+export function followTarget(state: CodeFollowState, manualSelection: string | null): string | null // the person's pick wins; else the file being written while building; else null
+export function selectCodeFile(path: string, state: CodeFollowState): string | null        // picking the file being written returns null: follow again
+export function codeViewFiles(files: SiteFile[], writing: SiteAgentState["writing"]): { path: string; code: string }[] // the stored files, with the file being written shown as streamed so far (added if new)
+export function activeCodePath(files: { path: string }[], state: CodeFollowState, manualSelection: string | null): string | null // followTarget when it's among files, else files[0]?.path, else null
+export function atBottom(metrics: { scrollHeight: number; scrollTop: number; clientHeight: number }): boolean // within FOLLOW_BOTTOM_PX of the end
+```
+
+- Produces (`site-code-view.tsx`): `SiteCodeView({ files, state, selection, onSelect }: { files: SiteFile[]; state: CodeFollowState; selection: string | null; onSelect(selection: string | null): void })`, laid out as mobile's `CodeView`: the empty state when there's nothing (`preview.code.emptyTitle` with `workspace.site.code.awaitingPlan`), otherwise the `grid-cols-[minmax(140px,38%)_1fr]` split with the "Files" tree on the start side and the file on the other.
+  - The tree is `FileTree` over `buildFileTree(codeViewFiles(...).map(path))` with `writingPath` = the file being written while building (its pulsing "Being written" dot) and `onSelect={(path) => onSelect(selectCodeFile(path, state))}`.
+  - The file is a `CodeBlock size="sm" dir="ltr"` with the path as its title, a `workspace.site.code.writing` badge while `isWriting`, a copy button, and `CodeBlockContent lineNumbers` with a `ref` and `onScroll`, highlighted with `useHighlightedCode`.
+  - **Following:** `stuck` is true whenever the shown path changes to a file being written. While `stuck` and writing, each new chunk scrolls the content to the bottom (a layout effect on the code's length). Scrolling so that `atBottom` is false sets `stuck` false; scrolling back sets it true. While writing and not `stuck`, a "Jump to latest" pill (`workspace.site.code.jumpToLatest`, a real `button`) sits over the bottom centre; it scrolls to the end and sets `stuck`. A file that isn't being written opens at its top.
+- `SiteBuildProgress({ pages, writing, onOpenPage, onOpenFile })`: under the page rows, while `writing` is set, a row with the spinner, `workspace.site.progress.writing` and the file's path as a button (`dir="ltr"`, monospace, `aria-label` from `workspace.site.progress.openFile`) that calls `onOpenFile(writing.path)`, then the last 6 lines of `writing.code` in the dark tail block `BuildProgress` uses. Components show here too, though they aren't rows.
+- `SiteChatPanel` passes `onOpenFile` through. `SiteWorkspace` gains `files: SiteFile[]` and `codeSelection: string | null` (`null`); `openFile(path)` sets `rightTab` to `code`, `codeSelection` to `selectCodeFile(path, agent)` and, below `lg`, `mobileView` to `preview`. The Code tab renders `SiteCodeView`.
+- Workspace page, web branch: `files = siteFilesForRole(await listSiteFiles(project.id), role)`. Viewers never get the agent stream (the agent route is the owner's), so a viewer's Code tab is that list.
+- Copy:
+  - `workspace.site.code.writing`: "Writing…" / "قيد الكتابة…"
+  - `workspace.site.code.jumpToLatest`: "Jump to latest" / "انتقل إلى الأحدث"
+  - `workspace.site.progress.writing`: "Writing" / "جارٍ كتابة"
+  - `workspace.site.progress.openFile`: "Open {path} in the Code tab" / "افتح {path} في تبويب الشيفرة"
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+// site-code-follow.test.ts
+const page = { path: "app/(marketing)/page.tsx", streamId: "home", name: "Home", kind: "page" as const, code: "" }
+const building = { status: "building" as const, writing: page }
+expect(followTarget(building, null)).toBe("app/(marketing)/page.tsx")
+expect(followTarget(building, "lib/site-config.ts")).toBe("lib/site-config.ts")
+expect(followTarget({ status: "ready", writing: null }, null)).toBeNull()
+expect(isWriting("app/(marketing)/page.tsx", building)).toBe(true)
+expect(isWriting("app/(marketing)/page.tsx", { ...building, status: "ready" })).toBe(false)
+expect(selectCodeFile("app/(marketing)/page.tsx", building)).toBeNull()
+expect(selectCodeFile("lib/site-config.ts", building)).toBe("lib/site-config.ts")
+expect(codeViewFiles([{ path: page.path, content: "old" }], { ...page, code: "new" })).toEqual([{ path: page.path, code: "new" }])
+expect(codeViewFiles([], { ...page, code: "x" }).map((f) => f.path)).toEqual([page.path])
+expect(activeCodePath([{ path: "a.tsx" }, { path: "b.tsx" }], { status: "ready", writing: null }, "gone.tsx")).toBe("a.tsx")
+expect(activeCodePath([], { status: "ready", writing: null }, null)).toBeNull()
+expect(atBottom({ scrollHeight: 1000, scrollTop: 560, clientHeight: 400 })).toBe(true)   // 40 px from the end
+expect(atBottom({ scrollHeight: 1000, scrollTop: 500, clientHeight: 400 })).toBe(false)  // 100 px
+// site-agent-state.test.ts (added)
+const form = { path: "components/booking/booking-form.tsx", streamId: siteComponentStreamId("BookingForm"), name: "BookingForm", kind: "component" as const }
+const w = siteAgentReducer(withPages, ev({ type: "site-writing", file: form }))
+const d = siteAgentReducer(w, ev({ type: "code-delta", screenId: form.streamId, delta: "export const" }))
+expect(d.writing!.code).toBe("export const"); expect(d.pages).toEqual(withPages.pages)
+const saved = siteAgentReducer(d, ev({ type: "site-files", put: [{ path: form.path, content: "export const BookingForm = () => null\n" }], removed: [] }))
+expect(saved.writing).toBeNull(); expect(saved.files.find((f) => f.path === form.path)!.content).toContain("BookingForm")
+const pageWrite = siteAgentReducer({ ...withPages, pages: [{ ...p("home"), code: "old" }, p("book")] }, ev({ type: "site-writing", file: { path: "app/(marketing)/page.tsx", streamId: "home", name: "Home", kind: "page" } }))
+expect(pageWrite.pages[0].code).toBe("")
+const both = siteAgentReducer(pageWrite, ev({ type: "code-delta", screenId: "home", delta: "x" }))
+expect([both.writing!.code, both.pages[0].code]).toEqual(["x", "x"])
+expect(siteAgentReducer(saved, ev({ type: "site-files", put: [], removed: [form.path] })).files.some((f) => f.path === form.path)).toBe(false)
+expect(siteAgentReducer(saved, ev({ type: "code-delta", screenId: "component:Nope", delta: "x" }))).toBe(saved)
+// roles.test.ts
+expect(isSiteServerFile("app/api/availability/route.ts")).toBe(true); expect(isSiteServerFile("server/http.ts")).toBe(true)
+expect(isSiteServerFile("app/(marketing)/page.tsx")).toBe(false)
+expect(siteFilesForRole([f("server/http.ts"), f("app/(marketing)/page.tsx")], "viewer").map((x) => x.path)).toEqual(["app/(marketing)/page.tsx"])
+expect(siteFilesForRole([f("server/http.ts")], "owner")).toHaveLength(1)
+```
+
+- [ ] **Step 2: Run to verify it fails.** Run `npx vitest run tests/web-projects tests/generated-site/roles.test.ts --configLoader runner`. Expected: FAIL.
+- [ ] **Step 3: Implement the helpers, the reducer additions, the code view, the progress row, the wiring and the copy.** The only change to `preview-panel.tsx` is the `export` keyword on `FileTree`.
+- [ ] **Step 4: Run** `npx tsc --noEmit` and `npm test`. Expected: PASS, including the mobile guard; `git diff components/workspace/preview-panel.tsx` shows one changed line.
+- [ ] **Step 5: Check by hand.** Start a build of a 4-page site with one shared component, with the Code tab open. Expected: the tree marks each file as it's written (components first, then pages), the view switches to it and the code appears and scrolls as it streams; scrolling up stops the scrolling and shows "Jump to latest", which resumes it; picking another file stays on it while the build goes on, and picking the file being written follows again; clicking the path in the chat's build progress opens that file in the Code tab (on a phone it switches to the Preview view's Code tab). After the build the tree has the generated files, the components and the pages. A shared viewer's Code tab lists the pages and generated files but nothing under `server/` or `app/api/`.
+- [ ] **Step 6: Commit**
+
+```bash
+git add lib/site-code-follow.ts lib/generated-site/roles.ts lib/site-agent-state.ts hooks/use-site-agent.ts components/workspace app/workspace messages tests
+git commit -m "feat(web): live code view that follows the file being written"
+```
+
+---
+
+### Task 15: The page canvas
+
+Spec §6: "The canvas is in the first building phase … one scaled, non-interactive frame per page at desktop width, with wireframes before code exists." "Each frame is the same preview server at a different path, so the canvas costs no extra VMs." Moved here from Phase 4.
+
+**Files:**
+- Create: `lib/site-canvas.ts`, `components/workspace/site/site-canvas.tsx`, `components/workspace/site/page-wireframe.tsx`
+- Modify: `components/workspace/site/site-workspace.tsx` (the canvas slot), `messages/en.json`, `messages/ar.json` (`workspace.site.canvas.*`)
+- Test: `tests/web-projects/site-canvas.test.ts`
+
+**Interfaces:**
+- Consumes: `DEVICE_WIDTHS`, `withPreviewPath`, `framedPreviewUrl` (Task 13), `ProjectPage`, `SitePlan`, and the one `useSitePreview` status the workspace holds (Task 13). The board's gestures and look come from `components/workspace/canvas-panel.tsx`, read but not edited.
+- Produces (`lib/site-canvas.ts`, pure):
+
+```ts
+export const CANVAS_FRAME = { width: DEVICE_WIDTHS.desktop, height: 800, gap: 96, label: 28 } as const
+export const CANVAS_ZOOM = { min: 0.05, max: 1, step: 1.2 } as const
+export type CanvasView = { x: number; y: number; zoom: number }
+export type CanvasFrame = { pageId: string; name: string; path: string; kind: PageKind; status: ScreenStatus | "planned"; src: string | null; x: number; y: number }
+export function canvasFrames(plan: SitePlan | null, pages: ProjectPage[], previewUrl: string | null): CanvasFrame[]
+export function fitCanvasView(count: number, viewport: { width: number; height: number }, padding = 48): CanvasView
+export function zoomCanvasAt(view: CanvasView, zoom: number, cx: number, cy: number): CanvasView
+```
+
+  - `canvasFrames`: the built pages when their ids match the plan's pages in order, otherwise the plan's pages with status `"planned"` (mobile's `canvasItems` rule), in a row: `x = i * (width + gap)`, `y = 0`. `src` is `withPreviewPath(previewUrl, page.path)` only when `previewUrl` is set and the page is `done`; otherwise `null`, and the frame shows its wireframe. The workspace passes `framedPreviewUrl(preview.status, location.origin)` for the owner and `null` for a viewer, so a viewer only ever sees wireframes.
+  - `fitCanvasView`: every frame plus its label fits inside the padded viewport, at most `CANVAS_ZOOM.max`, centred; `count === 0` gives `{ x: 0, y: 0, zoom: 1 }`.
+  - `zoomCanvasAt`: clamps to `CANVAS_ZOOM` and keeps the point `(cx, cy)` still, as `canvas-panel.tsx`'s `zoomAt` does.
+- Produces (`page-wireframe.tsx`): `PageWireframe({ kind, name }: { kind: PageKind; name: string })`, a token-only, `aria-hidden` sketch filling its box: `marketing` (header bar, hero block, two section rows, footer), `app` (header bar, list or form blocks), `admin` (slim bar and a table). Phase 8's home page cards reuse it.
+- `SiteCanvas({ plan, pages, previewUrl, activity, onOpenPage })`: the mobile canvas's board. A `bg-neutral-50` section whose viewport has the same dotted `radial-gradient` background moving and scaling with the view, frames on one transformed layer, each with its name and path (`dir="ltr"`) in the label space above it, and the same floating bottom toolbar (zoom out, the zoom percentage, zoom in, fit; `canvas.tools.*` and `canvas.toolbar`). Dragging the board pans, the wheel pans, Ctrl/⌘ + wheel zooms (a native non-passive listener, as mobile), and it fits on mount, on resize and whenever the set of frames changes. Each frame:
+  - a `button` card (`aria-label` from `workspace.site.canvas.open`) that calls `onOpenPage(page)`, which opens that path in the Preview tab
+  - with `src`: an iframe at `CANVAS_FRAME.width × CANVAS_FRAME.height`, with the Phase 1 sandbox attributes, `title`, `tabIndex={-1}`, `aria-hidden`, `inert`, `pointer-events-none` and `loading="lazy"`
+  - without: `PageWireframe`, with the `BuildProgress` spinner while the page is `generating`, a "Not built yet" note (`workspace.site.canvas.noCode`) while pending or planned, and the failed mark when failed
+  
+  With no frames it shows the empty state (`workspace.site.canvas.empty`), with the agent's activity line while it works. The canvas never calls `site-preview` or `useSitePreview`, so it opens no VM: every frame reuses the owner's one preview address, which changes only when `useSitePreview` swaps it. Click-to-edit (Phase 4) and the backend sync (Phase 5) listen only to the Preview tab's frame.
+- Copy: `workspace.site.canvas.open`: "Open {name}" / "افتح {name}"; `.noCode`: "Not built yet" / "لم تُبنَ بعد"; `.frameTitle`: "{name} page" / "صفحة {name}".
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+const url = "https://a.vercel.run/appx-enter?t=x&to=%2F"
+const frames = canvasFrames(plan, [page("home", "/", "done"), page("services", "/services", "generating"), page("book", "/book", "pending", null)], url)
+expect(frames.map((f) => f.src)).toEqual([url, null, null])                     // only finished pages are framed
+expect(frames.map((f) => f.x)).toEqual([0, 1376, 2752])
+expect(canvasFrames(plan, [page("services", "/services", "done")], url)[0].src).toContain("to=%2Fservices")
+expect(canvasFrames(plan, builtPages, null).every((f) => f.src === null)).toBe(true) // a viewer, or no running preview: wireframes only
+expect(canvasFrames(plan, [], url).map((f) => [f.pageId, f.status])).toEqual(plan.pages.map((p) => [p.id, "planned"]))
+const v = fitCanvasView(3, { width: 1000, height: 600 })
+expect(v.zoom).toBeCloseTo(904 / 4032); expect(v.x).toBeCloseTo(48)
+expect(fitCanvasView(0, { width: 1000, height: 600 })).toEqual({ x: 0, y: 0, zoom: 1 })
+expect(zoomCanvasAt({ x: 0, y: 0, zoom: 0.5 }, 1, 100, 100)).toEqual({ x: -100, y: -100, zoom: 1 })
+expect(zoomCanvasAt({ x: 0, y: 0, zoom: 0.5 }, 9, 0, 0).zoom).toBe(CANVAS_ZOOM.max)
+const source = readFileSync("components/workspace/site/site-canvas.tsx", "utf8")
+expect(source).not.toMatch(/site-preview["'`]|useSitePreview\(/)                 // never opens a VM
+expect(source).toContain("inert"); expect(source).toContain("pointer-events-none")
+```
+
+- [ ] **Step 2: Run to verify it fails.** Expected: FAIL.
+- [ ] **Step 3: Implement the helper, the wireframes, the canvas and its slot in `SiteWorkspace`; add the messages.**
+- [ ] **Step 4: Run** `npx tsc --noEmit` and `npm test`. Expected: PASS (including `no-literal-text` and `logical-classes`).
+- [ ] **Step 5: Check by hand.** Start a build of a 4-page site. Expected: the canvas shows four wireframes in a row on the dotted board, each turns into a live scaled frame as its page finishes, the Vercel dashboard shows one sandbox, panning and zooming feel like a mobile project's canvas, clicking a frame opens that page in the Preview tab, and nothing inside a frame reacts to the mouse or keyboard. A shared viewer's canvas shows wireframes and makes no `site-preview` request.
+- [ ] **Step 6: Commit**
+
+```bash
+git add lib/site-canvas.ts components/workspace/site messages tests/web-projects
+git commit -m "feat(web): page canvas with one scaled frame per page and wireframes before code"
+```
+
+---
+
+### Task 16: Project cards say "Website" or "Mobile app"
 
 **Files:**
 - Modify: `lib/projects.ts` (`ProjectSummary.platform: ProjectPlatform`)
@@ -1072,7 +1341,7 @@ git commit -m "feat(web): label project cards Website or Mobile app"
 
 ---
 
-### Task 15: Check it end to end and record it
+### Task 17: Check it end to end and record it
 
 **Files:**
 - Modify: `docs/app-builder-roadmap.md` (a new section, "Website planning and building (phase 3)")
@@ -1081,12 +1350,14 @@ git commit -m "feat(web): label project cards Website or Mobile app"
 - [ ] **Step 1: Run everything.** Run `npx tsc --noEmit` and `npm test`. Expected: PASS, with `tests/mobile-guard` unchanged (`git diff --stat tests/mobile-guard` is empty).
 - [ ] **Step 2: Check it by hand.**
   - Setup: `WEB_PROJECTS=1`, `SANDBOX_PROVIDER=vercel`, the new `SITE_TEMPLATE_SNAPSHOT_ID`, and the migrations applied.
-  - On a Pro account: create a Website project with "a site for my physiotherapy clinic with online booking", answer the interview, and check the plan card:
+  - On a Pro account: create a Website project with "a site for my physiotherapy clinic with online booking". The agent asks numbered-choice questions first, one per reply, and doesn't plan until they're answered (or until you say "just build it"). Answer them, some with a number only, and check the plan card:
     - pages with paths and access, including `/admin` as "Only you"
     - the navigation sketch
     - the direction name, two fonts and five swatches
     - the cost of 10 credits per page
-  - Confirm. The pages appear in the frame as each one finishes, and the chat shows checking, fixing and reviewing statuses.
+    - the header title changes from "Website App" to the plan's site name; rename the project by hand, revise the plan, and the name you chose stays
+  - The workspace has the mobile layout (Task 13's check).
+  - Confirm. The canvas turns each wireframe into a live frame as its page finishes, the Code tab follows each file as it's written, and the chat shows checking, fixing and reviewing statuses with the file being written.
   - After the build, run `biome check` and `tsc --noEmit` in the VM by hand. Both are clean.
   - On a Free account: a plan with 6 pages is refused, and the upgrade popup opens.
   - In both languages: an Arabic site has `dir="rtl"`.
@@ -1099,7 +1370,8 @@ git commit -m "feat(web): label project cards Website or Mobile app"
   - the gate commands and their timeouts
   - the build allowance numbers
   - the refunds
-  - the Phase 3 limits: no editing by chat, no server functions, no backend for sites, no per-page canvas (Phase 4 adds it), static paths only
+  - the workspace shell, the live code view and the canvas, and which header buttons are still "coming soon" (Connect Backend: Phase 5; Publish: Phase 6; Services & keys: Phase 7; Export: Phase 8)
+  - the Phase 3 limits: no editing by chat, no server functions, no backend for sites, static paths only
   - the measured page-step times
 - [ ] **Step 4: Run** `npm test`. Expected: PASS.
 - [ ] **Step 5: Commit**

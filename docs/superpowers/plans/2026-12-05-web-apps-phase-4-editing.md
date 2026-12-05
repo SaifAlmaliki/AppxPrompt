@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** An owner changes a built website by chat (add, edit, rename, move or remove pages, edit components and navigation, switch design direction), by clicking an element in the live preview and changing its text, image, spacing, font size, theme colours or alignment, by switching themes instantly, and with AI images. Only the affected pages and components are rebuilt, and mobile editing behaves exactly as before. While a site builds, a page canvas shows every page at once, as a scaled frame of the same preview server or a wireframe before its code exists.
+**Goal:** An owner changes a built website by chat (add, edit, rename, move or remove pages, edit components and navigation, switch design direction), by clicking an element in the live preview and changing its text, image, spacing, font size, theme colours or alignment, by switching themes instantly, and with AI images. Only the affected pages and components are rebuilt, and mobile editing behaves exactly as before. (The page canvas moved to Phase 3, Task 15, so the website workspace has the mobile layout from its first building phase.)
 
 **Architecture:** Before a file goes into the preview VM, the site runner stamps every JSX element with `data-af-source="<file>:<line>:<tag>"` (plus a `data-af-version` content hash). It does this only at that write boundary, so stamps never reach `site_files`, exports or publishing. A dev-only inspector in the template (`instrumentation-client.ts` → `appx/inspector.ts`) reports hover, clicks and navigation to the workspace over origin-checked `postMessage`, and applies theme CSS variables. The workspace splices edits into the source with `lib/site-element-source.ts` (Tailwind class tokens restricted to allowed values and theme-token colours, text, image `src`/`alt`). A new `PUT /api/projects/[id]/site-files` runs each edited file through Biome in the VM, using the class-sorting fix and `biome check --write`, the same formatting the quality gate uses. The route then stores the file and syncs it, and fast refresh shows it. Chat edits go through a web `update_app` → `planSiteChanges` → `applySiteChanges` → `SitePendingChanges`, built by `runSiteBuildStep`. A rewrite only replaces stored code after it passes the file checks and the render check (`checkedRewrite`).
 
@@ -15,7 +15,7 @@
 Folded into the contract on 2026-12-05. Specific to this plan's internals:
 - Stamps carry a second attribute, `data-af-version="<8 hex>"` = `sourceVersion(unstamped file)`. After a save, fast refresh changes line numbers, and without the version the workspace couldn't tell which code a click refers to.
 - The inspector's message types and validators live in `site-template/appx/inspector-protocol.ts` (no imports, because the template can't import AppxPrompt's `lib/`). `lib/site-inspector-protocol.ts` re-exports them and adds `sourceVersion`.
-- Phase 3 names this plan builds on: `siteComponentPath(component)`, `PAGE_PATH` and `RESERVED_PAGE_SEGMENTS`, `listSitePages`, `deleteSiteFiles`, `useSiteAgent`, and the page and component writers (`writeSiteFile`, `fixSiteFile`). Task 11 gives the writers an optional `edit: { code: string; request: string } | null` (default `null`), and Phase 3's page step stores a page only through `checkedRewrite`, so an edited page keeps its old code, in `site_files` and in the VM, until the new code passes.
+- Phase 3 names this plan builds on: `siteComponentPath(component)`, `PAGE_PATH` and `RESERVED_PAGE_SEGMENTS`, `listSitePages`, `deleteSiteFiles`, `useSiteAgent`, the workspace shell (`SiteWorkspace`'s three panels, `SiteWorkspaceHeader`, the one `useSitePreview` status passed to `SitePreview`), `SiteCanvas` and `PageWireframe` (Phase 3 Task 15, moved there from this plan), and the page and component writers (`writeSiteFile`, `fixSiteFile`). Task 11 gives the writers an optional `edit: { code: string; request: string } | null` (default `null`), and Phase 3's page step stores a page only through `checkedRewrite`, so an edited page keeps its old code, in `site_files` and in the VM, until the new code passes.
 - The layout shell, header, footer and navigation are Phase 2's generated files. A navigation or site-name change is a plan change that `applySiteChanges` regenerates; no chat request rebuilds the shell.
 
 ## Global Constraints
@@ -394,7 +394,7 @@ git commit -m "feat(web): save hand edits through Biome in the preview VM"
 
 **Files:**
 - Create: `lib/site-edit-state.ts`, `hooks/use-site-inspector.ts`, `hooks/use-site-inline-editor.ts`, `components/workspace/site/site-element-editor.tsx`
-- Modify: `components/workspace/site/site-preview.tsx` (iframe ref, an Edit toggle in the browser frame's toolbar, hover label, the address bar follows `location`), `components/workspace/site/site-workspace.tsx` (the editor panel; the website chat's composer shows the attached element like `components/workspace/chat-panel.tsx` does and sends through `editor.sendMessage`)
+- Modify: `components/workspace/site/site-preview.tsx` (iframe ref, an Edit toggle in the browser frame's toolbar, hover label, the address bar follows `location`), `components/workspace/site/site-workspace.tsx` (the editor panel, over the Preview tab of Phase 3's right panel), `components/workspace/site/site-chat-panel.tsx` (the composer shows the attached element like `components/workspace/chat-panel.tsx` does and sends through `editor.sendMessage`)
 - Modify: `messages/en.json`, `messages/ar.json` (`workspace.site.editor.*`, `workspace.site.elements.*` for each `siteElementKind`)
 - Test: `tests/web-projects/site-edit-state.test.ts`
 
@@ -507,7 +507,7 @@ git commit -m "feat(web): AI images in website click-to-edit"
 - Create: `lib/generated-site/theme.ts`
 - Create: `app/api/projects/[projectId]/site-theme/route.ts`
 - Create: `components/workspace/site/site-theme-switcher.tsx`
-- Modify: `components/workspace/site/site-workspace.tsx`, Phase 3's web `set_theme` tool in `lib/agent/web/planner.ts` (save through `saveSiteTheme` if it doesn't already write `globals.css`)
+- Modify: `components/workspace/site/site-workspace.tsx`, `components/workspace/site/site-canvas.tsx` (the switcher sits across the top of the canvas, where mobile's `CanvasPanel` puts `ThemeSwitcher`, owner only), Phase 3's web `set_theme` tool in `lib/agent/web/planner.ts` (save through `saveSiteTheme` if it doesn't already write `globals.css`)
 - Modify: `messages/en.json`, `messages/ar.json` (`workspace.site.themeSwitcher.*`)
 - Test: `tests/web-projects/site-theme.test.ts`
 
@@ -670,7 +670,7 @@ export async function applySiteChanges(projectId: string, changes: SiteChanges, 
   5. Write the `generatedSiteFiles(plan)` files whose content differs (tokens and fonts on a direction switch).
   6. Merge the plan as mobile's `applyAppChanges` does, without `backend`.
 
-  After commit, it best-effort calls `runner.remove(removedFiles + move sources)` and `runner.sync(every written file)`; a VM failure is logged without the error's message and never fails the save.
+  After commit, it best-effort calls `runner.remove(removedFiles + move sources)` and `runner.sync(every written file)`; a VM failure is logged without the error's message and never fails the save. The agent route then emits `{ type: "site-files", put: await listSiteFiles(projectId), removed: [...changes.removedFiles, ...changes.moves.map((m) => m.fromFile)] }` on the run, so the owner's Code tab (Phase 3) shows the moved and regenerated files without a reload.
 - Agent route (web branch), mirroring mobile's `respond` (lines 146–171):
   - When `changes.plan.pendingChanges` is the plan's old value (only the direction, navigation or site name changed): `applySiteChanges`, emit `{ type: "site-plan" }`, with no charge and no build.
   - Otherwise: `chargeForBuild`, then `applySiteChanges` (refund on throw), then `startBuild`, then follow.
@@ -730,7 +730,7 @@ export type CheckedRewriteDeps = {
 export async function checkedRewrite(deps: CheckedRewriteDeps): Promise<{ ok: true; files: SiteFile[] } | { ok: false; problem: string }>
 ```
 
-  At most `1 + MAX_FIX_ROUNDS` attempts. Static problems skip the sync and the check, and become the next attempt's feedback. On final failure, the VM gets `previous` back, and paths with no previous version are removed. The caller stores files only on `ok`.
+  At most `1 + MAX_FIX_ROUNDS` attempts. Phase 3's live-code rules hold for change rounds too: each `write` attempt is framed by `site-writing` and streams `code-delta` under the file's stream id, and the step emits `site-files` for what it finally stores or puts back. Static problems skip the sync and the check, and become the next attempt's feedback. On final failure, the VM gets `previous` back, and paths with no previous version are removed. The caller stores files only on `ok`.
 - Produces (`change-steps.ts`):
 
 ```ts
@@ -781,50 +781,7 @@ git commit -m "feat(web): rebuild only changed pages and components, keeping old
 
 ---
 
-### Task 12: The page canvas
-
-Spec §6: "The canvas shows one frame per page at desktop width, scaled down, while building. Each frame is the same preview server at a different path, so the canvas costs no extra VMs. Before code exists, frames show a page wireframe by `kind`." Phase 3 deferred it.
-
-**Files:**
-- Create: `lib/site-canvas.ts`, `components/workspace/site/site-canvas.tsx`, `components/workspace/site/page-wireframe.tsx`
-- Modify: `components/workspace/site/site-workspace.tsx` (a Preview / Pages toggle above the preview; Pages is the default while `status === "building"`), `messages/en.json`, `messages/ar.json` (`workspace.site.canvas.*`)
-- Test: `tests/web-projects/site-canvas.test.ts`
-
-**Interfaces:**
-- Consumes: `DEVICE_WIDTHS`, `withPreviewPath`, `shouldSwapFrame` (Phases 1 and 3), `ProjectPage` (Phase 3), the one `useSitePreview` status the workspace already holds.
-- Produces (`lib/site-canvas.ts`, pure):
-  - `type CanvasFrame = { pageId: string; name: string; path: string; kind: PageKind; src: string | null }`
-  - `canvasFrames(pages: ProjectPage[], status: SitePreviewStatus | null): CanvasFrame[]` — in `position` order. `src` is `withPreviewPath(status.url, page.path)` only when `status.state === "running"` and the page has code (`code !== null` or `status === "done"`); otherwise `null`, and the frame shows the wireframe.
-  - `canvasScale(columnWidth: number): number` — `columnWidth / DEVICE_WIDTHS.desktop`, at most 1.
-- Produces (`page-wireframe.tsx`): `PageWireframe({ kind, name }: { kind: PageKind; name: string })`, a token-only, `aria-hidden` sketch: `marketing` (header bar, hero block, two section rows, footer), `app` (header bar, list or form blocks), `admin` (slim bar and a table). Phase 8's home page cards reuse it.
-- `SiteCanvas({ pages, status, onOpenPage })`: a responsive grid of frames, each with the page name and path (`dir="ltr"`) under it. Each iframe renders at `DEVICE_WIDTHS.desktop` and is scaled with `transform: scale(canvasScale(...))`, with the Phase 1 sandbox attributes, `tabIndex={-1}`, `aria-hidden`, `inert`, `pointer-events-none` and `loading="lazy"`; the card around it is a button that calls `onOpenPage(page)`. A frame's `src` changes only when the page's status changes or `shouldSwapFrame` says its token is old. The canvas never calls `site-preview` itself, so it opens no VM; the inspector and the backend sync listen only to the main preview frame, so canvas frames' messages are ignored.
-
-- [ ] **Step 1: Write the failing tests**
-
-```ts
-const running = { state: "running", url: "https://a.vercel.run/appx-enter?t=x&to=%2F" } as const
-const frames = canvasFrames([page("home", "/", "done"), page("book", "/book", "pending", null)], running)
-expect(frames.map((f) => f.src)).toEqual(["https://a.vercel.run/appx-enter?t=x&to=%2F", null])   // no code yet → wireframe
-expect(canvasFrames([page("home", "/", "done")], { state: "starting" })[0].src).toBeNull()
-expect(canvasFrames([page("services", "/services", "done")], running)[0].src).toContain("to=%2Fservices")
-expect(canvasScale(320)).toBeCloseTo(0.25); expect(canvasScale(2000)).toBe(1)
-expect(readFileSync("components/workspace/site/site-canvas.tsx", "utf8")).not.toMatch(/site-preview|useSitePreview\(/) // never opens a VM
-```
-
-- [ ] **Step 2: Run to verify they fail** → FAIL.
-- [ ] **Step 3: Implement the helper, the wireframes, the canvas and the toggle; add the messages** (`workspace.site.canvas.tab`: "Pages" / "الصفحات", `.previewTab`: "Preview" / "المعاينة", `.open`: "Open {name}" / "افتح {name}", `.noCode`: "Not built yet" / "لم تُبنَ بعد").
-- [ ] **Step 4: Run** `npx tsc --noEmit` and `npm test` → PASS (including `no-literal-text` and `logical-classes`).
-- [ ] **Step 5: Check by hand** — start a build of a 4-page site. Expected: the Pages view shows four wireframes, each turns into a live scaled frame as its page finishes, the Vercel dashboard shows one sandbox, clicking a frame opens that page in the preview, and nothing inside a frame reacts to the mouse or keyboard.
-- [ ] **Step 6: Commit**
-
-```bash
-git add lib/site-canvas.ts components/workspace/site messages tests/web-projects
-git commit -m "feat(web): page canvas with one scaled frame per page and wireframes before code"
-```
-
----
-
-### Task 13: Web planner instructions for editing, and the roadmap
+### Task 12: Web planner instructions for editing, and the roadmap
 
 **Files:**
 - Modify: `lib/agent/web/instructions.ts` (`webPlannerInstructions`: a "Changing the built site" section and a selected-element section)
@@ -850,7 +807,7 @@ expect(plannerInstructions(MOBILE_PLANNER_STATE)).toMatchSnapshot() // the exist
 ```
 
 - [ ] **Step 2: Run to verify it fails** → FAIL.
-- [ ] **Step 3: Write the instructions and the roadmap section.** The roadmap section covers how stamps reach only the VM, the inspector and its origin rules, Biome formatting on save, instant themes, change rounds and their credits, the page canvas, and that saving needs a running preview.
+- [ ] **Step 3: Write the instructions and the roadmap section.** The roadmap section covers how stamps reach only the VM, the inspector and its origin rules, Biome formatting on save, instant themes, change rounds and their credits, and that saving needs a running preview.
 - [ ] **Step 4: Run everything** — `npx tsc --noEmit` then `npm test`.
 Expected: all PASS, with `tests/mobile-guard` snapshots unchanged (0 written, 0 updated).
 - [ ] **Step 5: Commit**

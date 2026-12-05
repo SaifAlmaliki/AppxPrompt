@@ -954,7 +954,7 @@ git commit -m "feat(web): deleting a website project removes its hosted site"
 **Files:**
 - Create: `hooks/use-site-publish.ts`
 - Create: `components/workspace/site/site-publish-dialog.tsx`
-- Modify: `components/workspace/site/site-workspace.tsx` (the header gets a Publish button; the dialog is mounted; the hook is owned here)
+- Modify: `components/workspace/site/site-workspace.tsx` (passes the Publish button as `SiteWorkspaceHeader`'s `actions.publish`, which enables the button Phase 3 rendered as "Coming soon for websites"; the dialog is mounted; the hook is owned here)
 - Modify: messages (`workspace.site.publish.*`)
 - Test: `tests/web-projects/site-publish-protocol.test.ts` (pure helpers), plus the i18n suites
 
