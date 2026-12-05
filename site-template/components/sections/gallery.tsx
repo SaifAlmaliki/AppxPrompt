@@ -54,7 +54,8 @@ function Gallery({
           ))}
           {placeholders.map((label, index) => (
             <li
-              key={label}
+              // biome-ignore lint/suspicious/noArrayIndexKey: the labels may repeat, and the list never reorders
+              key={`${index}-${label}`}
               aria-hidden="true"
               className="mb-4 break-inside-avoid md:mb-6"
             >
@@ -100,7 +101,8 @@ function Gallery({
         ))}
         {placeholders.map((label, index) => (
           <li
-            key={label}
+            // biome-ignore lint/suspicious/noArrayIndexKey: the labels may repeat, and the list never reorders
+            key={`${index}-${label}`}
             aria-hidden="true"
             className={cn(
               "min-w-0",

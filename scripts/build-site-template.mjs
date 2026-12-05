@@ -4,6 +4,7 @@
 // Before snapshotting it checks the launcher's gate from outside the VM, and refuses to snapshot if it leaks.
 
 import { createHmac, randomBytes } from "node:crypto"
+import { existsSync } from "node:fs"
 import { readFile, readdir } from "node:fs/promises"
 import https from "node:https"
 import path from "node:path"
@@ -20,6 +21,14 @@ const PAGE_TIMEOUT_MS = 3 * 60_000
 const INTERNAL_HEADER = "x-appxprompt-internal"
 /** Never copied into the VM: installed or generated there, or local-only. */
 const SKIPPED = new Set(["node_modules", ".next", "next-env.d.ts", "AGENTS.md", "CLAUDE.md", ".vercel", ".sample-files.json", ".next-before-sample"])
+
+// The sample site written in by scripts/sample-site.mjs would be snapshotted as if it were the template's own.
+if (existsSync(path.join(TEMPLATE_DIR, ".sample-files.json"))) {
+  console.error(
+    "site-template/ still has the sample site written into it (site-template/.sample-files.json). Run `node scripts/sample-site.mjs clean` first.",
+  )
+  process.exit(1)
+}
 
 const { VERCEL_TEAM_ID: teamId, VERCEL_PROJECT_ID: projectId, VERCEL_TOKEN: token } = process.env
 if (!teamId || !projectId || !token) {

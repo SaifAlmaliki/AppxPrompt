@@ -144,11 +144,17 @@ function importLines(sections: Section[]): string {
     .join("\n")
 }
 
+/** Above every page's copy, for whoever edits it next (the owner never sees it). */
+const STAND_IN_NOTE = `// Sample content: every quote, person, credential, price and contact detail
+// here is a stand-in. Replace each with the business's own, or remove the
+// section. Never publish invented quotes or reviews.`
+
 function pageFile(component: string, copy: Data, locale: SiteLocale, sections: Section[]): string {
   return `import type { Metadata } from "next";
 
 ${importLines(sections)}
 
+${STAND_IN_NOTE}
 const copy = ${block(copy, 0)};
 
 export const metadata: Metadata = {

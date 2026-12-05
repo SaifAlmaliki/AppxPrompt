@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 
 import { DIRECTION_IDS } from "@/lib/generated-site/directions"
 import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
+import { SAMPLE_COPY } from "@/lib/generated-site/sample-copy"
 import { newProjectSeed, samplePlan, sampleSiteFiles } from "@/lib/generated-site/sample-site"
 import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { bannedLookProblems, literalColorProblems, physicalClassProblems } from "@/lib/generated-site/token-check"
@@ -163,8 +164,55 @@ describe("sampleSiteFiles", () => {
     expect(file(files, "lib/site-config.ts")).toContain('"dir": "rtl"')
   })
 
+  it.each(["en", "ar"] as const)("marks every %s page's copy as stand-in content in a source comment", (locale) => {
+    const files = sampleSiteFiles("Physio Clinic", { locale })
+    for (const page of samplePlan("Physio Clinic", { locale }).pages) {
+      const code = file(files, pageFilePath(page))
+      const comment = /\n\n((?:\/\/[^\n]*\n)+)const copy = \{\n/.exec(code)?.[1] ?? ""
+      expect(comment, page.path).toMatch(/^\/\/ Sample content: /)
+      expect(comment.replace(/\n\/\/ /g, " ")).toContain("Never publish invented quotes or reviews.")
+      for (const line of comment.split("\n").filter(Boolean)) expect(line.length).toBeLessThanOrEqual(80)
+    }
+  })
+
   it("is the same every time", () => {
     expect(sampleSiteFiles("Physio Clinic")).toEqual(sampleSiteFiles("Physio Clinic"))
+  })
+})
+
+describe("the sample copy", () => {
+  const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}’']+/gu) ?? []
+  const phrases = (text: string, n: number) => {
+    const w = words(text)
+    return w.slice(0, Math.max(0, w.length - n + 1)).map((_, i) => w.slice(i, i + n).join(" "))
+  }
+
+  it.each(["en", "ar"] as const)("gives the %s clinic an obviously invented address", (locale) => {
+    const { contact } = SAMPLE_COPY[locale]
+    const where = [contact.contact.details.address, ...contact.hero.details.map((d) => d.value)].join("\n")
+    expect(where).not.toMatch(/Bernard|Shore|التحلية|السليمانية/)
+    expect(contact.contact.details.address).toMatch(locale === "en" ? /Example Lane/ : /شارع المثال/)
+    expect(contact.contact.details.address).toMatch(locale === "en" ? /\bEX0 0EX\b/ : /\b00000\b/)
+    expect(contact.contact.details.email).toBe("hello@example.com")
+  })
+
+  it.each(["en", "ar"] as const)("never repeats the %s home hero's words in a quote", (locale) => {
+    const { home } = SAMPLE_COPY[locale]
+    const quotes = home.testimonials.items.map((item) => item.quote).join(" ")
+    for (const phrase of phrases(home.hero.title, 2)) expect(phrases(quotes, 2), phrase).not.toContain(phrase)
+    expect(quotes).not.toMatch(/without thinking|دون تفكير|دون أن تفكر/)
+  })
+
+  it.each(["en", "ar"] as const)("asks %s visitors to book in the band whose button books", (locale) => {
+    const { cta } = SAMPLE_COPY[locale].home
+    expect(cta.primary.href).toBe("/book")
+    expect(cta.text).toMatch(locale === "en" ? /\bBook\b/ : /احجز/)
+  })
+
+  it.each(["en", "ar"] as const)("shows three or four %s gallery placeholders", (locale) => {
+    const { placeholders } = SAMPLE_COPY[locale].about.gallery
+    expect(placeholders.length).toBeGreaterThanOrEqual(3)
+    expect(placeholders.length).toBeLessThanOrEqual(4)
   })
 })
 

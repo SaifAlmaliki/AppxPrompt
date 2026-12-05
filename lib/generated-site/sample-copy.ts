@@ -1,5 +1,6 @@
 // The sample site's words: a small physiotherapy clinic, in each locale a site can be built in.
-// The clinic is a stand-in (a drama-range phone number and an example.com address), never the project's own details.
+// The clinic is a stand-in (an invented street and postcode, a drama-range phone number and an example.com address),
+// never the project's own details; every page marks its copy as such in a source comment.
 
 import type { SiteLocale } from "@/lib/site-protocol"
 
@@ -153,7 +154,7 @@ const EN: SampleCopy = {
       items: [
         {
           quote:
-            "I’d had a sore lower back for two years and assumed I’d just live with it. After four sessions I’m lifting my daughter without thinking about it, and I actually do the exercises because they only take ten minutes.",
+            "I’d had a sore lower back for two years and assumed I’d just live with it. After four sessions I can pick my daughter up again, and I actually do the exercises because they only take ten minutes.",
           name: "Morven",
           detail: "Lower back pain",
         },
@@ -172,7 +173,7 @@ const EN: SampleCopy = {
     },
     cta: {
       title: "Not sure if physio is right for you?",
-      text: "Send us a few lines about what’s going on and a physiotherapist will reply within a working day.",
+      text: "Book an initial assessment and we’ll tell you honestly whether physiotherapy will help. Or ask us a question first.",
       primary: { label: "Book an assessment", href: "/book" },
       secondary: { label: "Ask a question", href: "/contact" },
     },
@@ -331,7 +332,7 @@ const EN: SampleCopy = {
     },
     gallery: {
       title: "Inside the clinic",
-      placeholders: ["Reception", "Treatment room one", "The rehab studio", "Treatment room two", "Exercise equipment"],
+      placeholders: ["Reception", "A treatment room", "The rehab studio", "Exercise equipment"],
     },
   },
   book: {
@@ -369,14 +370,14 @@ const EN: SampleCopy = {
       details: [
         { label: "Open", value: "Monday to Saturday" },
         { label: "Hours", value: "8am to 7pm" },
-        { label: "Where", value: "Bernard Street, Leith" },
+        { label: "Where", value: "Example Lane, Leith" },
       ],
     },
     contact: {
       title: "Send us a message",
       lede: "We reply to every message within one working day. For anything urgent, call the clinic.",
       details: {
-        address: "14 Bernard Street\nLeith, Edinburgh\nEH6 6PW",
+        address: "1 Example Lane\nLeith, Edinburgh\nEX0 0EX",
         phone: "0131 496 0123",
         email: "hello@example.com",
         hours: ["Monday to Saturday, 8am to 7pm", "Closed on Sundays"],
@@ -460,7 +461,7 @@ const AR: SampleCopy = {
       items: [
         {
           quote:
-            "كنت أعاني من ألم أسفل الظهر منذ سنتين، وظننت أنني سأتعايش معه. بعد أربع جلسات صرت أحمل ابنتي دون تفكير، وأؤدي التمارين فعلًا لأنها لا تستغرق أكثر من عشر دقائق.",
+            "كنت أعاني من ألم أسفل الظهر منذ سنتين، وظننت أنني سأتعايش معه. بعد أربع جلسات عدت أحمل ابنتي من جديد، وأؤدي التمارين فعلًا لأنها لا تستغرق أكثر من عشر دقائق.",
           name: "نورة",
           detail: "ألم أسفل الظهر",
         },
@@ -478,7 +479,7 @@ const AR: SampleCopy = {
     },
     cta: {
       title: "لست متأكدًا إن كان العلاج الطبيعي مناسبًا لك؟",
-      text: "أرسل لنا بضعة أسطر عن حالتك، وسيرد عليك أحد الأخصائيين خلال يوم عمل واحد.",
+      text: "احجز تقييمًا أوليًا وسنخبرك بصراحة إن كان العلاج الطبيعي سيفيدك. أو اطرح سؤالك علينا أولًا.",
       primary: { label: "احجز تقييمًا", href: "/book" },
       secondary: { label: "اطرح سؤالًا", href: "/contact" },
     },
@@ -632,7 +633,7 @@ const AR: SampleCopy = {
     },
     gallery: {
       title: "داخل العيادة",
-      placeholders: ["الاستقبال", "غرفة العلاج الأولى", "استوديو التأهيل", "غرفة العلاج الثانية", "أدوات التمارين"],
+      placeholders: ["الاستقبال", "إحدى غرف العلاج", "استوديو التأهيل", "أدوات التمارين"],
     },
   },
   book: {
@@ -670,14 +671,14 @@ const AR: SampleCopy = {
       details: [
         { label: "أيام العمل", value: "من السبت إلى الخميس" },
         { label: "الساعات", value: "9 صباحًا حتى 10 مساءً" },
-        { label: "الموقع", value: "حي السليمانية، الرياض" },
+        { label: "الموقع", value: "حي النموذج، الرياض" },
       ],
     },
     contact: {
       title: "أرسل لنا رسالة",
       lede: "نرد على كل رسالة خلال يوم عمل واحد. وللحالات العاجلة، اتصل بالعيادة.",
       details: {
-        address: "شارع التحلية، حي السليمانية\nالرياض 12245",
+        address: "1 شارع المثال، حي النموذج\nالرياض 00000",
         phone: "+966 11 000 0000",
         email: "hello@example.com",
         hours: ["من السبت إلى الخميس، 9 صباحًا حتى 10 مساءً", "مغلق يوم الجمعة"],
