@@ -17,12 +17,17 @@ import {
 import { NavLinks } from "./nav-links";
 import type { NavLink } from "./types";
 
-// Tailwind's md and lg breakpoints.
+// Tailwind's md, lg and xl breakpoints.
 const WIDE = {
   md: "(min-width: 48rem)",
   lg: "(min-width: 64rem)",
+  xl: "(min-width: 80rem)",
 } as const;
-const BUTTON_HIDDEN = { md: "md:hidden", lg: "lg:hidden" } as const;
+const BUTTON_HIDDEN = {
+  md: "md:hidden",
+  lg: "lg:hidden",
+  xl: "xl:hidden",
+} as const;
 
 /**
  * Calls `close` whenever the window grows past `query`, where the menu button disappears; returns the cleanup.
@@ -60,7 +65,7 @@ function MobileNav({
   signIn?: NavLink;
   labels: { menu: string; closeMenu: string; primaryNav: string };
   /** The breakpoint from which the button hides. */
-  from?: "md" | "lg";
+  from?: "md" | "lg" | "xl";
   /** Keep the button at every width. */
   always?: boolean;
 }) {

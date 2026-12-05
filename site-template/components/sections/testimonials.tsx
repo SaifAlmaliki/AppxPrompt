@@ -24,7 +24,8 @@ function Caption({ item }: { item: Item }) {
 }
 
 /**
- * What clients say. "feature" sets the first quote large beside the heading, the rest smaller under a rule; "grid"
+ * What clients say. "feature" sets the first quote large beside the heading (under it below lg), the rest smaller
+ * under a rule; "grid"
  * flows every quote through columns at its own height, so no two rows line up.
  */
 function Testimonials({
@@ -67,14 +68,15 @@ function Testimonials({
       data-variant="feature"
       className="container flex flex-col gap-12 py-16 md:gap-16 md:py-24"
     >
-      <div className="grid gap-8 md:grid-cols-12 md:gap-8">
+      {/* Side by side only from lg: at md a third-width heading left the large quote 15 lines tall. */}
+      <div className="grid gap-8 md:gap-10 lg:grid-cols-12 lg:gap-8">
         <SectionHeading
           title={title}
           level={headingLevel}
-          className="md:col-span-4"
+          className="lg:col-span-4"
         />
         {lead ? (
-          <figure className="flex min-w-0 flex-col gap-8 border-foreground border-s-2 ps-6 md:col-span-8 md:ps-10">
+          <figure className="flex min-w-0 flex-col gap-8 border-foreground border-s-2 ps-6 md:ps-10 lg:col-span-8">
             <blockquote className="font-display text-2xl leading-snug md:text-3xl lg:text-4xl">
               <p>{lead.quote}</p>
             </blockquote>

@@ -345,15 +345,15 @@ describe("SEO files", () => {
   const ROBOTS_PLANS: [string, SitePlan, string[]][] = [
     ["the fixture", plan, ["/account", "/admin"]],
     ["the wide plan", wide, ["/account", "/admin", "/members"]],
-    ["a gym: private /members, public /membership", withPages(page("/members", "signed-in"), page("/membership", "public")), ["/account", "/admin", "/members$"]],
+    ["a gym: private /members, public /membership", withPages(page("/members", "signed-in"), page("/membership", "public")), ["/account", "/admin", "/members$", "/members?"]],
     ["a gym's member pages", withPages(page("/members/[memberId]", "signed-in"), page("/membership", "public")), ["/account", "/admin", "/members/"]],
     [
       "an accountant: public /accounting",
       withPages(page("/accounting", "public")),
       ["/account/bookings", "/admin"],
     ],
-    ["private /account, public /account/help", withPages(page("/account", "signed-in"), page("/account/help", "public")), ["/account$", "/account/bookings", "/admin"]],
-    ["private /blog/drafts under a public /blog/[slug]", withPages(page("/blog/[slug]", "public"), page("/blog/drafts", "owner")), ["/account", "/admin", "/blog/drafts$"]],
+    ["private /account, public /account/help", withPages(page("/account", "signed-in"), page("/account/help", "public")), ["/account$", "/account/bookings", "/account?", "/admin"]],
+    ["private /blog/drafts under a public /blog/[slug]", withPages(page("/blog/[slug]", "public"), page("/blog/drafts", "owner")), ["/account", "/admin", "/blog/drafts$", "/blog/drafts?"]],
     ["private /administrator and /admin-tools", withPages(page("/administrator", "owner"), page("/admin-tools", "owner")), ["/account", "/admin"]],
   ]
 
@@ -369,11 +369,12 @@ describe("SEO files", () => {
     const disallow: string[] = load(sitePlan, "app/robots.ts").exports.default().rules.disallow ?? []
     const listed: string[] = load(sitePlan, "app/sitemap.ts").exports.default().map((entry: { url: string }) => entry.url.slice(SITE_URL.length))
     const publicUrls = sitePlan.pages.filter((p) => p.access === "public").map((p) => p.path.replace(/\[\w+\]/g, "sample"))
-    for (const url of [...listed, ...publicUrls])
+    for (const url of [...listed, ...publicUrls].flatMap((url) => [url, `${url}?ref=mail`]))
       expect(disallow.filter((rule) => blocks(rule, url)), url).toEqual([])
     for (const p of sitePlan.pages.filter((p) => p.access !== "public")) {
       const url = p.path.replace(/\[\w+\]/g, "sample")
       expect(disallow.some((rule) => blocks(rule, url)), url).toBe(true)
+      expect(disallow.some((rule) => blocks(rule, `${url}?tab=2`)), `${url}?tab=2`).toBe(true)
     }
   })
 

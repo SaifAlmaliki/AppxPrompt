@@ -41,7 +41,7 @@ function isTemplateOwned(path: string): boolean {
 export function isSafeSitePath(path: string): boolean {
   if (typeof path !== "string" || path.length === 0 || path.length > MAX_PATH_LENGTH) return false
   // Controls, backslashes, and characters that hide or reorder what a path looks like.
-  if (/[\u0000-\u001f\u007f-\u009f\\\u200b-\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029\ufeff]/.test(path)) return false
+  if (/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\\\u200b-\u200f\u2060\u202a-\u202e\u2066-\u2069\u2028\u2029\ufeff]/.test(path)) return false
   const segments = path.split("/")
   if (segments.length < 2) return false
   if (segments.some((segment) => segment === "" || segment.startsWith(".") || segment === "node_modules")) return false

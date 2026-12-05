@@ -360,7 +360,8 @@ function sitemapPaths(plan: SitePlan): string[] {
 /**
  * Robots rules for the non-public pages. A rule matches every URL it's a string prefix of (RFC 9309), so
  * `/members` would also hide `/membership`. Each page gets its shortest leading segments that no public URL
- * starts with; when even its full path is the start of a public URL, an end-anchored `<path>$` rule.
+ * starts with; when even its full path is the start of a public URL, an end-anchored `<path>$` rule and a `<path>?`
+ * rule for the page with a query string.
  */
 function disallowedPaths(plan: SitePlan): string[] {
   const pages = validPages(plan)
@@ -396,7 +397,11 @@ function disallowedPaths(plan: SitePlan): string[] {
         ruled = true
       }
     }
-    if (!ruled && fixed && !publicUrls.some((url) => !url.open && url.fixed === page.path)) rules.add(`${page.path}$`)
+    if (!ruled && fixed && !publicUrls.some((url) => !url.open && url.fixed === page.path)) {
+      // `$` ends the match, so the same page with a query string needs a rule of its own.
+      rules.add(`${page.path}$`)
+      rules.add(`${page.path}?`)
+    }
   }
   // A rule inside another unanchored rule adds nothing.
   const covered = (rule: string) =>

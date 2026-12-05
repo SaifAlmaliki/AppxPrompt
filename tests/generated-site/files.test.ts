@@ -67,6 +67,9 @@ describe("isSafeSitePath", () => {
     ["a line separator", "app/pa\u2028ge.tsx"],
     ["a paragraph separator", "app/pa\u2029ge.tsx"],
     ["a byte order mark", "app/\ufeffpage.tsx"],
+    ["a word joiner", "app/pa\u2060ge.tsx"],
+    ["an Arabic letter mark", "app/\u061cpage.tsx"],
+    ["a soft hyphen", "app/pa\u00adge.tsx"],
   ])("refuses a path with %s", (_label, p) => expect(isSafeSitePath(p)).toBe(false))
 
   it("still accepts other non-ASCII names", () => {

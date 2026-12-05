@@ -36,7 +36,11 @@ function ThemeToggle({
       size="icon"
       aria-label={label}
       aria-pressed={dark}
-      className={cn("dark:bg-surface-muted", className)}
+      // In dark mode it rests on surface-muted, ghost's hover colour, so it hovers and presses on the border colour.
+      className={cn(
+        "dark:bg-surface-muted dark:active:bg-border dark:hover:bg-border/60",
+        className,
+      )}
       onClick={() => setTheme(dark ? "light" : "dark")}
     >
       <SunIcon aria-hidden="true" className="dark:hidden" />

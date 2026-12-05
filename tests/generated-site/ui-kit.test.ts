@@ -117,6 +117,23 @@ describe("the UI kit's source", () => {
     expect(read("calendar.tsx")).toMatch(/data-\[selected-single=true\]:active:bg-primary\/80/)
   })
 
+  it("presses outline and ghost buttons visibly past their hover, in dark themes too", () => {
+    // Hover is surface-muted; border at 60% over a dark background came out the same colour.
+    const button = read("button.tsx")
+    for (const variant of ["outline", "ghost"]) {
+      expect(button, variant).toMatch(new RegExp(`\\b${variant}:\\s*"[^"]*\\bhover:bg-surface-muted\\b[^"]*\\bactive:bg-border"`))
+    }
+    // A day inside a range already rests on surface-muted, so it hovers and presses on the border colour.
+    const calendar = read("calendar.tsx")
+    expect(calendar).toContain("data-[range-middle=true]:hover:bg-border/60")
+    expect(calendar).toContain("data-[range-middle=true]:active:bg-border")
+    // So does the theme toggle in dark mode, where dark:bg-surface-muted outranked ghost's hover and press.
+    const toggle = read("theme-toggle.tsx")
+    expect(toggle).toContain("dark:bg-surface-muted")
+    expect(toggle).toContain("dark:hover:bg-border/60")
+    expect(toggle).toContain("dark:active:bg-border")
+  })
+
   it("keeps badges static", () => {
     expect(read("badge.tsx")).not.toMatch(/asChild|radix-ui/)
     expect(UI_KIT.find((entry) => entry.name === "Badge")?.props).not.toContain("asChild")

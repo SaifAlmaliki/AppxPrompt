@@ -188,7 +188,7 @@ describe("siteThemeCssVariables", () => {
   it("has one variable per colour token", () => {
     const theme = DESIGN_DIRECTIONS.playful.themes[0]
     const vars = siteThemeCssVariables(theme)
-    expect(vars["--primary"]).toBe("#c2410c")
+    expect(vars["--primary"]).toBe("#bb4313")
     expect(Object.keys(vars)).toEqual(SITE_COLOR_TOKENS.map((t) => `--${t}`))
     for (const token of SITE_COLOR_TOKENS) expect(vars[`--${token}`]).toBe(theme.colors[token])
   })

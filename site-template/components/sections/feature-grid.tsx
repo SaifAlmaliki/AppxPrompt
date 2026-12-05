@@ -26,9 +26,10 @@ function ItemIcon({ icon: Icon }: { icon?: LucideIcon }) {
 }
 
 /**
- * What a business offers or why to choose it, in one of three layouts. "cards" leads with one wide card and sets the
- * rest two to a row; "list" puts the heading in a side rail beside ruled rows; "numbered" counts the items off in two
- * columns under a heavy rule each.
+ * What a business offers or why to choose it, in one of three layouts. "list", the default, puts the heading in a side
+ * rail beside ruled rows; "cards" leads with one wide card and sets the rest two to a row; "numbered" counts the items
+ * off in two columns under a heavy rule each. List is the default because a row of icon cards is what every template
+ * site shows first.
  */
 function FeatureGrid({
   id,
@@ -36,7 +37,7 @@ function FeatureGrid({
   title,
   lede,
   items,
-  variant = "cards",
+  variant = "list",
   headingLevel = 2,
 }: FeatureGridProps) {
   const itemLevel = headingLevel === 2 ? 3 : 4;
@@ -95,9 +96,10 @@ function FeatureGrid({
               key={item.title}
               className="flex min-w-0 gap-6 border-foreground border-t-2 pt-6"
             >
+              {/* A set width, so every title starts on one line whatever the display face's digits measure. */}
               <span
                 aria-hidden="true"
-                className="shrink-0 font-display text-3xl text-muted-foreground tabular-nums"
+                className="min-w-[1.5em] shrink-0 font-display text-3xl text-muted-foreground tabular-nums"
               >
                 {String(index + 1).padStart(2, "0")}
               </span>

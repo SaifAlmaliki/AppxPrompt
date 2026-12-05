@@ -170,7 +170,7 @@ function CalendarDayButton({
         "size-(--cell-size) font-normal tabular-nums leading-normal",
         modifiers.today &&
           "font-bold underline decoration-2 decoration-accent underline-offset-4",
-        "data-[range-middle=true]:rounded-none data-[range-end=true]:bg-primary data-[range-middle=true]:bg-surface-muted data-[range-start=true]:bg-primary data-[selected-single=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-start=true]:text-primary-foreground data-[selected-single=true]:text-primary-foreground data-[range-end=true]:active:bg-primary/80 data-[range-start=true]:active:bg-primary/80 data-[selected-single=true]:active:bg-primary/80 data-[range-end=true]:hover:bg-primary/90 data-[range-start=true]:hover:bg-primary/90 data-[selected-single=true]:hover:bg-primary/90",
+        "data-[range-middle=true]:rounded-none data-[range-end=true]:bg-primary data-[range-middle=true]:bg-surface-muted data-[range-start=true]:bg-primary data-[selected-single=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-start=true]:text-primary-foreground data-[selected-single=true]:text-primary-foreground data-[range-end=true]:active:bg-primary/80 data-[range-middle=true]:active:bg-border data-[range-start=true]:active:bg-primary/80 data-[selected-single=true]:active:bg-primary/80 data-[range-end=true]:hover:bg-primary/90 data-[range-middle=true]:hover:bg-border/60 data-[range-start=true]:hover:bg-primary/90 data-[selected-single=true]:hover:bg-primary/90",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         defaults.day_button,
         className,

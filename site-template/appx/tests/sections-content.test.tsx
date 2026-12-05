@@ -83,6 +83,13 @@ describe("FeatureGrid", () => {
     const out = html(<FeatureGrid title="Why us" items={items} variant="numbered" />)
     expect(out).toMatch(/<span[^>]*aria-hidden="true"[^>]*>01<\/span>/)
     expect(out).toContain(">03</span>")
+    // One width for every number, so the titles beside them line up.
+    for (const number of out.matchAll(/<span\b[^>]*class="([^"]*)"[^>]*>0\d<\/span>/g))
+      expect(number[1].split(" ")).toContain("min-w-[1.5em]")
+  })
+
+  it("defaults to the ruled list rather than a row of cards", () => {
+    expect(html(<FeatureGrid title="Why us" items={items} />)).toContain('data-variant="list"')
   })
 })
 
@@ -127,6 +134,13 @@ describe("Testimonials", () => {
     expect(out).toMatch(/<h3/)
     expect(out).not.toMatch(/<h[12]\b/)
     expect(tags(out, "blockquote")).toBe(2)
+  })
+
+  it("sets the large quote beside its heading only from lg up, where it has the width", () => {
+    const out = html(<Testimonials title="Patients" items={quotes} />)
+    expect(out).toContain("lg:grid-cols-12")
+    expect(out).not.toMatch(/\b(?:sm|md):(?:grid-cols-12|col-span-\d+)\b/)
+    for (const span of ["lg:col-span-4", "lg:col-span-8"]) expect(out).toContain(span)
   })
 })
 

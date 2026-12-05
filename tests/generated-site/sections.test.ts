@@ -121,6 +121,14 @@ describe("the section library's folder", () => {
     for (const spec of importSpecifiers(code)) expect(importAllowed(spec), spec).toBe(true)
   })
 
+  it.each(files)("%s sets resting text at full strength, where its contrast was checked", (name) => {
+    // Contrast is checked for each colour as it is; text-primary-foreground/85 on a CTA band fell to 4.1:1.
+    const faded = [...read(name).matchAll(/(?<=^|[\s"'`])(\S*?)text-[a-z-]+\/\d+\b/g)]
+      .filter((match) => !/(?:hover|active|focus|focus-visible|disabled|placeholder):/.test(match[1]))
+      .map((match) => match[0])
+    expect(faded).toEqual([])
+  })
+
   it.each(files)("%s sizes big type only from md: up and uses weights every Arabic face has", (name) => {
     const code = read(name)
     expect(code).not.toMatch(/(?<![\w:-])text-(?:[4-9]xl)\b/)

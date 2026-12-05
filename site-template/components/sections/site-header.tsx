@@ -29,8 +29,24 @@ export type SiteHeaderProps = {
  */
 export const HEADER_NAV_LIMITS = { bar: 7, centered: 7, split: 5 } as const;
 
-/** The breakpoint from which each layout shows its desktop navigation and hides the menu button. */
-const NAV_FROM = { bar: "md", centered: "md", split: "lg" } as const;
+/** The breakpoint from which "centered" and "split" show their desktop navigation and hide the menu button. */
+const NAV_FROM = { centered: "md", split: "lg" } as const;
+
+/**
+ * Where "bar" starts setting its links beside the name. At 768 px even three links, the name and the actions wrapped
+ * onto two rows, and at 1024 px six or more did, so the links stay in the menu until lg, or xl past five.
+ */
+export function barNavFrom(links: number): "lg" | "xl" {
+  return links <= 5 ? "lg" : "xl";
+}
+
+const BAR_NAV_SHOWN = { lg: "lg:block", xl: "xl:block" } as const;
+
+/** Beside the links, a name of up to 40% of the row keeps to one line, and the links wrap instead. */
+const BAR_BRAND_BESIDE_NAV = {
+  lg: "lg:max-w-2/5 lg:shrink-0",
+  xl: "xl:max-w-2/5 xl:shrink-0",
+} as const;
 
 const FOCUS =
   "outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
@@ -38,7 +54,8 @@ const FOCUS =
 /**
  * The site's header. "bar" sets the navigation beside the name, "centered" is a two-tier masthead with the name in the
  * middle, "split" floats the navigation in a tinted track between the name and the actions. Below the layout's
- * breakpoint (md, or lg for "split") the links move into the menu.
+ * breakpoint (md for "centered", lg for "split", lg or xl for "bar" by how many links it has) the links move into
+ * the menu.
  */
 function SiteHeader({
   siteName,
@@ -51,6 +68,8 @@ function SiteHeader({
 }: SiteHeaderProps) {
   const shown = links.slice(0, HEADER_NAV_LIMITS[variant]);
   const overflow = links.length > shown.length;
+  const barFrom = barNavFrom(shown.length);
+  const navFrom = variant === "bar" ? barFrom : NAV_FROM[variant];
 
   const brand = (
     <Link
@@ -60,6 +79,7 @@ function SiteHeader({
         variant === "centered"
           ? "text-2xl md:justify-self-center md:text-3xl"
           : "text-xl",
+        variant === "bar" && shown.length > 0 && BAR_BRAND_BESIDE_NAV[barFrom],
         FOCUS,
       )}
     >
@@ -92,7 +112,7 @@ function SiteHeader({
         cta={cta}
         signIn={signIn}
         labels={labels}
-        from={NAV_FROM[variant]}
+        from={navFrom}
         always={overflow}
       />
     ) : null;
@@ -158,7 +178,7 @@ function SiteHeader({
           <NavLinks
             links={shown}
             label={labels.primaryNav}
-            className="hidden min-w-0 md:block"
+            className={cn("hidden min-w-0", BAR_NAV_SHOWN[barFrom])}
           />
         ) : null}
         <div className="ms-auto flex shrink-0 items-center gap-2">

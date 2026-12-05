@@ -102,7 +102,7 @@ function CtaBand({
           title={title}
           lede={text}
           level={headingLevel}
-          className="md:col-span-7 [&_p]:text-primary-foreground/85"
+          className="md:col-span-7 [&_p]:text-primary-foreground"
         />
         <div className="flex flex-wrap items-center gap-3 md:col-span-5 md:justify-end">
           <Button asChild size="lg" className={ON_PRIMARY}>

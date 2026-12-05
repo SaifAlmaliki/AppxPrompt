@@ -213,7 +213,7 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     name: "SiteHeader",
     file: section("site-header"),
     purpose:
-      'The site\'s header; the layouts already render it. "bar" puts the links beside the name (calm, practical sites), "centered" is a two-tier masthead with the name in the middle (editorial and luxury), "split" floats the links in a tinted track between the name and the actions (playful, friendly brands). Below md (lg for "split") the links move into a menu. The desktop navigation shows at most 7 links ("bar", "centered") or 5 ("split"), HEADER_NAV_LIMITS in the same file; with more, the menu button stays at every width and the menu lists them all, so keep header links few.',
+      'The site\'s header; the layouts already render it. "bar" puts the links beside the name (calm, practical sites), "centered" is a two-tier masthead with the name in the middle (editorial and luxury), "split" floats the links in a tinted track between the name and the actions (playful, friendly brands). Below md for "centered", lg for "split", and lg for "bar" (xl when it has more than 5 links) the links move into a menu. The desktop navigation shows at most 7 links ("bar", "centered") or 5 ("split"), HEADER_NAV_LIMITS in the same file; with more, the menu button stays at every width and the menu lists them all, so keep header links few.',
     props:
       '{ siteName: string; links: NavLink[]; cta?: NavLink; signIn?: NavLink; variant?: "bar" | "centered" | "split"; themeToggle?: boolean; labels: { menu: string; closeMenu: string; primaryNav: string; theme: string } }',
   },
@@ -268,7 +268,7 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     name: "FeatureGrid",
     file: section("feature-grid"),
     purpose:
-      'What a business offers or why to choose it, as a list. "cards" leads with one full-width card and sets the rest two to a row (3–5 short items, one clearly the headline); "list" puts the heading in a side rail beside ruled rows (longer explanations, calm and editorial sites); "numbered" counts items off as 01, 02… in two columns (steps, a process, reasons in order). Use a different variant each time it appears on a site. icon is a lucide-react component, e.g. icon: CalendarIcon, and is decorative.',
+      'What a business offers or why to choose it, as a list. "list" (the default) puts the heading in a side rail beside ruled rows (longer explanations, calm and editorial sites); "cards" leads with one full-width card and sets the rest two to a row (3–5 short items, one clearly the headline); "numbered" counts items off as 01, 02… in two columns (steps, a process, reasons in order). Use a different variant each time it appears on a site. icon is a lucide-react component, e.g. icon: CalendarIcon, and is decorative.',
     props:
       '{ id?: string; eyebrow?: string; title: string; lede?: string; items: { title: string; text: string; icon?: LucideIcon }[]; variant?: "cards" | "list" | "numbered"; headingLevel?: HeadingLevel }',
   },

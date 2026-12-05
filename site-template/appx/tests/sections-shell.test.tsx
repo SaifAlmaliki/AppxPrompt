@@ -9,7 +9,7 @@ import { HeroSplit } from "@/components/sections/hero-split"
 import { HeroStatement } from "@/components/sections/hero-statement"
 import { closeWhenWide } from "@/components/sections/mobile-nav"
 import { SiteFooter } from "@/components/sections/site-footer"
-import { HEADER_NAV_LIMITS, SiteHeader } from "@/components/sections/site-header"
+import { barNavFrom, HEADER_NAV_LIMITS, SiteHeader } from "@/components/sections/site-header"
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/services" }))
 
@@ -111,9 +111,11 @@ describe("SiteHeader", () => {
     expect(anchors(header, "/").some((a) => a.includes("aria-current"))).toBe(false)
   })
 
-  it("opens the menu from a labelled button below md", () => {
+  it("opens the menu from a labelled button below the layout's breakpoint", () => {
     expect(header).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-controls=/)
-    expect(header).toMatch(/<button[^>]*class="[^"]*\bmd:hidden\b[^"]*"[^>]*>[\s\S]*?Menu/)
+    expect(header).toMatch(/<button[^>]*class="[^"]*\blg:hidden\b[^"]*"[^>]*>[\s\S]*?Menu/)
+    const centered = html(<SiteHeader siteName="Physio" links={navLinks} variant="centered" labels={labels} />)
+    expect(centered).toMatch(/<button[^>]*class="[^"]*\bmd:hidden\b[^"]*"[^>]*>[\s\S]*?Menu/)
   })
 
   it("links the site's name home", () => {
@@ -169,7 +171,22 @@ describe("SiteHeader", () => {
 
     const fits = html(<SiteHeader siteName="Physio" links={many.slice(0, limit)} variant={variant} labels={labels} />)
     expect(count(desktopNav(fits), "<a")).toBe(limit)
-    expect(classOf(menuButton(fits))).toContain(variant === "split" ? "lg:hidden" : "md:hidden")
+    expect(classOf(menuButton(fits))).toContain({ bar: "xl:hidden", centered: "md:hidden", split: "lg:hidden" }[variant])
+  })
+
+  it.each([
+    [3, "lg"],
+    [5, "lg"],
+    [6, "xl"],
+    [7, "xl"],
+  ] as const)("sets bar's %i links beside the name from %s up, the name kept to one line there", (links, from) => {
+    expect(barNavFrom(links)).toBe(from)
+    const out = html(<SiteHeader siteName="Physio" links={many.slice(0, links)} cta={link} themeToggle labels={labels} />)
+    expect(classOf(/<nav\b[^>]*>/.exec(out)![0])).toEqual(["hidden", "min-w-0", `${from}:block`])
+    expect(classOf(menuButton(out))).toContain(`${from}:hidden`)
+    expect(classOf(menuButton(out)).some((c) => c.startsWith("md:"))).toBe(false)
+    const brand = /<a[^>]*href="\/"[^>]*>Physio<\/a>/.exec(out)![0]
+    expect(classOf(brand)).toEqual(expect.arrayContaining([`${from}:max-w-2/5`, `${from}:shrink-0`]))
   })
 
   it("leaves out the theme toggle, call to action and sign-in unless asked", () => {

@@ -30,7 +30,20 @@ function googleFonts() {
 
 const anyTheme = DESIGN_DIRECTIONS.editorial.themes[0]
 
-/** OKLCH chroma and hue (degrees) of a #rrggbb colour. */
+/** Tailwind v3's 300–700 shades, which make a palette look like every other Tailwind site. */
+const TAILWIND_STOCK = new Set(
+  (
+    "cbd5e1 94a3b8 64748b 475569 334155 d1d5db 9ca3af 6b7280 4b5563 374151 d4d4d8 a1a1aa 71717a 52525b 3f3f46 d4d4d4 " +
+    "a3a3a3 737373 525252 404040 d6d3d1 a8a29e 78716c 57534e 44403c fca5a5 f87171 ef4444 dc2626 b91c1c fdba74 fb923c " +
+    "f97316 ea580c c2410c fcd34d fbbf24 f59e0b d97706 b45309 fde047 facc15 eab308 ca8a04 a16207 bef264 a3e635 84cc16 " +
+    "65a30d 4d7c0f 86efac 4ade80 22c55e 16a34a 15803d 6ee7b7 34d399 10b981 059669 047857 5eead4 2dd4bf 14b8a6 0d9488 " +
+    "0f766e 67e8f9 22d3ee 06b6d4 0891b2 0e7490 7dd3fc 38bdf8 0ea5e9 0284c7 0369a1 93c5fd 60a5fa 3b82f6 2563eb 1d4ed8 " +
+    "a5b4fc 818cf8 6366f1 4f46e5 4338ca c4b5fd a78bfa 8b5cf6 7c3aed 6d28d9 d8b4fe c084fc a855f7 9333ea 7e22ce f0abfc " +
+    "e879f9 d946ef c026d3 a21caf f9a8d4 f472b6 ec4899 db2777 be185d fda4af fb7185 f43f5e e11d48 be123c"
+  ).split(" "),
+)
+
+/** OKLCH lightness, chroma and hue (degrees) of a #rrggbb colour. */
 function oklch(hex: string) {
   const value = parseInt(hex.slice(1), 16)
   const [r, g, b] = [(value >> 16) & 255, (value >> 8) & 255, value & 255].map((channel) => {
@@ -42,7 +55,8 @@ function oklch(hex: string) {
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
   const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s
   const bb = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
-  return { chroma: Math.hypot(a, bb), hue: ((Math.atan2(bb, a) * 180) / Math.PI + 360) % 360 }
+  const lightness = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s
+  return { lightness, chroma: Math.hypot(a, bb), hue: ((Math.atan2(bb, a) * 180) / Math.PI + 360) % 360 }
 }
 
 // A light/dark pair is one brand in two modes: primary and accent may change lightness, not hue.
@@ -164,6 +178,21 @@ describe("design directions", () => {
           expect(hueMismatch(light.colors[token], dark.colors[token]), `${lightId}/${darkId} ${token}`).toBeNull()
       }
     }
+  })
+
+  it("tells primary from accent by lightness or by colour", () => {
+    // Two soft colours at one lightness (Velvet's rose and tan once) read as one: the button doesn't lead.
+    for (const theme of Object.values(DIRECTION_THEMES).flat()) {
+      const [primary, accent] = [oklch(theme.colors.primary), oklch(theme.colors.accent)]
+      const apart = Math.abs(primary.lightness - accent.lightness) >= 0.15 || Math.max(primary.chroma, accent.chroma) >= 0.09
+      expect(apart, theme.id).toBe(true)
+    }
+  })
+
+  it("uses no stock Tailwind 300–700 shade", () => {
+    for (const theme of Object.values(DIRECTION_THEMES).flat())
+      for (const [token, colour] of Object.entries(theme.colors))
+        expect(TAILWIND_STOCK.has(colour.slice(1).toLowerCase()), `${theme.id} ${token} ${colour}`).toBe(false)
   })
 
   it("bans generic primary fonts", () => {
