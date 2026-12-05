@@ -6,6 +6,10 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   // Without it, a lockfile in a parent folder (AppxPrompt's own) becomes the root.
   turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
+  experimental: {
+    // next dev's MCP endpoint exposes routes, errors and code frames, and can trigger compiles.
+    mcpServer: false,
+  },
 };
 
 export default nextConfig;

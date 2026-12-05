@@ -1,10 +1,11 @@
 // Builds the template snapshot every website preview VM starts from: site-template/ with node_modules installed and
 // a warm next dev cache. Run `node --env-file=.env scripts/build-site-template.mjs` with VERCEL_TEAM_ID,
 // VERCEL_PROJECT_ID and VERCEL_TOKEN set, then put the SITE_TEMPLATE_SNAPSHOT_ID=... line it prints in the env.
-// `--probe` also reports whether next's static files and HMR websocket sit behind the preview gate.
+// Before snapshotting it checks the launcher's gate from outside the VM, and refuses to snapshot if it leaks.
 
-import { randomBytes } from "node:crypto"
+import { createHmac, randomBytes } from "node:crypto"
 import { readFile, readdir } from "node:fs/promises"
+import https from "node:https"
 import path from "node:path"
 import { Readable } from "node:stream"
 
@@ -25,7 +26,6 @@ if (!teamId || !projectId || !token) {
   console.error("Set VERCEL_TEAM_ID, VERCEL_PROJECT_ID and VERCEL_TOKEN (e.g. node --env-file=.env scripts/build-site-template.mjs).")
   process.exit(1)
 }
-const probe = process.argv.includes("--probe")
 
 const redact = (text) => String(text).split(token).join("[redacted]")
 const started = Date.now()
@@ -72,31 +72,87 @@ async function waitForHealth(domain, internalSecret) {
   }
 }
 
-/** Whether next's static files and its HMR websocket answer a request that has no preview cookie. */
-async function probeGate(domain, internalSecret) {
-  const html = await (await fetch(domain, { headers: { [INTERNAL_HEADER]: internalSecret } })).text()
-  const asset = html.match(/\/_next\/static\/[^"'\s]+/)?.[0]
-  if (asset) {
-    log(`probe: GET ${asset} without a cookie -> ${(await fetch(`${domain}${asset}`)).status}`)
-    log(`probe: GET ${asset} with the internal header -> ${(await fetch(`${domain}${asset}`, { headers: { [INTERNAL_HEADER]: internalSecret } })).status}`)
-  } else log("probe: the page links no /_next/static asset")
-  const outcome = await new Promise((resolve) => {
-    const socket = new WebSocket(`${domain.replace(/^http/, "ws")}/_next/hmr`)
-    const timer = setTimeout(() => {
-      socket.close()
-      resolve("no answer in 10s")
-    }, 10_000)
-    socket.onmessage = (event) => {
-      clearTimeout(timer)
-      socket.close()
-      resolve(`opened and sent ${String(event.data).slice(0, 60)}...`)
-    }
-    socket.onerror = () => {
-      clearTimeout(timer)
-      resolve("refused")
-    }
+/** A token the VM's preview secret signs, as lib/site-sandbox/token.ts makes them. */
+function previewToken(project, previewSecret) {
+  const payload = `${project}.1.${Math.floor(Date.now() / 1000) + 600}`
+  return `${payload}.${createHmac("sha256", previewSecret).update(payload).digest("base64url")}`
+}
+
+const status = async (url, headers = {}) => {
+  const response = await fetch(url, { headers, redirect: "manual", signal: AbortSignal.timeout(60_000) })
+  await response.arrayBuffer()
+  return response.status
+}
+
+/** The status of a websocket upgrade: 101 when it opens, otherwise the refusal. */
+function upgradeStatus(url, headers = {}) {
+  return new Promise((resolve) => {
+    const request = https.request(url, {
+      headers: {
+        connection: "Upgrade",
+        upgrade: "websocket",
+        "sec-websocket-version": "13",
+        "sec-websocket-key": randomBytes(16).toString("base64"),
+        ...headers,
+      },
+      timeout: 20_000,
+    })
+    request.on("upgrade", (response, socket) => {
+      socket.destroy()
+      resolve(String(response.statusCode))
+    })
+    request.on("response", (response) => {
+      response.resume()
+      resolve(String(response.statusCode))
+    })
+    request.on("timeout", () => request.destroy(new Error("timeout")))
+    request.on("error", (error) => resolve(`closed (${error.code ?? error.message})`))
+    request.end()
   })
-  log(`probe: websocket ${"/_next/hmr"} without a cookie -> ${outcome}`)
+}
+
+/** Every dev endpoint must be refused without credentials; the site and HMR must work with them. */
+async function checkGate(domain, internalSecret, previewSecret, project) {
+  const internal = { [INTERNAL_HEADER]: internalSecret }
+  const html = await (await fetch(domain, { headers: internal, signal: AbortSignal.timeout(PAGE_TIMEOUT_MS) })).text()
+  const asset = html.match(/\/_next\/static\/[^"'\s]+/)?.[0]
+  if (!asset) throw new Error("The page links no /_next/static asset to check.")
+  const cookie = `appx_preview=${previewToken(project, previewSecret)}`
+  const host = new URL(domain).host
+  const refused = (value) => ["401", "404"].includes(String(value)) || String(value).startsWith("closed")
+
+  const checks = [
+    ["no credentials: GET /", () => status(domain), refused],
+    ["no credentials: GET /__nextjs_source-map?filename=x", () => status(`${domain}/__nextjs_source-map?filename=x`), refused],
+    ["no credentials: GET /__nextjs_server_status", () => status(`${domain}/__nextjs_server_status`), refused],
+    ["no credentials: GET /__nextjs_launch-editor", () => status(`${domain}/__nextjs_launch-editor`), refused],
+    ["no credentials: GET /_next/mcp", () => status(`${domain}/_next/mcp`), refused],
+    [`no credentials: GET ${asset}`, () => status(`${domain}${asset}`), refused],
+    ["no credentials: GET /appx-internal/health", () => status(`${domain}/appx-internal/health`), refused],
+    ["no credentials: upgrade /_next/hmr", () => upgradeStatus(`${domain}/_next/hmr`), refused],
+    ["internal header: GET /", () => status(domain, internal), (value) => value === 200],
+    ["internal header: GET /_next/mcp", () => status(`${domain}/_next/mcp`, internal), (value) => value === 404],
+    ["preview cookie: GET /", () => status(domain, { cookie }), (value) => value === 200],
+    [`preview cookie: GET ${asset}`, () => status(`${domain}${asset}`, { cookie }), (value) => value === 200],
+    [
+      `preview cookie: upgrade /_next/hmr with Origin https://${host}`,
+      () => upgradeStatus(`${domain}/_next/hmr`, { cookie, origin: `https://${host}` }),
+      (value) => value === "101",
+    ],
+    [
+      "preview cookie: upgrade /_next/hmr with a foreign Origin",
+      () => upgradeStatus(`${domain}/_next/hmr`, { cookie, origin: "https://evil.example" }),
+      (value) => value !== "101",
+    ],
+  ]
+  const failures = []
+  for (const [label, check, ok] of checks) {
+    const value = await check()
+    const passed = ok(value)
+    log(`gate: ${label} -> ${value}${passed ? "" : "  (UNEXPECTED)"}`)
+    if (!passed) failures.push(label)
+  }
+  if (failures.length > 0) throw new Error(`The gate check failed: ${failures.join("; ")}`)
 }
 
 let sandbox = null
@@ -122,8 +178,10 @@ try {
   await run(sandbox, "npm", ["ci", "--no-audit", "--no-fund"])
   log("npm ci done")
 
+  const project = "template"
   const internalSecret = randomBytes(24).toString("hex")
-  const input = { projectId: "template", previewSecret: randomBytes(24).toString("hex"), internalSecret, port: PORT, secrets: {} }
+  const previewSecret = randomBytes(24).toString("hex")
+  const input = { projectId: project, previewSecret, internalSecret, port: PORT, secrets: {} }
   const dev = await sandbox.runCommand({
     cmd: "node",
     args: ["appx/launcher.mjs"],
@@ -138,15 +196,13 @@ try {
   const page = await fetch(domain, { headers: { [INTERNAL_HEADER]: internalSecret }, signal: AbortSignal.timeout(PAGE_TIMEOUT_MS) })
   await page.text()
   if (page.status !== 200) throw new Error(`/ answered ${page.status}.`)
-  const gated = await fetch(domain, { redirect: "manual" })
-  if (gated.status !== 401) throw new Error(`/ without credentials answered ${gated.status}, not 401.`)
-  log("/ answered 200, and 401 without credentials")
-  if (probe) await probeGate(domain, internalSecret)
+  log("/ answered 200; checking the gate")
+  await checkGate(domain, internalSecret, previewSecret, project)
 
   await dev.kill("SIGTERM")
   await Promise.race([dev.wait(), sleep(15_000)])
   log("next dev stopped")
-  const listing = await sandbox.runCommand({ cmd: "sh", args: ["-c", "du -sh node_modules .next 2>/dev/null; ls -a .next/dev 2>/dev/null"], cwd: SITE_DIR })
+  const listing = await sandbox.runCommand({ cmd: "sh", args: ["-c", "du -sh node_modules .next 2>/dev/null"], cwd: SITE_DIR })
   log(`in the VM:\n${(await listing.stdout()).trim()}`)
 
   log("snapshotting")

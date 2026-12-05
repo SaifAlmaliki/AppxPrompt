@@ -19,6 +19,8 @@ Adapted as the web-apps contract describes:
 - Removed: next-intl (`proxy.ts`, `app/[locale]`, `i18n/`, `messages/`), next-auth and Drizzle (`lib/auth.ts`,
   `lib/schema.ts`, `drizzle/`), Stripe (`actions/`, `api/stripe/webhook`, `stripe-button`, `lib/stripe.ts`), Jest
   and Testing Library (replaced by Vitest), Playwright, husky, lint-staged, commitlint and the issue templates.
-- `proxy.ts` is AppxPrompt's preview gate. `appx/` holds preview-only code (`launcher.mjs` starts `next dev` in
-  the VM), which is never published or exported.
+- `proxy.ts` is AppxPrompt's preview gate. `appx/` holds preview-only code, which is never published or exported:
+  `launcher.mjs` starts `next dev` on 127.0.0.1 behind a front server on the public port that checks every request
+  and websocket upgrade (`front-gate.mjs`), since `next dev` answers its dev endpoints before `proxy.ts` runs.
+  `appx/package.json` only marks the folder as ES modules, so Node can load `preview-auth.ts` there.
 - `app/layout.tsx` and `app/(marketing)/page.tsx` are minimal placeholders that a project's files replace.
