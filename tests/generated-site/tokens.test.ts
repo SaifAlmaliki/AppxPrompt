@@ -34,8 +34,11 @@ describe("siteGlobalsCss", () => {
     expect(css).toContain("--spacing: 0.25rem;")
     expect(css).toContain("--text-base: 1rem;")
     expect(css).toContain("--text-lg: 1.333rem;")
-    expect(css).toContain("--text-xs: 0.5628rem;")
+    expect(css).toContain("--text-xs: 0.75rem;")
+    expect(css).toContain("--text-sm: 0.875rem;")
     expect(css).toContain("--text-5xl: 5.6102rem;")
+    expect(css).toContain("--text-9xl: 17.7134rem;")
+    expect(css).toContain("--text-9xl--line-height: 1;")
     expect(css).toContain("--text-lg--line-height: 1.6;")
     expect(css).toContain("--text-2xl--line-height: 1.3;")
     expect(css).toContain("--text-3xl--line-height: 1.1;")
@@ -104,6 +107,28 @@ describe("siteGlobalsCss", () => {
     expect(ar).toContain("--heading-tracking: 0;")
     expect(ar).toContain("--eyebrow-tracking: 0;")
     expect(ar).toContain("--eyebrow-case: none;")
+  })
+
+  const STEPS = ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl", "8xl", "9xl"]
+  const sizes = (out: string) =>
+    STEPS.map((step) => Number(out.match(new RegExp(`--text-${step}: ([\\d.]+)rem;`))?.[1] ?? Number.NaN))
+
+  it("keeps small text readable in every direction", () => {
+    for (const id of DIRECTION_IDS) {
+      const [xs, sm, base] = sizes(siteGlobalsCss({ direction: id, themeId: DESIGN_DIRECTIONS[id].themes[0].id, mode: "light" }, "en"))
+      expect(xs, id).toBeGreaterThanOrEqual(0.75)
+      expect(sm, id).toBeGreaterThanOrEqual(0.875)
+      expect(xs, id).toBeLessThanOrEqual(sm)
+      expect(sm, id).toBeLessThanOrEqual(base)
+    }
+  })
+
+  it("grows strictly from xs to 9xl in every direction", () => {
+    for (const id of DIRECTION_IDS) {
+      const values = sizes(siteGlobalsCss({ direction: id, themeId: DESIGN_DIRECTIONS[id].themes[0].id, mode: "light" }, "en"))
+      expect(values.every(Number.isFinite), id).toBe(true)
+      for (let i = 1; i < values.length; i++) expect(values[i], `${id} ${STEPS[i]}`).toBeGreaterThan(values[i - 1])
+    }
   })
 
   it("falls back to the default design for an unknown one", () => {

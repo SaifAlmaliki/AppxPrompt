@@ -15,9 +15,10 @@ import type { SiteDesign, SiteLocale } from "@/lib/site-protocol"
 /** Display faces that fall back to a serif. */
 const SERIF_FAMILIES = new Set(["Newsreader", "Fraunces", "Cormorant", "Noto Naskh Arabic", "Amiri"])
 
-const TEXT_STEPS = [
-  { name: "xs", n: -2, lineHeight: "1.6" },
-  { name: "sm", n: -1, lineHeight: "1.6" },
+/** ratio^n rem, never below `min` rem so small text stays readable. Runs through 9xl so no Tailwind default is left out of order. */
+const TEXT_STEPS: readonly { name: string; n: number; lineHeight: string; min?: number }[] = [
+  { name: "xs", n: -2, lineHeight: "1.6", min: 0.75 },
+  { name: "sm", n: -1, lineHeight: "1.6", min: 0.875 },
   { name: "base", n: 0, lineHeight: "1.6" },
   { name: "lg", n: 1, lineHeight: "1.6" },
   { name: "xl", n: 2, lineHeight: "1.3" },
@@ -25,15 +26,19 @@ const TEXT_STEPS = [
   { name: "3xl", n: 4, lineHeight: "1.1" },
   { name: "4xl", n: 5, lineHeight: "1.1" },
   { name: "5xl", n: 6, lineHeight: "1.1" },
-] as const
+  { name: "6xl", n: 7, lineHeight: "1" },
+  { name: "7xl", n: 8, lineHeight: "1" },
+  { name: "8xl", n: 9, lineHeight: "1" },
+  { name: "9xl", n: 10, lineHeight: "1" },
+]
 
 /** The theme's colours as CSS variables, one per token. */
 export function siteThemeCssVariables(theme: SiteTheme): Record<string, string> {
   return Object.fromEntries(SITE_COLOR_TOKENS.map((token) => [`--${token}`, theme.colors[token]]))
 }
 
-function rem(ratio: number, n: number): string {
-  return `${Math.round(ratio ** n * 10000) / 10000}rem`
+function rem(ratio: number, n: number, min = 0): string {
+  return `${Math.max(Math.round(ratio ** n * 10000) / 10000, min)}rem`
 }
 
 function rule(selector: string, declarations: [string, string][]): string {
@@ -64,8 +69,8 @@ export function siteGlobalsCss(design: SiteDesign, locale: SiteLocale): string {
 
   const theme: [string, string][] = [
     ["--spacing", "0.25rem"],
-    ...TEXT_STEPS.flatMap(({ name, n, lineHeight }): [string, string][] => [
-      [`--text-${name}`, rem(ratio, n)],
+    ...TEXT_STEPS.flatMap(({ name, n, lineHeight, min }): [string, string][] => [
+      [`--text-${name}`, rem(ratio, n, min)],
       [`--text-${name}--line-height`, lineHeight],
     ]),
     ["--text-display", `clamp(${rem(ratio, 4)}, calc(${rem(ratio, 3)} + 3vw), ${rem(ratio, 7)})`],
