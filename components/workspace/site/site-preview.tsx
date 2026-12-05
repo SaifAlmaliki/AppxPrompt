@@ -21,7 +21,7 @@ function enteredPath(url: string) {
 /** The owner's live website in a browser window: an address bar, reload, and the width it's shown at. */
 export function SitePreview({ projectId, title }: { projectId: string; title: string }) {
   const t = useTranslations("workspace.site")
-  const { status, reload } = useSitePreview(projectId)
+  const { status, reload, retry } = useSitePreview(projectId)
   const [device, setDevice] = React.useState<Device>("desktop")
 
   const url = status?.state === "running" && isSafePreviewUrl(status.url, window.location.origin) ? status.url : null
@@ -84,7 +84,7 @@ export function SitePreview({ projectId, title }: { projectId: string; title: st
                 onLoad={() => setLoadedUrl(url)}
               />
             )}
-            {(!url || firstLoad) && <StatusMessage status={firstLoad ? { state: "starting" } : shown} onRetry={reload} />}
+            {(!url || firstLoad) && <StatusMessage status={firstLoad ? { state: "starting" } : shown} onRetry={retry} />}
           </>
         )}
       </Viewport>

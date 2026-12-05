@@ -2,12 +2,14 @@
 
 import * as React from "react"
 
-import { nextPollDelay, shouldSwapFrame, type SitePreviewStatus } from "@/lib/site-preview-protocol"
-
-/** Waits after a failed request: 3s, 6s, 12s… up to half a minute. */
-function retryDelay(failures: number) {
-  return Math.min(3000 * 2 ** (failures - 1), 30_000)
-}
+import {
+  nextPollDelay,
+  pollsOnMount,
+  pollsWhileHidden,
+  retryPollDelay,
+  shouldSwapFrame,
+  type SitePreviewStatus,
+} from "@/lib/site-preview-protocol"
 
 /** Coming back to the tab asks again at once, unless it asked this recently. */
 const MIN_VISIBLE_GAP_MS = 5000
@@ -18,12 +20,13 @@ const tabVisible = () => document.visibilityState === "visible"
 
 /**
  * The owner's website preview: starts it, follows it while it starts, and keeps it alive while the tab
- * is seen. A running preview keeps its frame address, so a fresh token never reloads the page under the
- * person, until that address is old enough that its cookie would run out; then the next one replaces it.
+ * is seen. A hidden tab asks nothing, except to follow a start already in flight. A running preview keeps
+ * its frame address, so a fresh token never reloads the page under the person, until that address is old
+ * enough that its cookie would run out; then the next one replaces it.
  */
-export function useSitePreview(projectId: string): { status: SitePreviewStatus | null; reload(): void } {
+export function useSitePreview(projectId: string): { status: SitePreviewStatus | null; reload(): void; retry(): void } {
   const [status, setStatus] = React.useState<SitePreviewStatus | null>(null)
-  const pollNow = React.useRef<() => void>(() => {})
+  const pollNow = React.useRef<(options?: { retry?: boolean }) => void>(() => {})
   const forceSwap = React.useRef(false)
 
   React.useEffect(() => {
@@ -56,7 +59,7 @@ export function useSitePreview(projectId: string): { status: SitePreviewStatus |
       setStatus((current) => (current?.state === "running" && current.url === url ? current : { state: "running", url }))
     }
 
-    async function poll() {
+    async function poll(options: { retry?: boolean } = {}) {
       if (inFlight || cancelled) return
       clearTimeout(timer)
       timer = undefined
@@ -65,7 +68,12 @@ export function useSitePreview(projectId: string): { status: SitePreviewStatus |
       let next: SitePreviewStatus | null = null
       let retry = false
       try {
-        const response = await fetch(`/api/projects/${projectId}/site-preview`, { method: "POST", cache: "no-store" })
+        const response = await fetch(`/api/projects/${projectId}/site-preview`, {
+          method: "POST",
+          cache: "no-store",
+          // Asks the server to forget earlier failed starts and try once more.
+          ...(options.retry ? { headers: { "content-type": "application/json" }, body: JSON.stringify({ retry: true }) } : {}),
+        })
         if (response.ok) {
           const body = (await response.json()) as SitePreviewStatus
           if (KNOWN_STATES.includes(body?.state)) next = body
@@ -81,7 +89,7 @@ export function useSitePreview(projectId: string): { status: SitePreviewStatus |
       if (cancelled) return
       if (retry || !next) {
         failures += 1
-        schedule(retryDelay(failures))
+        schedule(retryPollDelay(failures, tabVisible(), last))
         return
       }
       failures = 0
@@ -91,8 +99,8 @@ export function useSitePreview(projectId: string): { status: SitePreviewStatus |
 
     function onVisibilityChange() {
       if (!tabVisible()) {
-        // A running site is only kept alive while someone can see it.
-        if (last?.state === "running" && failures === 0) schedule(null)
+        // Asking can start or extend a VM, so a hidden tab only keeps following a start in flight.
+        if (!pollsWhileHidden(last)) schedule(null)
         return
       }
       if (inFlight) return
@@ -103,8 +111,8 @@ export function useSitePreview(projectId: string): { status: SitePreviewStatus |
       else schedule(MIN_VISIBLE_GAP_MS - since)
     }
 
-    pollNow.current = () => void poll()
-    void poll()
+    pollNow.current = (options) => void poll(options)
+    if (pollsOnMount(tabVisible())) void poll()
     document.addEventListener("visibilitychange", onVisibilityChange)
     return () => {
       cancelled = true
@@ -120,5 +128,11 @@ export function useSitePreview(projectId: string): { status: SitePreviewStatus |
     pollNow.current()
   }, [])
 
-  return { status, reload }
+  /** Asks again now after failed starts, clearing them so a new start can begin. */
+  const retry = React.useCallback(() => {
+    forceSwap.current = true
+    pollNow.current({ retry: true })
+  }, [])
+
+  return { status, reload, retry }
 }

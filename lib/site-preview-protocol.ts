@@ -15,8 +15,8 @@ export const DEVICE_WIDTHS = { desktop: 1280, tablet: 834, phone: 390 } as const
 export type Device = keyof typeof DEVICE_WIDTHS
 
 /**
- * How long to wait before asking again, or null to stop. A running site is pinged to keep it alive,
- * but only while someone can see it.
+ * How long to wait before asking again, or null to stop. Asking can start or extend a VM, so a hidden tab only
+ * follows a start already in flight: a running site is kept alive, and a free spot waited for, only while it's seen.
  */
 export function nextPollDelay(status: SitePreviewStatus, tabVisible: boolean): number | null {
   switch (status.state) {
@@ -25,11 +25,27 @@ export function nextPollDelay(status: SitePreviewStatus, tabVisible: boolean): n
     case "running":
       return tabVisible ? 60_000 : null
     case "busy":
-      return 10_000
+      return tabVisible ? 10_000 : null
     case "paused":
     case "unavailable":
       return null
   }
+}
+
+/** Whether a hidden tab keeps asking: only to follow a start already in flight until it finishes. */
+export function pollsWhileHidden(last: SitePreviewStatus | null): boolean {
+  return last?.state === "starting"
+}
+
+/** After a failed request, how long until the next: 3s, 6s, 12s… up to half a minute. Null in a hidden tab, but for a start in flight. */
+export function retryPollDelay(failures: number, tabVisible: boolean, last: SitePreviewStatus | null): number | null {
+  if (!tabVisible && !pollsWhileHidden(last)) return null
+  return Math.min(3000 * 2 ** (failures - 1), 30_000)
+}
+
+/** A tab opened in the background asks only once it's seen. */
+export function pollsOnMount(tabVisible: boolean): boolean {
+  return tabVisible
 }
 
 /** The preview runs on its own `https:` origin, never this app's, so it can't reach the app's cookies. */
