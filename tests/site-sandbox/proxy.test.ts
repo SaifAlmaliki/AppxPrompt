@@ -1,4 +1,6 @@
 import { NextRequest } from "next/server"
+// The same helper Next's proxy adapter uses to turn a same-host Location into a relative one.
+import { getRelativeURL } from "next/dist/shared/lib/router/utils/relativize-url"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createSitePreviewToken, siteInternalSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 import { config, proxy } from "@/site-template/proxy"
@@ -46,6 +48,19 @@ describe("site template proxy", () => {
     expect(response.status).toBe(303)
     expect(response.headers.get("location")).toBe(`${ORIGIN}/`)
   })
+
+  it.each(["/.//evil.com", "/a/..//evil.com", "/%2e%2e//evil.com", "/%2e//evil.com", "//evil.com/x"])(
+    "keeps %j on-site after Next relativizes the Location",
+    async (to) => {
+      const t = createSitePreviewToken(A, 7)
+      const url = `${ORIGIN}/appx-enter?t=${t}&to=${encodeURIComponent(to)}`
+      const response = await proxy(new NextRequest(url))
+      expect(response.status).toBe(303)
+      const relative = getRelativeURL(response.headers.get("location")!, url)
+      expect(relative).toBe("/")
+      expect(new URL(relative, url).origin).toBe(ORIGIN)
+    },
+  )
 
   it("refuses another project's token, a missing token, and a missing preview secret", async () => {
     expect((await proxy(request(`/appx-enter?t=${createSitePreviewToken(B, 7)}&to=/`))).status).toBe(401)

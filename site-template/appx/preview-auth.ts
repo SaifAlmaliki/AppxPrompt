@@ -47,9 +47,19 @@ export async function verifyPreviewToken(token: string, projectId: string, secre
   }
 }
 
-/** A same-origin path to return to after entering: exactly one leading `/`, no `\`, no control characters. */
+/**
+ * A same-origin path to return to after entering: exactly one leading `/`, no `\`, no control characters.
+ * Returns the resolved form, since `.`/`..` (and `%2e`) segments can resolve `/.//evil.com` into `//evil.com`.
+ */
 export function safeReturnPath(to: string | null): string {
   if (typeof to !== "string" || !to.startsWith("/") || to.startsWith("//")) return "/"
   if (to.includes("\\") || /[\u0000-\u001f\u007f]/.test(to)) return "/"
-  return to
+  try {
+    const base = "http://appx.invalid"
+    const url = new URL(to, base)
+    if (url.origin !== base || !url.pathname.startsWith("/") || url.pathname.startsWith("//")) return "/"
+    return url.pathname + url.search + url.hash
+  } catch {
+    return "/"
+  }
 }

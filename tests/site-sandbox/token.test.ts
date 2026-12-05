@@ -80,6 +80,16 @@ describe("safeReturnPath", () => {
     (to) => expect(safeReturnPath(to)).toBe("/"),
   )
 
+  it.each(["/.//evil.com", "/a/..//evil.com", "/%2e%2e//evil.com", "/%2e//evil.com", "/%2E//evil.com", "/././/evil.com"])(
+    "safeReturnPath(%j) is / because it resolves to a protocol-relative path",
+    (to) => expect(safeReturnPath(to)).toBe("/"),
+  )
+
+  it("returns the resolved path", () => {
+    expect(safeReturnPath("/a/../about")).toBe("/about")
+    expect(safeReturnPath("/about#team")).toBe("/about#team")
+  })
+
   it("keeps a plain path", () => {
     expect(safeReturnPath("/about?x=1")).toBe("/about?x=1")
     expect(safeReturnPath("/")).toBe("/")
