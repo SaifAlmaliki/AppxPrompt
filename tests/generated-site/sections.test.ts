@@ -54,6 +54,36 @@ describe("SECTION_LIBRARY", () => {
     expect(new Set(SECTION_LIBRARY.map((e) => e.name)).size).toBe(SECTION_LIBRARY.length)
   })
 
+  const CONTENT = ["FeatureGrid", "ServiceList", "Testimonials", "Pricing", "Faq", "Team", "Gallery"]
+
+  it.each(CONTENT)("has the %s content section, with an anchor and a heading level", (name) => {
+    const entry = SECTION_LIBRARY.find((e) => e.name === name)
+    expect(entry, name).toBeDefined()
+    expect(entry!.props).toMatch(/^\{ id\?: string; /)
+    expect(entry!.props).toMatch(/; headingLevel\?: HeadingLevel \}$/)
+    expect(readFileSync(`site-template/${entry!.file}`, "utf8")).toMatch(/headingLevel = 2/)
+  })
+
+  it("gives the content sections more than one layout where pages would otherwise repeat", () => {
+    const props = (name: string) => SECTION_LIBRARY.find((e) => e.name === name)!.props
+    expect(props("FeatureGrid")).toContain('variant?: "cards" | "list" | "numbered"')
+    expect(props("Testimonials")).toContain('variant?: "feature" | "grid"')
+    expect(props("Gallery")).toContain('variant?: "grid" | "masonry"')
+  })
+
+  it("builds the FAQ on the kit's Accordion and marks the highlighted plan with the kit's Badge", () => {
+    expect(read("faq.tsx")).toMatch(/from "@\/components\/ui\/accordion"/)
+    expect(read("faq.tsx")).toMatch(/<AccordionTrigger level=\{/)
+    expect(read("pricing.tsx")).toMatch(/from "@\/components\/ui\/badge"/)
+    expect(SECTION_LIBRARY.find((e) => e.name === "Pricing")!.purpose).toContain("highlightLabel")
+  })
+
+  it("lets masonry photos keep their own shape", () => {
+    const masonry = /variant === "masonry"[\s\S]*?<\/section>/.exec(read("gallery.tsx"))?.[0] ?? ""
+    expect(masonry).toMatch(/columns-\d/)
+    expect(masonry).not.toMatch(/aspect-|object-cover/)
+  })
+
   it("puts the header and footer where the generated layout imports them", () => {
     expect(SECTION_LIBRARY.find((e) => e.name === "SiteHeader")?.file).toBe("components/sections/site-header.tsx")
     expect(SECTION_LIBRARY.find((e) => e.name === "SiteFooter")?.file).toBe("components/sections/site-footer.tsx")

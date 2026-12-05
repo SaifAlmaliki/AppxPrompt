@@ -197,7 +197,8 @@ const section = (file: string) => `components/sections/${file}.tsx`
 /**
  * The sections pages are built from. Each `props` is the component's `<Name>Props` type as written in its file, with
  * whitespace collapsed. They share `NavLink = { label: string; href: string }`, `SectionImage = { src: string; alt:
- * string; width: number; height: number }` and `HeadingLevel = 2 | 3` from components/sections/types.ts.
+ * string; width: number; height: number }` and `HeadingLevel = 2 | 3` from components/sections/types.ts; `LucideIcon` is
+ * lucide-react's icon type. A section with a headingLevel sets its items' headings one level below it.
  */
 export const SECTION_LIBRARY: SiteLibraryEntry[] = [
   {
@@ -254,5 +255,59 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
       'A closing call to action between sections or before the footer. "solid" is a full-width band in the primary colour (one per page), "split" a bordered panel with the actions on a tinted side, "quiet" a ruled line of type with an underlined link (editorial and luxury). headingLevel 3 nests it under a section\'s h2.',
     props:
       '{ title: string; text?: string; primary: NavLink; secondary?: NavLink; variant?: "solid" | "split" | "quiet"; headingLevel?: HeadingLevel }',
+  },
+  {
+    name: "FeatureGrid",
+    file: section("feature-grid"),
+    purpose:
+      'What a business offers or why to choose it, as a list. "cards" leads with one full-width card and sets the rest two to a row (3–5 short items, one clearly the headline); "list" puts the heading in a side rail beside ruled rows (longer explanations, calm and editorial sites); "numbered" counts items off as 01, 02… in two columns (steps, a process, reasons in order). Use a different variant each time it appears on a site. icon is a lucide-react component, e.g. icon: CalendarIcon, and is decorative.',
+    props:
+      '{ id?: string; eyebrow?: string; title: string; lede?: string; items: { title: string; text: string; icon?: LucideIcon }[]; variant?: "cards" | "list" | "numbered"; headingLevel?: HeadingLevel }',
+  },
+  {
+    name: "ServiceList",
+    file: section("service-list"),
+    purpose:
+      "A price list or menu of services: one ruled row each with the name, a line on what it is, and its length and price at the end. Give a service an href when it has its own page and the whole row links there. Prefer it to cards for anything people compare by price or time (treatments, classes, sessions, dishes).",
+    props:
+      "{ id?: string; eyebrow?: string; title: string; lede?: string; services: { name: string; description: string; price?: string; duration?: string; href?: string }[]; headingLevel?: HeadingLevel }",
+  },
+  {
+    name: "Testimonials",
+    file: section("testimonials"),
+    purpose:
+      'What clients say, each quote a figure with its name and detail. "feature" sets the first quote large beside the heading and the rest smaller beneath (one strong quote, two or three others); "grid" flows four or more quotes of different lengths through columns. Real quotes only; never invent them.',
+    props:
+      '{ id?: string; title: string; items: { quote: string; name: string; detail?: string }[]; variant?: "feature" | "grid"; headingLevel?: HeadingLevel }',
+  },
+  {
+    name: "Pricing",
+    file: section("pricing"),
+    purpose:
+      "Plans or packages as wide rows: the name and who it's for, what's included, then the price with its period and a button. Mark at most one tier highlighted and pass highlightLabel (e.g. \"Most popular\", in the site's language): it shows as a badge, so the choice isn't told by colour alone. For one-off prices per service use ServiceList instead.",
+    props:
+      "{ id?: string; eyebrow?: string; title: string; lede?: string; tiers: { name: string; price: string; period?: string; description: string; features: string[]; cta: NavLink; highlighted?: boolean }[]; note?: string; highlightLabel?: string; headingLevel?: HeadingLevel }",
+  },
+  {
+    name: "Faq",
+    file: section("faq"),
+    purpose:
+      "Common questions that open to their answers, one at a time, with the heading in a side rail from md up. Built on the kit's Accordion, so the questions are real buttons inside headings. Keep answers to a short paragraph; line breaks in an answer are kept.",
+    props: "{ id?: string; title: string; items: { question: string; answer: string }[]; headingLevel?: HeadingLevel }",
+  },
+  {
+    name: "Team",
+    file: section("team"),
+    purpose:
+      "The people. List the owner or lead first: they get a large portrait with their bio beside it, and the rest follow as smaller portraits in a grid. Portrait (3:4) photos work best; a member without a photo shows by name and role alone, so pass photos for all or none.",
+    props:
+      "{ id?: string; eyebrow?: string; title: string; lede?: string; members: { name: string; role: string; bio?: string; image?: SectionImage }[]; headingLevel?: HeadingLevel }",
+  },
+  {
+    name: "Gallery",
+    file: section("gallery"),
+    purpose:
+      'Photos of the place or the work. "grid" crops them to squares with the first (and every sixth) twice the size, so lead with the best photo; "masonry" flows them through columns at their own shapes, for mixed portrait and landscape work (portfolios, interiors, food). Every image needs real alt text.',
+    props: '{ id?: string; title: string; images: SectionImage[]; variant?: "grid" | "masonry"; headingLevel?: HeadingLevel }',
   },
 ]
