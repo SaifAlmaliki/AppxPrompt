@@ -42,7 +42,10 @@ describe("siteGlobalsCss", () => {
     expect(css).toContain("--text-lg--line-height: 1.6;")
     expect(css).toContain("--text-2xl--line-height: 1.3;")
     expect(css).toContain("--text-3xl--line-height: 1.1;")
-    expect(css).toContain("--text-display: clamp(3.1573rem, calc(2.3686rem + 3vw), 7.4784rem);")
+    expect(css).toContain("--text-display: clamp(min(3.1573rem, 2.5rem), calc(1.7769rem + 2.5vw), 7.4784rem);")
+    expect(css).toContain("--text-display--line-height: 1.1;")
+    expect(css).toContain("--text-title: clamp(min(2.3686rem, 2rem), calc(1.333rem + 1.5vw), 4.2087rem);")
+    expect(css).toContain("--text-title--line-height: 1.1;")
     expect(css).toContain("--default-transition-duration: 150ms;")
     expect(css).toContain("--default-transition-timing-function: cubic-bezier(0.2, 0, 0, 1);")
     expect(css).toContain("--ease-standard: cubic-bezier(0.2, 0, 0, 1);")
@@ -129,6 +132,35 @@ describe("siteGlobalsCss", () => {
       expect(values.every(Number.isFinite), id).toBe(true)
       for (let i = 1; i < values.length; i++) expect(values[i], `${id} ${STEPS[i]}`).toBeGreaterThan(values[i - 1])
     }
+  })
+
+  /** px of `--<name>: clamp(min(Arem, Brem), calc(Crem + Dvw), Erem)` on a viewport `width` px wide (1rem = 16px). */
+  function fluidPx(out: string, name: string, width: number): number {
+    const match = out.match(
+      new RegExp(`--${name}: clamp\\(min\\(([\\d.]+)rem, ([\\d.]+)rem\\), calc\\(([\\d.]+)rem \\+ ([\\d.]+)vw\\), ([\\d.]+)rem\\);`),
+    )
+    expect(match, name).not.toBeNull()
+    const [lo1, lo2, rem, vw, hi] = match!.slice(1).map(Number)
+    return Math.min(Math.max(Math.min(lo1, lo2) * 16, rem * 16 + (vw * width) / 100), hi * 16)
+  }
+
+  it("keeps display and title headings small enough for a phone and large on a desktop", () => {
+    for (const id of DIRECTION_IDS) {
+      const out = siteGlobalsCss({ direction: id, themeId: DESIGN_DIRECTIONS[id].themes[0].id, mode: "light" }, "en")
+      const threeXl = sizes(out)[STEPS.indexOf("3xl")] * 16
+      // bold-modern's r² + 2.5vw is 40.99px at 360px
+      expect(fluidPx(out, "text-display", 360), id).toBeLessThanOrEqual(41)
+      expect(fluidPx(out, "text-display", 1280), id).toBeGreaterThanOrEqual(threeXl)
+      expect(fluidPx(out, "text-title", 360), id).toBeLessThanOrEqual(32.5)
+      expect(fluidPx(out, "text-title", 1280), id).toBeGreaterThan(fluidPx(out, "text-title", 360))
+    }
+  })
+
+  it("lets long heading words wrap", () => {
+    const base = css.slice(css.indexOf("@layer base {"), css.indexOf("@utility eyebrow"))
+    const headings = base.slice(base.indexOf("h4 {"), base.indexOf("}", base.indexOf("h4 {")))
+    expect(headings).toContain("overflow-wrap: break-word;")
+    expect(headings).toContain("hyphens: auto;")
   })
 
   it("falls back to the default design for an unknown one", () => {

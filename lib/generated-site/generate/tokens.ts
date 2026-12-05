@@ -41,6 +41,11 @@ function rem(ratio: number, n: number, min = 0): string {
   return `${Math.max(Math.round(ratio ** n * 10000) / 10000, min)}rem`
 }
 
+/** Fluid heading size, capped low enough at the bottom that long words fit on a phone whatever the ratio. */
+function fluid(ratio: number, floor: { n: number; max: string }, preferred: { n: number; vw: string }, top: number): string {
+  return `clamp(min(${rem(ratio, floor.n)}, ${floor.max}), calc(${rem(ratio, preferred.n)} + ${preferred.vw}), ${rem(ratio, top)})`
+}
+
 function rule(selector: string, declarations: [string, string][]): string {
   return `${selector} {\n${declarations.map(([name, value]) => `  ${name}: ${value};`).join("\n")}\n}\n`
 }
@@ -73,8 +78,10 @@ export function siteGlobalsCss(design: SiteDesign, locale: SiteLocale): string {
       [`--text-${name}`, rem(ratio, n, min)],
       [`--text-${name}--line-height`, lineHeight],
     ]),
-    ["--text-display", `clamp(${rem(ratio, 4)}, calc(${rem(ratio, 3)} + 3vw), ${rem(ratio, 7)})`],
+    ["--text-display", fluid(ratio, { n: 4, max: "2.5rem" }, { n: 2, vw: "2.5vw" }, 7)],
     ["--text-display--line-height", "1.1"],
+    ["--text-title", fluid(ratio, { n: 3, max: "2rem" }, { n: 1, vw: "1.5vw" }, 5)],
+    ["--text-title--line-height", "1.1"],
     ["--default-transition-duration", `${direction.motion.fastMs}ms`],
     ["--default-transition-timing-function", direction.motion.easing],
     ["--ease-standard", direction.motion.easing],
@@ -112,6 +119,8 @@ export function siteGlobalsCss(design: SiteDesign, locale: SiteLocale): string {
     @apply font-display text-balance;
     font-weight: var(--heading-weight);
     letter-spacing: var(--heading-tracking);
+    overflow-wrap: break-word;
+    hyphens: auto;
   }
   :focus-visible {
     outline: 2px solid var(--primary);
