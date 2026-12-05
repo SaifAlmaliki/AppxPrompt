@@ -14,8 +14,8 @@ export type GalleryProps = {
 };
 
 /**
- * Photos of the place or the work. "grid" crops them to squares, every sixth one (the first included) twice the size;
- * "masonry" flows them through CSS columns, each at its own shape.
+ * Photos of the place or the work. "grid" crops them to squares, the first twice the size when there are five or more
+ * (fewer would leave holes beside it); "masonry" flows them through CSS columns, each at its own shape.
  */
 function Gallery({
   id,
@@ -58,7 +58,7 @@ function Gallery({
       <SectionHeading title={title} level={headingLevel} />
       <ul className="grid grid-flow-dense grid-cols-2 gap-4 md:grid-cols-4 md:gap-6">
         {images.map((image, index) => {
-          const large = index % 6 === 0;
+          const large = index === 0 && images.length >= 5;
           return (
             <li
               key={image.src}

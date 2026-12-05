@@ -284,7 +284,7 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     name: "Pricing",
     file: section("pricing"),
     purpose:
-      "Plans or packages as wide rows: the name and who it's for, what's included, then the price with its period and a button. Mark at most one tier highlighted and pass highlightLabel (e.g. \"Most popular\", in the site's language): it shows as a badge, so the choice isn't told by colour alone. For one-off prices per service use ServiceList instead.",
+      "Plans or packages as wide rows: the name and who it's for, what's included, then the price with its period and a button (from lg; at md the price and button share a row beneath). Mark at most one tier highlighted; highlightLabel is required whenever a tier is highlighted (e.g. \"Most popular\", in the site's language). It's the badge that says so in words, and without it no badge shows, leaving only the border and button to tell. For one-off prices per service use ServiceList instead.",
     props:
       "{ id?: string; eyebrow?: string; title: string; lede?: string; tiers: { name: string; price: string; period?: string; description: string; features: string[]; cta: NavLink; highlighted?: boolean }[]; note?: string; highlightLabel?: string; headingLevel?: HeadingLevel }",
   },
@@ -307,7 +307,7 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     name: "Gallery",
     file: section("gallery"),
     purpose:
-      'Photos of the place or the work. "grid" crops them to squares with the first (and every sixth) twice the size, so lead with the best photo; "masonry" flows them through columns at their own shapes, for mixed portrait and landscape work (portfolios, interiors, food). Every image needs real alt text.',
+      'Photos of the place or the work. "grid" crops them to squares, and with five or more the first is twice the size, so lead with the best photo; "masonry" flows them through columns at their own shapes, for mixed portrait and landscape work (portfolios, interiors, food). Every image needs real alt text.',
     props: '{ id?: string; title: string; images: SectionImage[]; variant?: "grid" | "masonry"; headingLevel?: HeadingLevel }',
   },
 ]

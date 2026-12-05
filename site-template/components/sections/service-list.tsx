@@ -2,6 +2,7 @@ import { ArrowRightIcon } from "lucide-react";
 import Link from "next/link";
 
 import { SectionHeading } from "@/components/ui/section-heading";
+import { cn } from "@/lib/utils";
 
 import type { HeadingLevel } from "./types";
 
@@ -72,13 +73,18 @@ function ServiceList({
               {service.description}
             </p>
             {service.price || service.duration ? (
-              <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 md:col-span-3 md:flex-col md:items-end md:text-end">
+              <p className="min-w-0 md:col-span-3 md:text-end">
                 {service.price ? (
                   <span className="font-display text-xl">{service.price}</span>
                 ) : null}
                 {service.price && service.duration ? " " : null}
                 {service.duration ? (
-                  <span className="text-muted-foreground text-sm">
+                  <span
+                    className={cn(
+                      "text-muted-foreground text-sm",
+                      service.price && "ms-2",
+                    )}
+                  >
                     {service.duration}
                   </span>
                 ) : null}

@@ -75,7 +75,12 @@ describe("SECTION_LIBRARY", () => {
     expect(read("faq.tsx")).toMatch(/from "@\/components\/ui\/accordion"/)
     expect(read("faq.tsx")).toMatch(/<AccordionTrigger level=\{/)
     expect(read("pricing.tsx")).toMatch(/from "@\/components\/ui\/badge"/)
-    expect(SECTION_LIBRARY.find((e) => e.name === "Pricing")!.purpose).toContain("highlightLabel")
+    expect(SECTION_LIBRARY.find((e) => e.name === "Pricing")!.purpose).toContain(
+      "highlightLabel is required whenever a tier is highlighted",
+    )
+    // The badge's words come only from highlightLabel, never from a stand-in such as the tier's name.
+    expect(read("pricing.tsx")).toMatch(/tier\.highlighted && highlightLabel \?/)
+    expect(read("pricing.tsx")).not.toMatch(/highlightLabel \?\?/)
   })
 
   it("lets masonry photos keep their own shape", () => {

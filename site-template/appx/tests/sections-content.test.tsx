@@ -104,8 +104,9 @@ describe("ServiceList", () => {
     const out = html(<ServiceList title="Treatments" services={services} />)
     expect(tags(out, "a")).toBe(1)
     expect(out).toContain('href="/services/assessment"')
-    expect(text(out)).toContain("£75")
-    expect(text(out)).toContain("60 min")
+    const meta = paragraph(out, "£75")
+    expect(meta.text).toBe("£75 60 min")
+    expect(meta.tag).not.toMatch(/\b(?:md:|lg:)?(?:inline-)?(?:flex|grid)\b/)
   })
 })
 
@@ -129,18 +130,53 @@ describe("Testimonials", () => {
   })
 })
 
+/** The opening tag and text of the first <p> whose text includes `needle`. */
+const paragraph = (markup: string, needle: string) => {
+  const found = [...markup.matchAll(/(<p\b[^>]*>)([\s\S]*?)<\/p>/g)].find((m) => text(m[2]).includes(needle))
+  return { tag: found?.[1] ?? "", text: text(found?.[2] ?? "") }
+}
+
 describe("Pricing", () => {
   it("marks the highlighted tier with a badge, not colour alone", () => {
-    expect(html(<Pricing title="Prices" tiers={[{ ...tier, highlighted: true }]} />)).toMatch(/data-slot="badge"/)
-    expect(html(<Pricing title="Prices" tiers={[tier]} />)).not.toMatch(/data-slot="badge"/)
+    expect(html(<Pricing title="Prices" tiers={[{ ...tier, highlighted: true }]} highlightLabel="Most popular" />)).toMatch(
+      /data-slot="badge"/,
+    )
+    expect(html(<Pricing title="Prices" tiers={[tier]} highlightLabel="Most popular" />)).not.toMatch(/data-slot="badge"/)
     const labelled = html(<Pricing title="Prices" tiers={[{ ...tier, highlighted: true }]} highlightLabel="Most popular" />)
     expect(labelled).toMatch(/data-slot="badge"[^>]*>Most popular</)
   })
 
-  it("reads the price and its period together", () => {
+  it("shows no badge without a label, keeping the highlighted tier's heavier border and solid button", () => {
+    const out = html(
+      <Pricing
+        title="Prices"
+        tiers={[
+          { ...tier, highlighted: true },
+          { ...tier, name: "Basic" },
+        ]}
+      />,
+    )
+    expect(out).not.toMatch(/data-slot="badge"/)
+    expect(out).not.toContain(">Standard</span>")
+    const rows = [...out.matchAll(/<li\b[^>]*class="([^"]*\brounded-lg\b[^"]*)"/g)].map((m) => m[1].split(" "))
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toContain("border-2")
+    expect(rows[1]).not.toContain("border-2")
+  })
+
+  it("reads the price and its period together, as one run of text", () => {
     const out = html(<Pricing title="Prices" tiers={[tier]} />)
-    const price = [...out.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map((m) => text(m[1])).find((t) => t.includes("£60"))
-    expect(price).toBe("£60 per session")
+    const price = paragraph(out, "£60")
+    expect(price.text).toBe("£60 per session")
+    expect(price.tag).not.toMatch(/\b(?:md:|lg:)?(?:inline-)?(?:flex|grid)\b/)
+  })
+
+  it("splits a tier into its three columns only from lg up, where the action fits", () => {
+    const out = html(<Pricing title="Prices" tiers={[tier]} />)
+    expect(out).toContain("lg:grid-cols-12")
+    expect(out).not.toMatch(/\b(?:sm|md):grid-cols-12\b/)
+    expect(out).not.toMatch(/\b(?:sm|md):col-span-(?:[3-9]|1[0-2])\b/)
+    for (const span of ["lg:col-span-4", "lg:col-span-5", "lg:col-span-3"]) expect(out).toContain(span)
   })
 
   it("lists tiers and their features, with a link each and the note", () => {
@@ -169,6 +205,12 @@ describe("Faq", () => {
     expect(nested).not.toContain("<h2")
     expect(html(<Faq id="faq" title="Questions" items={faqs} />)).toContain('id="faq"')
   })
+
+  it("rules the list off top and bottom, like the other ruled lists", () => {
+    const root = /<div\b[^>]*data-slot="accordion"[^>]*>/.exec(html(<Faq title="Questions" items={faqs} />))?.[0] ?? ""
+    expect(root).toMatch(/class="[^"]*\bborder-[ty]\b/)
+    expect(root).toMatch(/class="[^"]*\bborder-[by]\b/)
+  })
 })
 
 describe("Team", () => {
@@ -188,6 +230,15 @@ describe("Team", () => {
     expect(out).toContain('alt="A treatment bed"')
     expect(out).toContain('alt="The waiting room"')
   })
+
+  it("runs a lead without a photo across the row at a readable measure", () => {
+    const out = html(<Team title="Our team" members={[{ name: "Dr Sara Malik", role: "Lead", bio: "Fifteen years." }]} />)
+    const copy = /<div\b[^>]*class="([^"]*)"[^>]*><h3/.exec(out)?.[1].split(" ") ?? []
+    expect(copy).toEqual(expect.arrayContaining(["md:col-span-12", "max-w-prose"]))
+    expect(copy).not.toContain("md:col-span-7")
+    const withPhoto = /<div\b[^>]*class="([^"]*)"[^>]*><h3/.exec(html(<Team title="Our team" members={members} />))?.[1]
+    expect(withPhoto?.split(" ")).toContain("md:col-span-7")
+  })
 })
 
 describe("Gallery", () => {
@@ -202,6 +253,20 @@ describe("Gallery", () => {
     expect(out).toContain('id="clinic"')
     expect(out).toMatch(/<h3/)
     expect(tags(out, "li")).toBe(2)
+  })
+
+  const photos = (n: number) => Array.from({ length: n }, (_, i) => ({ ...img, src: `https://ik.imagekit.io/${i}.jpg` }))
+  const largeTiles = (markup: string) =>
+    [...markup.matchAll(/<li\b[^>]*class="([^"]*)"/g)]
+      .map((m, i) => [i, m[1].split(" ")] as const)
+      .filter(([, c]) => c.includes("col-span-2"))
+
+  it("enlarges the grid's first photo only when there are five or more, so a short gallery leaves no holes", () => {
+    expect(largeTiles(html(<Gallery title="Clinic" images={photos(3)} />))).toEqual([])
+    expect(largeTiles(html(<Gallery title="Clinic" images={photos(4)} />))).toEqual([])
+    const six = largeTiles(html(<Gallery title="Clinic" images={photos(6)} />))
+    expect(six.map(([i]) => i)).toEqual([0])
+    expect(six[0][1]).toContain("row-span-2")
   })
 
   it("keeps each photo's own shape in the masonry layout, set in CSS columns", () => {

@@ -29,7 +29,8 @@ export type PricingProps = {
 
 /**
  * Plans as wide rows rather than a row of columns: the name and what it's for, what's included, then the price and
- * its action at the end. The highlighted plan gets a heavier primary border and a badge that says why in words.
+ * its action at the end, from lg up; at md the price and action share a row under the other two. The highlighted plan
+ * gets a heavier primary border, the solid button and, when highlightLabel is given, a badge that says why in words.
  */
 function Pricing({
   id,
@@ -58,22 +59,22 @@ function Pricing({
           <li
             key={tier.name}
             className={cn(
-              "grid min-w-0 gap-6 rounded-lg border bg-card p-6 text-card-foreground shadow-card md:grid-cols-12 md:gap-8 md:p-8",
+              "grid min-w-0 gap-6 rounded-lg border bg-card p-6 text-card-foreground shadow-card md:grid-cols-2 md:gap-8 md:p-8 lg:grid-cols-12 lg:gap-x-6",
               tier.highlighted ? "border-2 border-primary" : "border-border",
             )}
           >
-            <div className="flex min-w-0 flex-col items-start gap-3 md:col-span-4">
+            <div className="flex min-w-0 flex-col items-start gap-3 lg:col-span-4">
               <div className="flex flex-wrap items-center gap-3">
                 <ItemHeading className="min-w-0 font-display text-xl">
                   {tier.name}
                 </ItemHeading>
-                {tier.highlighted ? (
-                  <Badge>{highlightLabel ?? tier.name}</Badge>
+                {tier.highlighted && highlightLabel ? (
+                  <Badge>{highlightLabel}</Badge>
                 ) : null}
               </div>
               <p className="text-muted-foreground">{tier.description}</p>
             </div>
-            <ul className="flex min-w-0 flex-col gap-2 md:col-span-5">
+            <ul className="flex min-w-0 flex-col gap-2 lg:col-span-5">
               {tier.features.map((feature) => (
                 <li key={feature} className="flex min-w-0 items-start gap-3">
                   <CheckIcon
@@ -84,19 +85,22 @@ function Pricing({
                 </li>
               ))}
             </ul>
-            <div className="flex min-w-0 flex-col items-start gap-4 border-border border-t pt-6 md:col-span-3 md:items-end md:border-t-0 md:pt-0 md:text-end">
-              <p className="flex flex-wrap items-baseline gap-x-2 md:justify-end">
+            <div className="flex min-w-0 flex-col items-start gap-4 border-border border-t pt-6 md:col-span-2 md:flex-row md:flex-wrap md:items-center md:justify-between lg:col-span-3 lg:flex-col lg:flex-nowrap lg:items-end lg:justify-start lg:border-t-0 lg:pt-0 lg:text-end">
+              <p className="min-w-0">
                 <span className="font-display text-3xl">{tier.price}</span>
                 {tier.period ? " " : null}
                 {tier.period ? (
-                  <span className="text-muted-foreground">{tier.period}</span>
+                  <span className="ms-1 text-muted-foreground">
+                    {tier.period}
+                  </span>
                 ) : null}
               </p>
+              {/* A long label wraps inside the button rather than spilling out of its column. */}
               <Button
                 asChild
                 size="lg"
                 variant={tier.highlighted ? "default" : "outline"}
-                className="w-full md:w-auto"
+                className="h-auto min-h-12 w-full whitespace-normal py-3 text-center md:w-auto lg:max-w-full"
               >
                 <Link href={tier.cta.href}>
                   {tier.cta.label}

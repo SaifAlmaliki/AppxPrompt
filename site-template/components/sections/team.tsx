@@ -70,8 +70,11 @@ function Team({
               <div
                 className={cn(
                   "flex min-w-0 flex-col gap-1",
-                  lead && "gap-3 md:col-span-7",
-                  lead && !member.image && "md:col-start-1",
+                  lead && "gap-3",
+                  lead &&
+                    (member.image
+                      ? "md:col-span-7"
+                      : "max-w-prose md:col-span-12"),
                 )}
               >
                 <ItemHeading

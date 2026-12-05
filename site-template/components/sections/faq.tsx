@@ -30,7 +30,7 @@ function Faq({ id, title, items, headingLevel = 2 }: FaqProps) {
       <Accordion
         type="single"
         collapsible
-        className="min-w-0 border-border border-t md:col-span-8"
+        className="min-w-0 border-border border-y md:col-span-8"
       >
         {items.map((item) => (
           <AccordionItem key={item.question} value={item.question}>
