@@ -132,8 +132,8 @@ describe("the VM's start", () => {
     await startRunning(t)
     const handle = [...t.handles.values()][0]
     expect(handle.writes.flat()).toEqual([
-      { path: "site/app/page.tsx", content: "page" },
-      { path: "site/components/hero.tsx", content: "hero" },
+      { path: "/vercel/sandbox/site/app/page.tsx", content: "page" },
+      { path: "/vercel/sandbox/site/components/hero.tsx", content: "hero" },
     ])
     expect(handle.runArgs).toMatchObject({ cmd: "node", args: ["site/appx/launcher.mjs"], detached: true })
   })
@@ -213,7 +213,7 @@ describe("sync", () => {
       { path: "app\\page.tsx", content: "x" },
     ])
     expect(ok).toBe(true)
-    expect(handle.writes.slice(before).flat()).toEqual([{ path: "site/app/about/page.tsx", content: "about" }])
+    expect(handle.writes.slice(before).flat()).toEqual([{ path: "/vercel/sandbox/site/app/about/page.tsx", content: "about" }])
   })
 
   it("answers false once the VM's session has run out", async () => {

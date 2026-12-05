@@ -12,7 +12,7 @@ import type { SiteSandboxState, SiteSandboxStore } from "@/lib/site-sandbox/stat
 import { createSitePreviewToken, siteInternalSecret, sitePreviewEnterUrl, sitePreviewSecret } from "@/lib/site-sandbox/token"
 
 const INTERNAL_HEADER = "x-appxprompt-internal"
-/** The VM's default directory. The snapshot has the template in `site/` under it, so file paths and the launcher are relative to it. */
+/** Where the snapshot has the template, in `site/`. File writes and the launcher's cwd are under it. */
 const SANDBOX_HOME = "/vercel/sandbox"
 const SITE_PREFIX = "site/"
 /** A session ending this soon is treated as over. */
@@ -62,11 +62,14 @@ const sleepFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resol
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-/** The project's files as the VM's paths, leaving out any path a site may not have. */
+/**
+ * The project's files as the VM's paths, leaving out any path a site may not have. Absolute, because a VM started
+ * from the snapshot resolves relative writes against /vercel rather than SANDBOX_HOME.
+ */
 function siteWrites(files: SiteFile[]) {
   return files
     .filter((file) => isSafeSitePath(file.path))
-    .map((file) => ({ path: `${SITE_PREFIX}${file.path}`, content: Buffer.from(file.content) }))
+    .map((file) => ({ path: `${SANDBOX_HOME}/${SITE_PREFIX}${file.path}`, content: Buffer.from(file.content) }))
 }
 
 export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
