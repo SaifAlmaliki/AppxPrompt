@@ -216,12 +216,12 @@ describe("route-group layouts", () => {
     expect(none.recorded.header).not.toHaveProperty("cta")
   })
 
+  const NOT_CTA = ["/books", "/bookshop", "/bookkeeping", "/contacts"]
   it.each([
-    [["/books", "/contacts", "/bookshop", "/book"], "/book"],
-    [["/books", "/book-now"], "/book-now"],
-    [["/contacts", "/contact/form"], "/contact/form"],
-    [["/contact-us"], "/contact-us"],
-    [["/books", "/contacts", "/bookshop", "/booking"], undefined],
+    ...["/book", "/book-now", "/booking", "/bookings", "/contact", "/contact-us", "/contact/form"].map(
+      (path): [string[], string | undefined] => [[...NOT_CTA, path], path],
+    ),
+    [NOT_CTA, undefined] as [string[], string | undefined],
   ])("chooses the call to action from %j as %s", (paths, chosen) => {
     const header = paths.map((path) => ({ label: `Go ${path}`, path }))
     const { recorded } = render({ ...plan, navigation: { ...plan.navigation, header } }, "app/(marketing)/layout.tsx")

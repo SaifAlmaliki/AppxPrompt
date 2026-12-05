@@ -119,7 +119,7 @@ const MAIN = `<main id="main" tabIndex={-1} className="flex-1 outline-none">
       </main>`
 
 function siteHeader(shell: Shell): string {
-  const cta = shell.header.findIndex((link) => /^\/(?:book|contact)(?:[-/]|$)/.test(link.path))
+  const cta = shell.header.findIndex((link) => /^\/(?:book(?:ings?)?|contact)(?:[-/]|$)/.test(link.path))
   const props = [
     "siteName={siteConfig.name}",
     linksProp(shell.header, "header"),
