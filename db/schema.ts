@@ -250,6 +250,62 @@ export const projectSandboxes = pgTable("project_sandboxes", {
     .$onUpdate(() => new Date()),
 });
 
+/** One file of a website project's source, by its path from the site's root. */
+export const siteFiles = pgTable(
+  "site_files",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    content: text("content").notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .notNull()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [primaryKey({ columns: [table.projectId, table.path] })]
+);
+
+/** The sandbox a website project's live preview runs in, and how long it has run today. */
+export const siteSandboxes = pgTable(
+  "site_sandboxes",
+  {
+    projectId: uuid("project_id")
+      .primaryKey()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sandboxId: text("sandbox_id"),
+    domain: text("domain"),
+    startingUntil: timestamp("starting_until"),
+    sessionStartedAt: timestamp("session_started_at"),
+    deadlineAt: timestamp("deadline_at"),
+    /** The UTC day `usageMs` counts, as YYYY-MM-DD. */
+    usageDay: text("usage_day"),
+    usageMs: integer("usage_ms").default(0).notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .notNull()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [index("site_sandboxes_deadline_at_idx").on(table.deadlineAt)]
+);
+
+/** How long a person's website previews have run on one UTC day (YYYY-MM-DD), across all their projects. */
+export const sitePreviewUsage = pgTable(
+  "site_preview_usage",
+  {
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    day: text("day").notNull(),
+    usageMs: integer("usage_ms").default(0).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.day] })]
+);
+
 export const buildStatus = pgEnum("build_status", ["active", "finished"]);
 
 /** One build of a project's screens, run by CloudHike Jobs one step at a time. */
@@ -537,6 +593,7 @@ export type Screen = typeof screens.$inferSelect;
 export type ServerRoute = typeof serverRoutes.$inferSelect;
 export type ServerRouteCall = typeof serverRouteCalls.$inferSelect;
 export type ProjectSandbox = typeof projectSandboxes.$inferSelect;
+export type SiteSandbox = typeof siteSandboxes.$inferSelect;
 export type ProjectBackend = typeof projectBackends.$inferSelect;
 export type ProjectService = typeof projectServices.$inferSelect;
 export type ProjectPublishing = typeof projectPublishing.$inferSelect;

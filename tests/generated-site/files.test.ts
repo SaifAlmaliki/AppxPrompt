@@ -1,0 +1,89 @@
+import { describe, expect, it, vi } from "vitest"
+
+const state = vi.hoisted(() => ({ inserts: 0 }))
+
+vi.mock("@/db", () => ({
+  siteFiles: { projectId: "projectId", path: "path", content: "content" },
+  db: {
+    insert: () => {
+      state.inserts++
+      return { values: () => ({ onConflictDoUpdate: async () => {} }) }
+    },
+  },
+}))
+
+import { isSafeSitePath, siteFilesSignature, TEMPLATE_OWNED, type SiteFile } from "@/lib/generated-site/files"
+import { putSiteFiles, UnsafeSitePathError } from "@/lib/generated-site/store"
+
+describe("isSafeSitePath", () => {
+  it.each(["app/(marketing)/page.tsx", "components/site-header.tsx", "app/(marketing)/about/page.tsx", "public/logo.svg"])(
+    "accepts %s",
+    (p) => expect(isSafeSitePath(p)).toBe(true),
+  )
+
+  it.each([
+    "../x.ts",
+    "/etc/passwd",
+    "app/../proxy.ts",
+    "proxy.ts",
+    "appx/launcher.mjs",
+    "package.json",
+    "next.config.ts",
+    "node_modules/x/index.ts",
+    ".next/x",
+    "app\\page.tsx",
+    "app/page.exe",
+    "app/\u0000.ts",
+    "./app/page.tsx",
+    "secrets/x.ts",
+    "a".repeat(201) + ".ts",
+  ])("refuses %s", (p) => expect(isSafeSitePath(p)).toBe(false))
+
+  it("refuses empty, dot and empty segments and paths over 200 characters", () => {
+    for (const p of ["", "app", "app//page.tsx", "app/./page.tsx", "app/.env.ts", "app/page.tsx/", "app/\u007f.ts", "app/\n.ts"]) {
+      expect(isSafeSitePath(p), p).toBe(false)
+    }
+    const max = "app/" + "a".repeat(200 - "app/".length - ".ts".length) + ".ts"
+    expect(max.length).toBe(200)
+    expect(isSafeSitePath(max)).toBe(true)
+    expect(isSafeSitePath("app/a" + max.slice(4))).toBe(false)
+  })
+
+  it("lists the template's own files and directories", () => {
+    expect(TEMPLATE_OWNED).toEqual(
+      expect.arrayContaining(["proxy.ts", "next.config.ts", "package.json", "package-lock.json", "tsconfig.json", "postcss.config.mjs", "next-env.d.ts", "appx/", "node_modules/", ".next/"]),
+    )
+  })
+})
+
+describe("siteFilesSignature", () => {
+  const a: SiteFile = { path: "app/layout.tsx", content: "export default 1" }
+  const b: SiteFile = { path: "app/(marketing)/page.tsx", content: "export default 2" }
+
+  it("doesn't depend on order, but does on content", () => {
+    expect(siteFilesSignature([a, b])).toBe(siteFilesSignature([b, a]))
+    expect(siteFilesSignature([a])).not.toBe(siteFilesSignature([{ ...a, content: a.content + " " }]))
+  })
+
+  it("keeps path and content apart", () => {
+    expect(siteFilesSignature([{ path: "app/a.ts", content: "bc" }])).not.toBe(siteFilesSignature([{ path: "app/ab.ts", content: "c" }]))
+    expect(siteFilesSignature([a])).toMatch(/^[0-9a-f]{64}$/)
+  })
+})
+
+describe("putSiteFiles", () => {
+  it("refuses an unsafe path before writing anything", async () => {
+    const files = [
+      { path: "app/layout.tsx", content: "" },
+      { path: "proxy.ts", content: "" },
+    ]
+    await expect(putSiteFiles("p1", files)).rejects.toBeInstanceOf(UnsafeSitePathError)
+    await expect(putSiteFiles("p1", files)).rejects.toThrow("proxy.ts")
+    expect(state.inserts).toBe(0)
+  })
+
+  it("writes safe files", async () => {
+    await putSiteFiles("p1", [{ path: "app/layout.tsx", content: "" }])
+    expect(state.inserts).toBe(1)
+  })
+})

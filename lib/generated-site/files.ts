@@ -1,0 +1,47 @@
+// What a website project's own files may be, and a fingerprint of a set of them.
+
+import { createHash } from "node:crypto"
+
+export type SiteFile = { path: string; content: string }
+
+/** The site template's files, which a project's files never replace. An entry ending in `/` covers everything under it. */
+export const TEMPLATE_OWNED: readonly string[] = [
+  "proxy.ts",
+  "next.config.ts",
+  "package.json",
+  "package-lock.json",
+  "tsconfig.json",
+  "postcss.config.mjs",
+  "next-env.d.ts",
+  "appx/",
+  "node_modules/",
+  ".next/",
+]
+
+const MAX_PATH_LENGTH = 200
+const EXTENSIONS = [".ts", ".tsx", ".css", ".json", ".md", ".svg", ".txt"]
+const ROOTS = ["app", "components", "lib", "server", "public", "data"]
+
+function isTemplateOwned(path: string): boolean {
+  return TEMPLATE_OWNED.some((owned) => (owned.endsWith("/") ? path.startsWith(owned) : path === owned))
+}
+
+/** A relative POSIX path under one of the site's source folders, with a known extension, that the template doesn't own. */
+export function isSafeSitePath(path: string): boolean {
+  if (typeof path !== "string" || path.length === 0 || path.length > MAX_PATH_LENGTH) return false
+  if (/[\u0000-\u001f\u007f\\]/.test(path)) return false
+  const segments = path.split("/")
+  if (segments.length < 2) return false
+  if (segments.some((segment) => segment === "" || segment.startsWith("."))) return false
+  if (!ROOTS.includes(segments[0])) return false
+  if (!EXTENSIONS.some((extension) => path.endsWith(extension))) return false
+  return !isTemplateOwned(path)
+}
+
+/** The same for the same files in any order, and different when any path or content changes. */
+export function siteFilesSignature(files: SiteFile[]): string {
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const hash = createHash("sha256")
+  for (const file of sorted) hash.update(`${file.path}\0${file.content}\0`)
+  return hash.digest("hex")
+}
