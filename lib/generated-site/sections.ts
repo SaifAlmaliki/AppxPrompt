@@ -310,4 +310,22 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
       'Photos of the place or the work. "grid" crops them to squares, and with five or more the first is twice the size, so lead with the best photo; "masonry" flows them through columns at their own shapes, for mixed portrait and landscape work (portfolios, interiors, food). Every image needs real alt text.',
     props: '{ id?: string; title: string; images: SectionImage[]; variant?: "grid" | "masonry"; headingLevel?: HeadingLevel }',
   },
+  {
+    name: "BookingWidget",
+    file: section("booking-widget"),
+    purpose:
+      'The booking form for an appointment business: services as a list of choices with their price and length, a calendar from today (or the "yyyy-MM-dd" today prop) to maxDays ahead (default 60) with closedWeekdays (0 = Sunday) shut, the day\'s times ("HH:mm") as toggle buttons with taken[date] ones disabled and named labels.taken, then name, email, phone and notes. labels.required is both the hidden word after each required group\'s name and the message under a missing answer, so make it "Required" in the site\'s language. Dates, times and the calendar follow <html lang dir>. onSubmit gets a BookingRequest = { serviceId; date (yyyy-MM-dd); time (HH:mm); name; email; phone?; notes?; idempotencyKey } and must return a promise: reject it to show labels.error and keep what was entered. It is a function, so pass it from a client component or as a Server Function. The widget only collects input; the server re-checks the slot, drops repeats by idempotencyKey and rate-limits.',
+    props:
+      "{ title: string; services: { id: string; name: string; duration?: string; price?: string }[]; times: string[]; taken?: Record<string, string[]>; today?: string; maxDays?: number; closedWeekdays?: number[]; onSubmit: (booking: BookingRequest) => Promise<void>; labels: { service: string; date: string; time: string; name: string; email: string; phone: string; notes: string; submit: string; submitting: string; success: string; error: string; taken: string; required: string; noTimes: string }; headingLevel?: HeadingLevel }",
+    client: true,
+  },
+  {
+    name: "ContactSection",
+    file: section("contact-section"),
+    purpose:
+      "The contact page's section: the heading and lede with the details in an <address> (address line breaks kept, the phone and email as links, opening hours as lines) beside a name, email and message form. onSubmit gets a ContactRequest = { name; email; message; website } and must return a promise: reject it to show labels.error and keep the message. website is a honeypot that people never see; the server must drop any message where it isn't empty. Like BookingWidget's, onSubmit is a function, so pass it from a client component or as a Server Function.",
+    props:
+      "{ title: string; lede?: string; details?: { address?: string; phone?: string; email?: string; hours?: string[] }; onSubmit: (message: ContactRequest) => Promise<void>; labels: { name: string; email: string; message: string; submit: string; submitting: string; success: string; error: string }; headingLevel?: HeadingLevel }",
+    client: true,
+  },
 ]

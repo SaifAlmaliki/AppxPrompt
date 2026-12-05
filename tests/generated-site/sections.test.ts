@@ -21,9 +21,9 @@ const files = readdirSync(DIR)
 const read = (name: string) => readFileSync(join(DIR, name), "utf8")
 const isClient = (code: string) => code.startsWith('"use client"')
 
-/** Files in the folder that aren't sections themselves: shared types and the header's client parts. */
-const HELPERS = ["types.ts", "nav-links.tsx", "mobile-nav.tsx"]
-const CLIENT_HELPERS = ["nav-links.tsx", "mobile-nav.tsx"]
+/** Files in the folder that aren't sections themselves: shared types, the header's and the forms' client parts. */
+const HELPERS = ["types.ts", "nav-links.tsx", "mobile-nav.tsx", "form-parts.tsx"]
+const CLIENT_HELPERS = ["nav-links.tsx", "mobile-nav.tsx", "form-parts.tsx"]
 
 const importAllowed = (spec: string) =>
   spec.startsWith("./") || spec === "@/lib/utils" || spec.startsWith("@/components/") || isAllowedSiteImport(spec)
@@ -203,6 +203,24 @@ describe("the section library's folder", () => {
     const code = read("nav-links.tsx")
     expect(code).toMatch(/usePathname\(\)/)
     expect(code).toMatch(/aria-current=/)
+  })
+
+  it("builds the forms on the kit, with the calendar's direction from the page and a hidden honeypot", () => {
+    const booking = read("booking-widget.tsx")
+    const contact = read("contact-section.tsx")
+    for (const code of [booking, contact]) {
+      expect(code).toMatch(/from "@\/components\/ui\/field"/)
+      expect(code).toMatch(/<FormStatus\b/)
+      expect(code).toMatch(/<SubmitButton\b/)
+    }
+    expect(booking).toMatch(/from "@\/components\/ui\/calendar"/)
+    expect(booking).toMatch(/dir=\{locale\.dir\}/)
+    expect(booking).toMatch(/crypto\.randomUUID\(\)/)
+    expect(booking).toMatch(/aria-pressed=\{/)
+    expect(read("form-parts.tsx")).toMatch(/document\.documentElement/)
+    expect(read("form-parts.tsx")).toMatch(/role="status"/)
+    const trap = /<input\b[^>]*name="website"[^>]*>/.exec(contact)?.[0] ?? ""
+    for (const attribute of ["tabIndex={-1}", 'autoComplete="off"', 'aria-hidden="true"']) expect(trap).toContain(attribute)
   })
 
   it("starts-aligns the heroes, centring only the statement hero and only from md: up", () => {
