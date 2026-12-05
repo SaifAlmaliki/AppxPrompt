@@ -159,6 +159,14 @@ export const UI_KIT: SiteLibraryEntry[] = [
     client: true,
   },
   {
+    name: "CalendarDayButton",
+    file: ui("calendar"),
+    purpose:
+      "The Calendar's own day button. Only for wrapping it through components={{ DayButton }} to add an attribute, e.g. aria-describedby pointing at a date error; define the wrapper once, outside render, so the days aren't remounted.",
+    props: "DayButtonProps from react-day-picker (day, modifiers and the <button> props)",
+    client: true,
+  },
+  {
     name: "SectionHeading",
     file: ui("section-heading"),
     purpose: "A section's eyebrow, title (in the title size) and lede.",

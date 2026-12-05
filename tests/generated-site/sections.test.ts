@@ -231,11 +231,18 @@ describe("the section library's folder", () => {
       const code = read(name)
       expect(code, name).toMatch(/<form\b[^>]*\bnoValidate\b/)
       expect(code, name).toMatch(/textFieldProblems\(/)
-      expect(code, name).toMatch(/focusFirstProblem\(/)
-      // Focus moving to the first problem announces it; an alert per field would talk over it.
-      expect(code, name).toMatch(/announce=\{false\}/)
-      expect(code, name).not.toMatch(/role="alert"/)
+      expect(code, name).toMatch(/showProblems\(/)
+      // Focus moving to the first problem announces it; an alert per field would talk over it. Only a field that
+      // can't take focus, or already has it, speaks up as an alert.
+      expect(code, name).toMatch(/announce=\{announced === "email"\}/)
+      expect(code, name).not.toMatch(/role="alert"|announce=\{true\}/)
+      // Nothing can be sent before hydration, and a form without JavaScript never puts the details in the URL.
+      expect(code, name).toMatch(/<form\b[^>]*\bmethod="post"/)
+      expect(code, name).not.toMatch(/<form\b[^>]*\baction=/)
+      expect(code, name).toMatch(/ready=\{mounted\}/)
     }
+    expect(parts).toMatch(/flushSync\(/)
+    expect(parts).toMatch(/document\.activeElement/)
     for (const name of ["BookingWidget", "ContactSection"]) {
       const props = SECTION_LIBRARY.find((e) => e.name === name)!.props
       expect(props, name).toContain("required: string; invalidEmail: string")
@@ -252,6 +259,19 @@ describe("the section library's folder", () => {
     const frame = /<div\b[^>]*data-slot="booking-calendar"[^>]*>/.exec(code)?.[0] ?? ""
     expect(frame).toMatch(/sm:rounded-lg sm:border sm:border-border sm:bg-surface sm:p-2/)
     expect(frame).not.toMatch(/(?<![\w:-])(?:p-\d|border|rounded-lg)(?![\w-])/)
+    // 40 px days with no padding below sm (7 × 40 = 280 px), the kit's 44 px days and p-1 from sm.
+    expect(code).toContain('className="p-0 [--cell-size:--spacing(10)] sm:p-1 sm:[--cell-size:--spacing(11)]"')
+    expect(code).toContain('className="h-85 w-70 max-w-full sm:h-94 sm:w-79"')
+    expect(readFileSync("site-template/components/ui/calendar.tsx", "utf8")).toContain("[--cell-size:--spacing(11)]")
+  })
+
+  it("puts the date error on the focused day, through the kit's own day button", () => {
+    expect(exportedNames("site-template/components/ui/calendar.tsx")).toEqual(
+      expect.arrayContaining(["Calendar", "CalendarDayButton"]),
+    )
+    const code = read("booking-widget.tsx")
+    expect(code).toMatch(/<CalendarDayButton \{\.\.\.props\} aria-describedby=\{/)
+    expect(code).toMatch(/button\[data-day\]\[tabindex="0"\]/)
   })
 
   it("tells the model the server refuses a reused idempotency key with different details", () => {

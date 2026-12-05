@@ -1,10 +1,18 @@
 "use client";
 
 import { addDays, format, max, parseISO, startOfDay } from "date-fns";
-import { type FormEvent, useId, useRef, useState } from "react";
+import {
+  createContext,
+  type FormEvent,
+  useContext,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import type { DayButtonProps } from "react-day-picker";
 
 import { Button } from "@/components/ui/button";
-import { Calendar } from "@/components/ui/calendar";
+import { Calendar, CalendarDayButton } from "@/components/ui/calendar";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { SectionHeading } from "@/components/ui/section-heading";
@@ -15,7 +23,6 @@ import { cn } from "@/lib/utils";
 import {
   type FieldProblems,
   FormStatus,
-  focusFirstProblem,
   pageLocale,
   problemMessage,
   SubmitButton,
@@ -185,6 +192,17 @@ function RequiredMark({ label }: { label: string }) {
 }
 
 const LEGEND = "mb-4 flex items-center gap-2 font-display text-xl";
+
+/** The date error's id while there is one, for the day buttons to be described by. */
+const DateErrorContext = createContext<string | undefined>(undefined);
+
+/** The kit's day button, described by the date error; defined once so the days never remount. */
+function DescribedDayButton(props: DayButtonProps) {
+  const describedBy = useContext(DateErrorContext);
+  return <CalendarDayButton {...props} aria-describedby={describedBy} />;
+}
+
+const DAY_COMPONENTS = { DayButton: DescribedDayButton };
 const GROUP_ERROR = "mt-3 font-medium text-danger text-sm";
 
 /**
@@ -214,7 +232,8 @@ function BookingWidget({
   const [serviceId, setServiceId] = useState(onlyService);
   const [date, setDate] = useState<Date>();
   const [time, setTime] = useState("");
-  const { problems, setProblems, clear } = useFieldProblems<BookingField>();
+  const { problems, announced, clear, showProblems } =
+    useFieldProblems<BookingField>();
   const [booked, setBooked] = useState("");
   // One key per booking, kept across retries so the server can drop a repeat; replaced only once one goes through.
   // The server must refuse a repeated key whose details differ (409 conflict); only an identical repeat returns the
@@ -254,21 +273,30 @@ function BookingWidget({
     if (taken[day]?.includes(time) || isPast(day, time)) setTime("");
   };
 
+  /** The calendar's own focus target (the selected day, else today, else the first open day), as arrow keys use. */
+  const dayTarget = () =>
+    calendarRef.current?.querySelector<HTMLButtonElement>(
+      'button[data-day][tabindex="0"]',
+    ) ??
+    calendarRef.current?.querySelector<HTMLButtonElement>(
+      "button[data-day]:not(:disabled)",
+    ) ??
+    null;
+
   const groupTarget = (field: BookingField) => {
-    if (field === "date")
-      return calendarRef.current?.querySelector<HTMLButtonElement>(
-        "button[data-day]:not(:disabled)",
-      );
+    if (field === "date") return dayTarget();
     if (field === "time")
-      return timesRef.current?.querySelector<HTMLButtonElement>(
-        "button:not(:disabled)",
+      return (
+        timesRef.current?.querySelector<HTMLButtonElement>(
+          "button:not(:disabled)",
+        ) ?? null
       );
     return undefined;
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (state === "sending") return;
+    if (!mounted || state === "sending") return;
     const form = event.currentTarget;
     const found: FieldProblems<BookingField> = textFieldProblems(form, [
       "name",
@@ -277,11 +305,12 @@ function BookingWidget({
     if (!service) found.service = "required";
     if (!date) found.date = "required";
     if (!time) found.time = "required";
-    setProblems(found);
-    if (Object.keys(found).length > 0 || !date) {
-      focusFirstProblem(form, FIELD_ORDER, found, groupTarget);
-      return;
-    }
+    const shown = showProblems(form, found, FIELD_ORDER, {
+      target: groupTarget,
+      // A day with no times left: the visitor needs another day.
+      fallback: (field) => (field === "time" ? dayTarget() : null),
+    });
+    if (shown || !date) return;
 
     const data = new FormData(form);
     const text = (name: string) => String(data.get(name) ?? "").trim();
@@ -321,6 +350,7 @@ function BookingWidget({
     <section className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24">
       <SectionHeading title={title} level={headingLevel} />
       <form
+        method="post"
         noValidate
         onSubmit={handleSubmit}
         className="grid gap-10 lg:grid-cols-12 lg:gap-12"
@@ -374,7 +404,11 @@ function BookingWidget({
               ))}
             </ul>
             {problems.service ? (
-              <p id={errorId("service")} className={GROUP_ERROR}>
+              <p
+                id={errorId("service")}
+                role={announced === "service" ? "alert" : undefined}
+                className={GROUP_ERROR}
+              >
                 {labels.required}
               </p>
             ) : null}
@@ -392,34 +426,43 @@ function BookingWidget({
                 className="w-fit max-w-full sm:rounded-lg sm:border sm:border-border sm:bg-surface sm:p-2"
               >
                 {locale && first && last ? (
-                  <Calendar
-                    mode="single"
-                    required
-                    selected={date}
-                    onSelect={chooseDate}
-                    dir={locale.dir}
-                    lang={locale.lang}
-                    today={first}
-                    defaultMonth={date ?? first}
-                    startMonth={first}
-                    endMonth={last}
-                    disabled={[
-                      { before: first },
-                      { after: last },
-                      { dayOfWeek: closedWeekdays },
-                    ]}
-                    fixedWeeks
-                    weekStartsOn={firstWeekday(locale.lang)}
-                    formatters={formats.formatters}
-                    labels={formats.labels}
-                  />
+                  <DateErrorContext value={errorId("date")}>
+                    <Calendar
+                      // 40 px days and no padding fit a 280 px column (a 320 px phone); the kit's 44 px from sm.
+                      className="p-0 [--cell-size:--spacing(10)] sm:p-1 sm:[--cell-size:--spacing(11)]"
+                      components={DAY_COMPONENTS}
+                      mode="single"
+                      required
+                      selected={date}
+                      onSelect={chooseDate}
+                      dir={locale.dir}
+                      lang={locale.lang}
+                      today={first}
+                      defaultMonth={date ?? first}
+                      startMonth={first}
+                      endMonth={last}
+                      disabled={[
+                        { before: first },
+                        { after: last },
+                        { dayOfWeek: closedWeekdays },
+                      ]}
+                      fixedWeeks
+                      weekStartsOn={firstWeekday(locale.lang)}
+                      formatters={formats.formatters}
+                      labels={formats.labels}
+                    />
+                  </DateErrorContext>
                 ) : (
                   // Holds the calendar's place until the browser knows the page's language and today's date.
-                  <Skeleton className="h-94 w-79 max-w-full" />
+                  <Skeleton className="h-85 w-70 max-w-full sm:h-94 sm:w-79" />
                 )}
               </div>
               {problems.date ? (
-                <p id={errorId("date")} className={GROUP_ERROR}>
+                <p
+                  id={errorId("date")}
+                  role={announced === "date" ? "alert" : undefined}
+                  className={GROUP_ERROR}
+                >
                   {labels.required}
                 </p>
               ) : null}
@@ -469,7 +512,11 @@ function BookingWidget({
                 )}
               </div>
               {problems.time ? (
-                <p id={errorId("time")} className={GROUP_ERROR}>
+                <p
+                  id={errorId("time")}
+                  role={announced === "time" ? "alert" : undefined}
+                  className={GROUP_ERROR}
+                >
                   {labels.required}
                 </p>
               ) : null}
@@ -483,7 +530,7 @@ function BookingWidget({
               id={`${id}-name`}
               label={labels.name}
               required
-              announce={false}
+              announce={announced === "name"}
               error={problemMessage(problems.name, labels)}
             >
               {(control) => (
@@ -499,7 +546,7 @@ function BookingWidget({
               id={`${id}-email`}
               label={labels.email}
               required
-              announce={false}
+              announce={announced === "email"}
               error={problemMessage(problems.email, labels)}
             >
               {(control) => (
@@ -536,6 +583,7 @@ function BookingWidget({
               </p>
               <SubmitButton
                 state={state}
+                ready={mounted}
                 label={labels.submit}
                 pendingLabel={labels.submitting}
               />

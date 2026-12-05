@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import type * as React from "react";
 import { useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -63,27 +64,25 @@ function textFieldProblems<F extends string>(
   return problems;
 }
 
-/**
- * Moves focus to the first field in `order` that has a problem, which reads out its label, its invalid state and the
- * error it's described by. `target` names the element to focus for a field that isn't a named control, such as a
- * group of buttons; otherwise it's the first control with that name.
- */
-function focusFirstProblem<F extends string>(
-  form: HTMLFormElement,
-  order: readonly F[],
-  problems: FieldProblems<F>,
-  target?: (name: F) => HTMLElement | null | undefined,
-): void {
-  const first = order.find((name) => problems[name]);
-  if (first === undefined) return;
-  const element =
-    target?.(first) ?? form.querySelector<HTMLElement>(`[name="${first}"]`);
-  element?.focus();
-}
+type ShowOptions<F extends string> = {
+  /**
+   * The element to focus for a field: undefined for the first control with its name, null when there's nothing to
+   * focus (a group with no choices left).
+   */
+  target?: (name: F) => HTMLElement | null | undefined;
+  /** Where focus goes instead when a field has nothing to focus, such as the day picker for a day with no times. */
+  fallback?: (name: F) => HTMLElement | null | undefined;
+};
 
-/** A form's problems by field, with a way to clear one as soon as it's answered. */
+/**
+ * A form's problems by field. Errors carry no live role: moving focus to the first problem reads its label, its invalid
+ * state and its error once, where an alert per field would talk over each other. The one exception is `announced`,
+ * the first problem when focus can't move to it (it already has focus, as after Enter in the field, or it has nothing
+ * to focus); that field's error renders as an alert, freshly inserted so it's read every time.
+ */
 function useFieldProblems<F extends string>() {
   const [problems, setProblems] = useState<FieldProblems<F>>({});
+  const [announced, setAnnounced] = useState<F>();
   const clear = (name: F) =>
     setProblems((current) => {
       if (!current[name]) return current;
@@ -91,7 +90,40 @@ function useFieldProblems<F extends string>() {
       delete next[name];
       return next;
     });
-  return { problems, setProblems, clear };
+
+  /** Shows `found` and takes the visitor to the first problem in `order`. Returns whether there was one. */
+  const showProblems = (
+    form: HTMLFormElement,
+    found: FieldProblems<F>,
+    order: readonly F[],
+    { target, fallback }: ShowOptions<F> = {},
+  ): boolean => {
+    const first = order.find((name) => found[name]);
+    if (first === undefined) {
+      setProblems({});
+      setAnnounced(undefined);
+      return false;
+    }
+    const own = target?.(first);
+    const element =
+      own === undefined
+        ? form.querySelector<HTMLElement>(`[name="${first}"]`)
+        : own;
+    const speak = !element || element === document.activeElement;
+    // Take the error away first so the alert is a new node, which screen readers read again.
+    if (speak) flushSync(() => setProblems({}));
+    // Rendered before focus moves, so the focused control's description already holds its error.
+    flushSync(() => {
+      setProblems(found);
+      setAnnounced(speak ? first : undefined);
+    });
+    const destination = element ?? fallback?.(first);
+    if (destination && destination !== document.activeElement)
+      destination.focus();
+    return true;
+  };
+
+  return { problems, announced, clear, showProblems };
 }
 
 /** The message for a problem, in the site's words. */
@@ -130,16 +162,21 @@ function useSubmission<T>(send: (value: T) => Promise<void>) {
 }
 
 /**
- * The form's submit button. While sending it stays focusable but aria-disabled (a disabled button would drop the
- * keyboard focus), and swaps to the pending label; both labels share one grid cell so the button never changes width.
+ * The form's submit button. Until the page hydrates it is disabled outright, since the form can't be checked or sent
+ * yet and a disabled default button also stops Enter submitting it natively. While sending it stays focusable but
+ * aria-disabled (a disabled button would drop the keyboard focus), and swaps to the pending label; both labels share
+ * one grid cell so the button never changes width.
  */
 function SubmitButton({
   state,
+  ready,
   label,
   pendingLabel,
   className,
 }: {
   state: SubmitState;
+  /** Whether the page has hydrated, so the form's own submit handler is in place. */
+  ready: boolean;
   label: string;
   pendingLabel: string;
   className?: string;
@@ -149,7 +186,8 @@ function SubmitButton({
     <Button
       type="submit"
       size="lg"
-      aria-disabled={pending || undefined}
+      disabled={!ready || undefined}
+      aria-disabled={pending || !ready || undefined}
       className={cn("w-full sm:w-auto", className)}
     >
       <span className="grid">
@@ -219,7 +257,6 @@ export {
   type FieldProblem,
   type FieldProblems,
   FormStatus,
-  focusFirstProblem,
   pageLocale,
   problemMessage,
   SubmitButton,

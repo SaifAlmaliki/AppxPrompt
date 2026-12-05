@@ -11,11 +11,11 @@ import { cn } from "@/lib/utils";
 
 import {
   FormStatus,
-  focusFirstProblem,
   problemMessage,
   SubmitButton,
   textFieldProblems,
   useFieldProblems,
+  useMounted,
   useSubmission,
 } from "./form-parts";
 import type { HeadingLevel } from "./types";
@@ -74,7 +74,9 @@ function ContactSection({
 }: ContactSectionProps) {
   const id = useId();
   const { state, submit } = useSubmission(onSubmit);
-  const { problems, setProblems, clear } = useFieldProblems<ContactField>();
+  const mounted = useMounted();
+  const { problems, announced, clear, showProblems } =
+    useFieldProblems<ContactField>();
   const hasDetails = Boolean(
     details?.address ||
       details?.phone ||
@@ -84,14 +86,9 @@ function ContactSection({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (state === "sending") return;
+    if (!mounted || state === "sending") return;
     const form = event.currentTarget;
-    const found = textFieldProblems(form, FIELDS);
-    setProblems(found);
-    if (Object.keys(found).length > 0) {
-      focusFirstProblem(form, FIELDS, found);
-      return;
-    }
+    if (showProblems(form, textFieldProblems(form, FIELDS), FIELDS)) return;
     const data = new FormData(form);
     const text = (name: string) => String(data.get(name) ?? "").trim();
     const sent = await submit({
@@ -156,6 +153,7 @@ function ContactSection({
       </div>
 
       <form
+        method="post"
         noValidate
         onSubmit={handleSubmit}
         className="flex min-w-0 flex-col gap-6 rounded-lg border border-border bg-surface p-6 md:p-8 lg:col-span-7"
@@ -165,7 +163,7 @@ function ContactSection({
             id={`${id}-name`}
             label={labels.name}
             required
-            announce={false}
+            announce={announced === "name"}
             error={problemMessage(problems.name, labels)}
           >
             {(control) => (
@@ -181,7 +179,7 @@ function ContactSection({
             id={`${id}-email`}
             label={labels.email}
             required
-            announce={false}
+            announce={announced === "email"}
             error={problemMessage(problems.email, labels)}
           >
             {(control) => (
@@ -199,7 +197,7 @@ function ContactSection({
           id={`${id}-message`}
           label={labels.message}
           required
-          announce={false}
+          announce={announced === "message"}
           error={problemMessage(problems.message, labels)}
         >
           {(control) => (
@@ -224,6 +222,7 @@ function ContactSection({
         <div className="flex flex-col gap-4">
           <SubmitButton
             state={state}
+            ready={mounted}
             label={labels.submit}
             pendingLabel={labels.submitting}
             className="sm:self-start"

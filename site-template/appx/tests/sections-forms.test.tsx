@@ -233,25 +233,92 @@ describe("BookingWidget", () => {
     expect(summary?.textContent).toContain("Assessment")
   })
 
-  it("frames the calendar only from sm up, so it fits a 320 px column", async () => {
+  it("fits the calendar in a 280 px column below sm (40 px days, no frame) and frames it with 44 px days from sm", async () => {
     const { renderToStaticMarkup } = await import("react-dom/server")
     const server = renderToStaticMarkup(<BookingWidget {...bookingProps()} />)
-    const frame = /<div\b[^>]*data-slot="booking-calendar"[^>]*>/.exec(server)?.[0] ?? ""
-    const classes = /class="([^"]*)"/.exec(frame)?.[1].split(" ") ?? []
-    expect(classes).toEqual(expect.arrayContaining(["sm:rounded-lg", "sm:border", "sm:p-2"]))
-    expect(classes).not.toEqual(expect.arrayContaining(["border"]))
-    expect(classes.filter((c) => /^p-|^rounded/.test(c))).toEqual([])
-    // Before hydration a placeholder holds the calendar's exact size: 7 days of 44 px plus its p-1 (316 px = w-79), and
-    // the 44 px caption, a gap-4, the 20 px weekday row and 6 fixed weeks of mt-1 + 44 px, plus p-1 (376 px = h-94).
-    expect(server).toMatch(
-      /data-slot="skeleton"[^>]*class="[^"]*\bh-94\b[^"]*\bw-79\b|class="[^"]*\bh-94\b[^"]*\bw-79\b[^"]*"[^>]*data-slot="skeleton"/,
-    )
+    const classesOf = (tag: string) => /class="([^"]*)"/.exec(tag)?.[1].split(" ") ?? []
+    const frame = classesOf(/<div\b[^>]*data-slot="booking-calendar"[^>]*>/.exec(server)?.[0] ?? "")
+    expect(frame).toEqual(expect.arrayContaining(["sm:rounded-lg", "sm:border", "sm:p-2"]))
+    expect(frame).not.toContain("border")
+    expect(frame.filter((c) => /^p-|^rounded/.test(c))).toEqual([])
+    // Before hydration a placeholder holds the calendar's exact size.
+    // Below sm: 7 × 40 px days, no padding = 280 px (w-70); 40 px caption + gap-4 + 20 px weekdays + 6 × (4 + 40) = 340 px (h-85).
+    // From sm: 7 × 44 px + p-1 = 316 px (w-79); 44 + 16 + 20 + 6 × (4 + 44) + 8 = 376 px (h-94).
+    const skeleton = classesOf(/<div\b[^>]*data-slot="skeleton"[^>]*>/.exec(server)?.[0] ?? "")
+    expect(skeleton).toEqual(expect.arrayContaining(["w-70", "h-85", "sm:w-79", "sm:h-94"]))
 
     await render(<BookingWidget {...bookingProps()} />)
     const calendar = $('[data-slot="calendar"]')
-    expect(calendar?.className.split(" ")).toEqual(expect.arrayContaining(["p-1", "[--cell-size:--spacing(11)]"]))
+    const classes = calendar?.className.split(" ") ?? []
+    expect(classes).toEqual(
+      expect.arrayContaining(["p-0", "[--cell-size:--spacing(10)]", "sm:p-1", "sm:[--cell-size:--spacing(11)]"]),
+    )
+    expect(classes).not.toContain("p-1")
+    expect(classes).not.toContain("[--cell-size:--spacing(11)]")
     expect(calendar?.querySelectorAll("tbody tr")).toHaveLength(6)
     expect(calendar?.querySelectorAll("tbody tr:first-child td")).toHaveLength(7)
+  })
+
+  it("announces the error of the field focus is already in, once more on each try", async () => {
+    const onSubmit = vi.fn(async () => {})
+    await render(<BookingWidget {...bookingProps({ onSubmit })} />)
+    await fillBooking()
+    await type('input[name="email"]', "aisha@")
+    const email = $<HTMLInputElement>('input[name="email"]')
+    email?.focus()
+    // Enter in the field.
+    await act(async () => $<HTMLFormElement>("form")?.requestSubmit())
+    expect(onSubmit).not.toHaveBeenCalled()
+    const alerts = [...container.querySelectorAll('[role="alert"]')]
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0].id).toBe(email?.getAttribute("aria-describedby"))
+    expect(alerts[0].textContent).toBe("Enter an email address like name@example.com")
+    expect(document.activeElement).toBe(email)
+    await act(async () => $<HTMLFormElement>("form")?.requestSubmit())
+    const again = container.querySelectorAll('[role="alert"]')
+    expect(again).toHaveLength(1)
+    // A fresh node, so it's read again.
+    expect(again[0]).not.toBe(alerts[0])
+  })
+
+  it("sends focus to the calendar and announces the missing time when the day has none left", async () => {
+    await render(<BookingWidget {...bookingProps({ taken: { "2026-12-07": ["09:00", "10:00", "11:00"] } })} />)
+    await click($('input[type="radio"][value="assess"]'))
+    await click(day("2026-12-07"))
+    await type('input[name="name"]', "Aisha Khan")
+    await type('input[name="email"]', "aisha@example.com")
+    await click(submitButton())
+    expect((document.activeElement as HTMLElement).matches("button[data-day]")).toBe(true)
+    const alerts = [...container.querySelectorAll('[role="alert"]')]
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0].textContent).toBe("Required")
+    expect(alerts[0].id).toBe(alerts[0].closest("fieldset")?.getAttribute("aria-describedby"))
+    expect(alerts[0].closest("fieldset")?.querySelector("legend")?.textContent).toContain("Time")
+  })
+
+  it("describes the focused day with the date error, on the calendar's own focus target", async () => {
+    await render(<BookingWidget {...bookingProps()} />)
+    await click($('input[type="radio"][value="assess"]'))
+    await click(submitButton())
+    const focused = document.activeElement as HTMLElement
+    expect(focused.matches('button[data-day][tabindex="0"]')).toBe(true)
+    expect(focused.getAttribute("data-day")).toBe("2026-12-05")
+    expect(document.getElementById(focused.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Required")
+    await click(day("2026-12-07"))
+    expect(container.querySelector("button[data-day][aria-describedby]")).toBeNull()
+  })
+
+  it("can't be sent before it hydrates, and posts rather than putting the details in the URL", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server")
+    const server = renderToStaticMarkup(<BookingWidget {...bookingProps()} />)
+    expect(server).toMatch(/<form\b[^>]*method="post"/)
+    expect(server).not.toMatch(/<form\b[^>]*action=/)
+    const button = /<button\b[^>]*type="submit"[^>]*>/.exec(server)?.[0] ?? ""
+    expect(button).toContain('aria-disabled="true"')
+    expect(button).toMatch(/\bdisabled=""/)
+    await render(<BookingWidget {...bookingProps()} />)
+    expect(submitButton()?.getAttribute("aria-disabled")).toBeNull()
+    expect(submitButton()?.disabled).toBe(false)
   })
 
   it("asks for a service, a day and a time too, and marks them required in words", async () => {
@@ -441,6 +508,36 @@ describe("ContactSection", () => {
       "Enter an email address like name@example.com",
     )
     expect(document.activeElement).toBe(email)
+  })
+
+  it("announces only the error of the field focus is already in", async () => {
+    const onSubmit = vi.fn(async () => {})
+    await render(<ContactSection {...contactProps({ onSubmit })} />)
+    await type('input[name="name"]', "Tom Reed")
+    await type('input[name="email"]', "tom@")
+    const email = $('input[name="email"]')
+    email?.focus()
+    await act(async () => $<HTMLFormElement>("form")?.requestSubmit())
+    expect(onSubmit).not.toHaveBeenCalled()
+    const alerts = [...container.querySelectorAll('[role="alert"]')]
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0].id).toBe(email?.getAttribute("aria-describedby"))
+    // The empty message is shown too, but left for when focus reaches it.
+    const message = $('textarea[name="message"]')
+    expect(document.getElementById(message?.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Required")
+    expect(document.activeElement).toBe(email)
+  })
+
+  it("can't be sent before it hydrates, and posts rather than putting the details in the URL", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server")
+    const server = renderToStaticMarkup(<ContactSection {...contactProps()} />)
+    expect(server).toMatch(/<form\b[^>]*method="post"/)
+    expect(server).not.toMatch(/<form\b[^>]*action=/)
+    const button = /<button\b[^>]*type="submit"[^>]*>/.exec(server)?.[0] ?? ""
+    expect(button).toContain('aria-disabled="true"')
+    expect(button).toMatch(/\bdisabled=""/)
+    await render(<ContactSection {...contactProps()} />)
+    expect(submitButton()?.getAttribute("aria-disabled")).toBeNull()
   })
 
   it("keeps the honeypot out of the tab order and the accessibility tree", async () => {
