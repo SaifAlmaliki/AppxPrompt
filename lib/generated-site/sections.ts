@@ -1,0 +1,196 @@
+// What a generated site can build pages from: the site template's UI kit (components/ui) and its section library
+// (components/sections). Each entry tells the model where a component lives, what it's for and what it takes.
+
+export type SiteLibraryEntry = {
+  name: string
+  file: string
+  purpose: string
+  /** A short, hand-written summary of the props. */
+  props: string
+  /** The file is a client component ("use client"). */
+  client?: boolean
+}
+
+const ui = (file: string) => `components/ui/${file}.tsx`
+
+const SHEET_SIDES = 'side?: "start" | "end" (logical, so "start" is the right edge in Arabic; default "end")'
+
+export const UI_KIT: SiteLibraryEntry[] = [
+  {
+    name: "Button",
+    file: ui("button"),
+    purpose: "The one button: actions, and links styled as buttons through asChild. Defaults to type=\"button\".",
+    props: 'variant?: "default" | "outline" | "ghost" | "link" | "destructive"; size?: "default" | "lg" | "icon"; asChild?: boolean',
+  },
+  {
+    name: "Input",
+    file: ui("input"),
+    purpose: "A single-line text field, 44 px tall. Email, phone, URL, password and number read left to right; other text follows what's typed.",
+    props: "the <input> props; dir defaults to \"ltr\" for fixed Latin types and \"auto\" otherwise",
+  },
+  {
+    name: "Textarea",
+    file: ui("textarea"),
+    purpose: "A multi-line text field for messages and notes, resizable vertically.",
+    props: 'the <textarea> props; rows defaults to 4, dir to "auto"',
+  },
+  {
+    name: "Label",
+    file: ui("label"),
+    purpose: "A form label. Inside Field it's added for you; use it alone next to a Checkbox.",
+    props: "the <label> props; htmlFor names the control",
+  },
+  {
+    name: "Field",
+    file: ui("field"),
+    purpose: "A labelled form control with an optional hint and error, wired up with aria-describedby, aria-invalid and required.",
+    props:
+      "id: string; label: ReactNode; hint?: ReactNode; error?: ReactNode; required?: boolean; children: (control) => ReactNode, e.g. {(control) => <Input {...control} />}",
+  },
+  {
+    name: "NativeSelect",
+    file: ui("native-select"),
+    purpose: "A styled native <select>, for choosing one option from a short list on any device.",
+    props: "the <select> props; pass <option> children",
+  },
+  {
+    name: "Checkbox",
+    file: ui("checkbox"),
+    purpose: "A checkbox with a 44 px hit area, for consent and yes/no choices. Pair it with a Label.",
+    props: "id?: string; checked?: boolean; defaultChecked?: boolean; onCheckedChange?: (checked) => void; name?: string; required?: boolean; disabled?: boolean",
+    client: true,
+  },
+  {
+    name: "Badge",
+    file: ui("badge"),
+    purpose: "A small static tag: a price note, a category, \"New\". Not interactive.",
+    props: 'variant?: "default" | "secondary" | "outline" | "accent"; asChild?: boolean',
+  },
+  {
+    name: "Card",
+    file: ui("card"),
+    purpose: "A bordered surface for one item: a service, a plan, a testimonial. Compose it from the Card parts.",
+    props: "the <div> props",
+  },
+  { name: "CardHeader", file: ui("card"), purpose: "The top of a Card, holding its title and description.", props: "the <div> props" },
+  {
+    name: "CardTitle",
+    file: ui("card"),
+    purpose: "A Card's heading, an <h3> by default so it nests under a section's <h2>.",
+    props: "level?: 2 | 3 | 4; the heading props",
+  },
+  { name: "CardDescription", file: ui("card"), purpose: "A Card's supporting line in the muted colour.", props: "the <p> props" },
+  { name: "CardContent", file: ui("card"), purpose: "The body of a Card, with the Card's side padding.", props: "the <div> props" },
+  { name: "CardFooter", file: ui("card"), purpose: "The bottom row of a Card, usually its actions.", props: "the <div> props" },
+  {
+    name: "Accordion",
+    file: ui("accordion"),
+    purpose: "Questions that open to answers, for FAQs. Holds AccordionItems.",
+    props: 'type: "single" | "multiple"; collapsible?: boolean (with "single"); defaultValue?: string | string[]',
+    client: true,
+  },
+  { name: "AccordionItem", file: ui("accordion"), purpose: "One question and its answer in an Accordion.", props: "value: string", client: true },
+  {
+    name: "AccordionTrigger",
+    file: ui("accordion"),
+    purpose: "The question: a button inside an <h3>, with a chevron that turns when open.",
+    props: "children: ReactNode",
+    client: true,
+  },
+  { name: "AccordionContent", file: ui("accordion"), purpose: "The answer shown when its item is open.", props: "children: ReactNode", client: true },
+  {
+    name: "Dialog",
+    file: ui("dialog"),
+    purpose: "A modal window for a short task or detail, with a trapped focus and Escape to close. Holds a DialogTrigger and a DialogContent.",
+    props: "open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void",
+    client: true,
+  },
+  { name: "DialogTrigger", file: ui("dialog"), purpose: "What opens the Dialog.", props: "asChild?: boolean (wrap a Button)", client: true },
+  { name: "DialogClose", file: ui("dialog"), purpose: "Closes the Dialog, e.g. a Cancel button.", props: "asChild?: boolean", client: true },
+  {
+    name: "DialogContent",
+    file: ui("dialog"),
+    purpose: "The centred modal panel, with an overlay and a close button.",
+    props: "closeLabel: string (the close button's name, in the site's language); children: ReactNode",
+    client: true,
+  },
+  { name: "DialogHeader", file: ui("dialog"), purpose: "The top of a DialogContent: its title and description.", props: "the <div> props", client: true },
+  { name: "DialogFooter", file: ui("dialog"), purpose: "The Dialog's actions, stacked on phones and in a row from md: up.", props: "the <div> props", client: true },
+  { name: "DialogTitle", file: ui("dialog"), purpose: "The Dialog's heading and accessible name. Required.", props: "children: ReactNode", client: true },
+  { name: "DialogDescription", file: ui("dialog"), purpose: "The Dialog's supporting text and accessible description.", props: "children: ReactNode", client: true },
+  {
+    name: "Sheet",
+    file: ui("sheet"),
+    purpose: "A panel that slides in from the side, e.g. the mobile menu. Holds a SheetTrigger and a SheetContent.",
+    props: "open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void",
+    client: true,
+  },
+  { name: "SheetTrigger", file: ui("sheet"), purpose: "What opens the Sheet.", props: "asChild?: boolean (wrap a Button)", client: true },
+  { name: "SheetClose", file: ui("sheet"), purpose: "Closes the Sheet, e.g. around each menu link.", props: "asChild?: boolean", client: true },
+  {
+    name: "SheetContent",
+    file: ui("sheet"),
+    purpose: "The sliding panel, with an overlay and a close button.",
+    props: `${SHEET_SIDES}; closeLabel: string (the close button's name, in the site's language); children: ReactNode`,
+    client: true,
+  },
+  { name: "SheetHeader", file: ui("sheet"), purpose: "The top of a SheetContent: its title and description.", props: "the <div> props", client: true },
+  { name: "SheetFooter", file: ui("sheet"), purpose: "The bottom of a SheetContent, pushed to the end.", props: "the <div> props", client: true },
+  { name: "SheetTitle", file: ui("sheet"), purpose: "The Sheet's heading and accessible name. Required.", props: "children: ReactNode", client: true },
+  { name: "SheetDescription", file: ui("sheet"), purpose: "The Sheet's supporting text.", props: "children: ReactNode", client: true },
+  {
+    name: "Separator",
+    file: ui("separator"),
+    purpose: "A thin rule between groups. Decorative unless it really divides content.",
+    props: 'orientation?: "horizontal" | "vertical"; decorative?: boolean (default true)',
+  },
+  {
+    name: "Skeleton",
+    file: ui("skeleton"),
+    purpose: "A pulsing placeholder block for loading states; size it with className.",
+    props: "className: string",
+  },
+  {
+    name: "Calendar",
+    file: ui("calendar"),
+    purpose: "A month grid for picking a date or a range, with 44 px days and arrow-key navigation.",
+    props:
+      'dir: "ltr" | "rtl"; mode?: "single" | "range" | "multiple"; selected?; onSelect?; disabled?: Matcher | Matcher[]; locale? (ar from "react-day-picker/locale" for Arabic); the other DayPicker props',
+    client: true,
+  },
+  {
+    name: "SectionHeading",
+    file: ui("section-heading"),
+    purpose: "A section's eyebrow, title (in the title size) and lede.",
+    props: 'eyebrow?: ReactNode; title: ReactNode; lede?: ReactNode; level?: 1 | 2 | 3 (default 2); align?: "start" | "center"',
+  },
+  {
+    name: "ImagePlaceholder",
+    file: ui("image-placeholder"),
+    purpose: "A quiet, token-coloured block that stands in for a missing photo. Hidden from assistive tech.",
+    props: 'ratio: "16/9" | "4/3" | "1/1" | "3/4"; label?: string',
+  },
+  {
+    name: "SkipLink",
+    file: ui("skip-link"),
+    purpose: "The \"skip to content\" link, shown only when focused. The root layout already renders it.",
+    props: "href: string; children: ReactNode",
+  },
+  {
+    name: "ThemeProvider",
+    file: ui("theme-provider"),
+    purpose: "next-themes' provider for sites with a light and a dark theme. The root layout already renders it.",
+    props: 'attribute="class"; defaultTheme: "light" | "dark"; enableSystem?: boolean; disableTransitionOnChange?: boolean',
+    client: true,
+  },
+  {
+    name: "ThemeToggle",
+    file: ui("theme-toggle"),
+    purpose: "A 44 px icon button that switches light and dark, announced as a pressed toggle. Only for sites with both themes.",
+    props: "label: string (e.g. \"Dark mode\", in the site's language)",
+    client: true,
+  },
+]
+
+/** The sections pages are built from. Filled in as the library is written. */
+export const SECTION_LIBRARY: SiteLibraryEntry[] = []

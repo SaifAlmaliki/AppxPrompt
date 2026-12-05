@@ -35,18 +35,10 @@ const TEMPLATE = resolve("site-template")
 const fromTemplate = createRequire(join(TEMPLATE, "package.json"))
 const run = promisify(execFile)
 
-// The shell files that use kit and section components the template doesn't have yet. Each one compiles here once
-// its components exist; until then scripts/sample-site.mjs check (Task 12) covers them.
-const NEEDS_KIT = new Set([
-  "app/layout.tsx",
-  "app/not-found.tsx",
-  "app/(marketing)/layout.tsx",
-  "app/(app)/layout.tsx",
-  "app/(admin)/layout.tsx",
-  "app/(marketing)/loading.tsx",
-  "app/(app)/loading.tsx",
-  "app/(admin)/loading.tsx",
-])
+// The shell files that use section components the template doesn't have yet (the kit is in place). Exactly these are
+// skipped; each one compiles here once its sections exist, and until then scripts/sample-site.mjs check (Task 12)
+// covers them.
+const NEEDS_SECTIONS = ["app/not-found.tsx", "app/(marketing)/layout.tsx", "app/(app)/layout.tsx"]
 
 const RESOLVE = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]
 
@@ -134,9 +126,18 @@ const PLANS: Record<string, SitePlan> = {
 describe("generated files in the site template", () => {
   it.each(Object.keys(PLANS))("type-check for %s", { timeout: 120_000 }, async (name) => {
     const { kept, skipped } = compilable(generatedSiteFiles(PLANS[name]))
-    for (const path of skipped) expect(NEEDS_KIT, `${path} imports something the template lacks`).toContain(path)
+    expect([...skipped].sort(), "the files that import something the template lacks").toEqual([...NEEDS_SECTIONS].sort())
     expect(kept.map((file) => file.path)).toEqual(
-      expect.arrayContaining(["lib/env.ts", "lib/fonts.ts", "lib/backend/index.ts", "server/http.ts", "app/sitemap.ts"]),
+      expect.arrayContaining([
+        "lib/env.ts",
+        "lib/fonts.ts",
+        "lib/backend/index.ts",
+        "server/http.ts",
+        "app/sitemap.ts",
+        "app/layout.tsx",
+        "app/(marketing)/loading.tsx",
+        "app/(marketing)/error.tsx",
+      ]),
     )
     // Every direction's font loader, in both scripts, checked against next/font's own option types.
     const fonts = DIRECTION_IDS.flatMap((direction) =>

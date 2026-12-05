@@ -1,0 +1,48 @@
+"use client";
+
+import { MoonIcon, SunIcon } from "lucide-react";
+import { useTheme } from "next-themes";
+import { useSyncExternalStore } from "react";
+
+import { cn } from "@/lib/utils";
+
+import { Button } from "./button";
+
+const subscribe = () => () => {};
+
+/**
+ * Switches between the light and dark theme. The theme is only known in the browser, so the server and the first
+ * client render both say "not pressed"; the real state follows straight after hydration. The icon is CSS-driven, so it's
+ * right from the first paint.
+ */
+function ThemeToggle({
+  label,
+  className,
+}: {
+  label: string;
+  className?: string;
+}) {
+  const { resolvedTheme, setTheme } = useTheme();
+  const hydrated = useSyncExternalStore(
+    subscribe,
+    () => true,
+    () => false,
+  );
+  const dark = hydrated && resolvedTheme === "dark";
+
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={label}
+      aria-pressed={dark}
+      className={cn("dark:bg-surface-muted", className)}
+      onClick={() => setTheme(dark ? "light" : "dark")}
+    >
+      <SunIcon aria-hidden="true" className="dark:hidden" />
+      <MoonIcon aria-hidden="true" className="hidden dark:block" />
+    </Button>
+  );
+}
+
+export { ThemeToggle };
