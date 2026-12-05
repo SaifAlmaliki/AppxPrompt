@@ -49,6 +49,31 @@ describe("isSafeSitePath", () => {
     expect(isSafeSitePath("app/a" + max.slice(4))).toBe(false)
   })
 
+  it.each(["components/node_modules/react/index.ts", "app/node_modules/x.ts", "lib/a/node_modules/b.ts", "public/node_modules/logo.svg"])(
+    "refuses %s, a node_modules folder at any depth",
+    (p) => expect(isSafeSitePath(p)).toBe(false),
+  )
+
+  it.each([
+    ["a C1 control", "app/\u0080.ts"],
+    ["a C1 control", "app/a\u009fb.ts"],
+    ["a zero-width space", "app/pa\u200bge.tsx"],
+    ["a zero-width joiner", "app/pa\u200dge.tsx"],
+    ["a right-to-left mark", "app/\u200fpage.tsx"],
+    ["a bidi embedding", "app/\u202apage.tsx"],
+    ["a bidi override", "app/gpj.\u202eexe.tsx"],
+    ["a bidi isolate", "app/\u2066page.tsx"],
+    ["a pop isolate", "app/page\u2069.tsx"],
+    ["a line separator", "app/pa\u2028ge.tsx"],
+    ["a paragraph separator", "app/pa\u2029ge.tsx"],
+    ["a byte order mark", "app/\ufeffpage.tsx"],
+  ])("refuses a path with %s", (_label, p) => expect(isSafeSitePath(p)).toBe(false))
+
+  it("still accepts other non-ASCII names", () => {
+    expect(isSafeSitePath("app/(marketing)/café/page.tsx")).toBe(true)
+    expect(isSafeSitePath("app/من-نحن/page.tsx")).toBe(true)
+  })
+
   it("lists the template's own files and directories", () => {
     expect(TEMPLATE_OWNED).toEqual(
       expect.arrayContaining(["proxy.ts", "next.config.ts", "package.json", "package-lock.json", "tsconfig.json", "postcss.config.mjs", "next-env.d.ts", "appx/", "node_modules/", ".next/"]),
