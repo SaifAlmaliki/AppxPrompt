@@ -127,10 +127,8 @@ describe("extending a running session", () => {
   it("does not extend past maxSessionMs or over the allowance", async () => {
     const t = setup()
     const handle = await running(t)
-    const row = (await t.state.get(A))!
-    await t.state.saveStarted(A, {
-      sandboxId: row.sandboxId!,
-      domain: row.domain!,
+    t.state.rows.set(A, {
+      ...t.state.rows.get(A)!,
       sessionStartedAt: new Date(t.now() - SITE_PREVIEW_LIMITS.maxSessionMs + MIN),
       deadlineAt: new Date(t.now() + MIN),
     })

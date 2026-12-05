@@ -26,17 +26,25 @@ export function memoryStore(clock: () => number) {
       rows.set(id, { ...(current ?? blank(userId)), userId, startingUntil: until })
       return true
     },
-    async releaseClaim(id) {
+    async releaseClaim(id, claim) {
       const current = rows.get(id)
-      if (current) rows.set(id, { ...current, startingUntil: null })
+      if (current?.startingUntil?.getTime() === claim.getTime()) rows.set(id, { ...current, startingUntil: null })
     },
-    async saveStarted(id, s) {
+    async saveStarted(id, claim, s) {
       const current = rows.get(id)
-      if (current) rows.set(id, { ...current, ...s, startingUntil: null })
+      if (current?.startingUntil?.getTime() !== claim.getTime()) return false
+      rows.set(id, { ...current, ...s, startingUntil: null })
+      return true
     },
     async saveDeadline(id, deadlineAt) {
       const current = rows.get(id)
       if (current) rows.set(id, { ...current, deadlineAt })
+    },
+    async extendDeadline(id, sandboxId, from, to) {
+      const current = rows.get(id)
+      if (!current || current.sandboxId !== sandboxId || current.deadlineAt?.getTime() !== from.getTime()) return false
+      rows.set(id, { ...current, deadlineAt: to })
+      return true
     },
     async clearIfCurrent(id, sandboxId) {
       const current = rows.get(id)
@@ -47,6 +55,8 @@ export function memoryStore(clock: () => number) {
     async addProjectUsage(id, ms, day) {
       const current = rows.get(id)
       if (!current) throw new Error("no row")
+      // A refund for another day than the one counted changes nothing.
+      if (ms < 0 && current.usageDay !== day) return current.usageMs
       const usageMs = Math.max(0, (current.usageDay === day ? current.usageMs : 0) + ms)
       rows.set(id, { ...current, usageDay: day, usageMs })
       return usageMs
@@ -57,8 +67,13 @@ export function memoryStore(clock: () => number) {
       users.set(key, usageMs)
       return usageMs
     },
-    async countRunning(now) {
-      return [...rows.values()].filter((row) => row.sandboxId && row.deadlineAt && row.deadlineAt.getTime() > now.getTime()).length
+    async countRunning(now, exceptProjectId) {
+      return [...rows.entries()].filter(
+        ([id, row]) =>
+          id !== exceptProjectId &&
+          ((row.sandboxId && row.deadlineAt && row.deadlineAt.getTime() > now.getTime()) ||
+            (row.startingUntil && row.startingUntil.getTime() > now.getTime())),
+      ).length
     },
   }
   return store
@@ -84,6 +99,10 @@ export function setup(
     credentials?: Record<string, string>
     maxRunning?: number
     neverHealthy?: boolean
+    /** Each create() waits until the test calls releaseCreate(i). */
+    holdCreate?: boolean
+    /** How far the clock moves while create() runs. */
+    createTakesMs?: number
   } = {},
 ) {
   let now = T0
@@ -92,7 +111,16 @@ export function setup(
   const handles = new Map<string, FakeHandle>()
   const created: Record<string, unknown>[] = []
   const kept: Promise<unknown>[] = []
-  const fetchCalls: { url: string; headers: Record<string, string> }[] = []
+  const fetchCalls: { url: string; headers: Record<string, string>; at: number }[] = []
+  const createGates: { open: () => void; wait: Promise<void> }[] = []
+  const gate = (i: number) => {
+    while (createGates.length <= i) {
+      let open: () => void = () => {}
+      const wait = new Promise<void>((resolve) => (open = resolve))
+      createGates.push({ open, wait })
+    }
+    return createGates[i]
+  }
   const credentials = options.credentials ?? {}
   const selfcheck = {
     answer:
@@ -103,8 +131,11 @@ export function setup(
 
   const sdk = {
     async create(opts: object) {
+      const index = created.length
       created.push(opts as Record<string, unknown>)
       const name = (opts as { name: string }).name
+      if (options.holdCreate) await gate(index).wait
+      now += options.createTakesMs ?? 0
       const fake: FakeHandle = {
         name,
         stdin: "",
@@ -146,7 +177,7 @@ export function setup(
 
   const fetchFake = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input))
-    fetchCalls.push({ url: url.href, headers: { ...((init?.headers as Record<string, string>) ?? {}) } })
+    fetchCalls.push({ url: url.href, headers: { ...((init?.headers as Record<string, string>) ?? {}) }, at: now })
     const handle = handles.get(url.hostname.replace(/\.vercel\.run$/, ""))
     if (!handle || !handle.healthy) throw new TypeError("fetch failed")
     if (url.pathname === "/appx-internal/health") return new Response("ok", { status: 200 })
@@ -181,8 +212,14 @@ export function setup(
     }
   }
 
+  /** Lets pending work run without waiting for held creates. */
+  const tick = async () => {
+    for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve))
+  }
+
   return {
-    runner, state, handles, created, kept, fetchCalls, selfcheck, settle,
+    runner, state, handles, created, kept, fetchCalls, selfcheck, settle, tick,
+    releaseCreate: (i: number) => gate(i).open(),
     setFiles: (value: SiteFile[]) => { files = value },
     setNow: (value: number) => { now = value },
     advance: (ms: number) => { now += ms },

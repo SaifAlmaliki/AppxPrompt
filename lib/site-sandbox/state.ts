@@ -1,6 +1,6 @@
 // The only module that reads or writes the `site_sandboxes` and `site_preview_usage` tables.
 
-import { and, count, eq, gt, isNotNull, isNull, lt, or, sql } from "drizzle-orm"
+import { and, count, eq, gt, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm"
 
 import { db, sitePreviewUsage, siteSandboxes } from "@/db"
 
@@ -20,19 +20,28 @@ export interface SiteSandboxStore {
   get(projectId: string): Promise<SiteSandboxState | null>
   /** A conditional upsert: only wins if nobody holds a start claim, or the claim has run out. */
   claimStart(projectId: string, userId: number, until: Date): Promise<boolean>
-  /** Clears `startingUntil`. */
-  releaseClaim(projectId: string): Promise<void>
-  /** Clears `startingUntil`. */
-  saveStarted(projectId: string, s: { sandboxId: string; domain: string; sessionStartedAt: Date; deadlineAt: Date }): Promise<void>
+  /** Clears `startingUntil` only while it is still `claim`, the exact Date the claim was made with. */
+  releaseClaim(projectId: string, claim: Date): Promise<void>
+  /** Saves the VM and clears `startingUntil`, only while it is still `claim`. Returns whether a row changed. */
+  saveStarted(
+    projectId: string,
+    claim: Date,
+    s: { sandboxId: string; domain: string; sessionStartedAt: Date; deadlineAt: Date },
+  ): Promise<boolean>
   saveDeadline(projectId: string, deadlineAt: Date): Promise<void>
+  /** Moves the deadline from `from` to `to`, only while the VM is `sandboxId` and the deadline is still `from`. */
+  extendDeadline(projectId: string, sandboxId: string, from: Date, to: Date): Promise<boolean>
   /** Clears the VM fields (not a start claim) only while sandboxId is still the given one. Returns whether a row changed. */
   clearIfCurrent(projectId: string, sandboxId: string): Promise<boolean>
-  /** Resets when the day changes, never goes below zero, and needs the row a start claim makes. Returns the day's total. */
+  /**
+   * Resets when the day changes, never goes below zero, and needs the row a start claim makes. A refund (`ms < 0`)
+   * for another day than the counted one changes nothing. Returns the counted total.
+   */
   addProjectUsage(projectId: string, ms: number, day: string): Promise<number>
   /** The person's total across all their projects for `day`, never below zero. Returns it. */
   addUserUsage(userId: number, ms: number, day: string): Promise<number>
-  /** VMs with a session that hasn't ended at `now`. */
-  countRunning(now: Date): Promise<number>
+  /** Projects other than `exceptProjectId` with a VM whose session hasn't ended at `now`, or a start in flight. */
+  countRunning(now: Date, exceptProjectId?: string): Promise<number>
 }
 
 export const dbSiteSandboxStore: SiteSandboxStore = {
@@ -56,19 +65,35 @@ export const dbSiteSandboxStore: SiteSandboxStore = {
     return rows.length > 0
   },
 
-  async releaseClaim(projectId) {
-    await db.update(siteSandboxes).set({ startingUntil: null }).where(eq(siteSandboxes.projectId, projectId))
-  },
-
-  async saveStarted(projectId, s) {
+  async releaseClaim(projectId, claim) {
     await db
       .update(siteSandboxes)
+      .set({ startingUntil: null })
+      .where(and(eq(siteSandboxes.projectId, projectId), eq(siteSandboxes.startingUntil, claim)))
+  },
+
+  async saveStarted(projectId, claim, s) {
+    const rows = await db
+      .update(siteSandboxes)
       .set({ ...s, startingUntil: null })
-      .where(eq(siteSandboxes.projectId, projectId))
+      .where(and(eq(siteSandboxes.projectId, projectId), eq(siteSandboxes.startingUntil, claim)))
+      .returning({ projectId: siteSandboxes.projectId })
+    return rows.length > 0
   },
 
   async saveDeadline(projectId, deadlineAt) {
     await db.update(siteSandboxes).set({ deadlineAt }).where(eq(siteSandboxes.projectId, projectId))
+  },
+
+  async extendDeadline(projectId, sandboxId, from, to) {
+    const rows = await db
+      .update(siteSandboxes)
+      .set({ deadlineAt: to })
+      .where(
+        and(eq(siteSandboxes.projectId, projectId), eq(siteSandboxes.sandboxId, sandboxId), eq(siteSandboxes.deadlineAt, from)),
+      )
+      .returning({ projectId: siteSandboxes.projectId })
+    return rows.length > 0
   },
 
   async clearIfCurrent(projectId, sandboxId) {
@@ -81,6 +106,17 @@ export const dbSiteSandboxStore: SiteSandboxStore = {
   },
 
   async addProjectUsage(projectId, ms, day) {
+    if (ms < 0) {
+      const [refunded] = await db
+        .update(siteSandboxes)
+        .set({ usageMs: sql`greatest(0, ${siteSandboxes.usageMs} + ${ms})` })
+        .where(and(eq(siteSandboxes.projectId, projectId), eq(siteSandboxes.usageDay, day)))
+        .returning({ usageMs: siteSandboxes.usageMs })
+      if (refunded) return refunded.usageMs
+      const [row] = await db.select({ usageMs: siteSandboxes.usageMs }).from(siteSandboxes).where(eq(siteSandboxes.projectId, projectId))
+      if (!row) throw new Error("The project has no site_sandboxes row to count usage on.")
+      return row.usageMs
+    }
     const [row] = await db
       .update(siteSandboxes)
       .set({
@@ -105,11 +141,12 @@ export const dbSiteSandboxStore: SiteSandboxStore = {
     return row.usageMs
   },
 
-  async countRunning(now) {
+  async countRunning(now, exceptProjectId) {
+    const live = or(and(isNotNull(siteSandboxes.sandboxId), gt(siteSandboxes.deadlineAt, now)), gt(siteSandboxes.startingUntil, now))
     const [row] = await db
       .select({ value: count() })
       .from(siteSandboxes)
-      .where(and(isNotNull(siteSandboxes.sandboxId), gt(siteSandboxes.deadlineAt, now)))
+      .where(exceptProjectId ? and(live, ne(siteSandboxes.projectId, exceptProjectId)) : live)
     return row?.value ?? 0
   },
 }

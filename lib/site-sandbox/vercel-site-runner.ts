@@ -20,6 +20,8 @@ const SOON_MS = 5_000
 const HEALTH_TIMEOUT_MS = 3_000
 const HEALTH_POLL_MS = 1_000
 const SELFCHECK_TIMEOUT_MS = 10_000
+/** Room for the last health poll (a sleep and a probe) and the save after the self-check, before the start claim ends. */
+const CLAIM_MARGIN_MS = 10_000
 
 export type SiteSandboxHandle = {
   /** Stored in site_sandboxes.sandbox_id. */
@@ -104,9 +106,9 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     await state.addUserUsage(userId, -ms, onDay).catch(() => {})
   }
 
-  /** Gives back the part of a session's charge that the VM never used. */
-  async function refundUnused(projectId: string, userId: number, deadlineAt: Date | null) {
-    if (deadlineAt) await refund(projectId, userId, deadlineAt.getTime() - deps.now(), day())
+  /** Gives back the part of a session's charge that the VM never used, on the day the project's usage was counted. */
+  async function refundUnused(projectId: string, st: SiteSandboxState) {
+    if (st.deadlineAt) await refund(projectId, st.userId, st.deadlineAt.getTime() - deps.now(), st.usageDay ?? day())
   }
 
   async function discard(name: string, handle?: SiteSandboxHandle) {
@@ -137,8 +139,12 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     }
   }
 
-  async function waitForHealth(domain: string, projectId: string) {
-    const until = deps.now() + SITE_PREVIEW_LIMITS.startWaitMs
+  /** Polls until `startWaitMs`, or until there's only just time left to self-check and save before `claim` runs out. */
+  async function waitForHealth(domain: string, projectId: string, claim: Date) {
+    const until = Math.min(
+      deps.now() + SITE_PREVIEW_LIMITS.startWaitMs,
+      claim.getTime() - SELFCHECK_TIMEOUT_MS - CLAIM_MARGIN_MS,
+    )
     for (;;) {
       if (await healthy(domain, projectId)) return
       if (deps.now() >= until) throw new Error("The preview did not become healthy.")
@@ -162,8 +168,12 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     return null
   }
 
-  /** Runs in the background with the start claim held and a session already charged on `chargedOn`. Never throws. */
-  async function start(projectId: string, userId: number, chargedOn: string) {
+  /**
+   * Runs in the background holding the start claim `claim`, with a session already charged on `chargedOn`. Never throws.
+   * If the claim is gone by the end (it ran out and another start took over, `stop` ended it, or the project was
+   * deleted), the VM is discarded rather than saved.
+   */
+  async function start(projectId: string, userId: number, chargedOn: string, claim: Date) {
     let handle: SiteSandboxHandle | null = null
     try {
       const [files, credentials, hosts] = await Promise.all([
@@ -201,21 +211,22 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
       })
 
       const domain = handle.domain(SITE_PREVIEW_LIMITS.port)
-      await waitForHealth(domain, projectId)
+      await waitForHealth(domain, projectId, claim)
       const problem = await selfCheck(domain, projectId, Object.keys(credentials).length)
       if (problem) {
         console.warn(`[site-sandbox] a VM was refused: ${problem}`)
         throw new Error(problem)
       }
-      await state.saveStarted(projectId, {
+      const saved = await state.saveStarted(projectId, claim, {
         sandboxId: name,
         domain,
         sessionStartedAt: new Date(startedAt),
         deadlineAt: new Date(startedAt + sessionMs),
       })
+      if (!saved) throw new Error("The start claim is gone.")
     } catch {
       if (handle) await discard(handle.name, handle)
-      await state.releaseClaim(projectId).catch(() => {})
+      await state.releaseClaim(projectId, claim).catch(() => {})
       // Nothing was served from this session, so none of it is charged.
       await refund(projectId, userId, sessionMs, chargedOn)
     }
@@ -243,11 +254,17 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     } catch {
       return
     }
+    const extended = new Date(deadline + extendByMs)
+    // Only one of several opens near the deadline moves it, so only one extends and stays charged.
+    if (!(await state.extendDeadline(projectId, running.sandboxId, running.deadlineAt, extended).catch(() => false))) {
+      await refund(projectId, userId, extendByMs, today)
+      return
+    }
     try {
       await (await sdk.get(running.sandboxId)).extendTimeout(extendByMs)
-      await state.saveDeadline(projectId, new Date(deadline + extendByMs))
     } catch {
       // The platform refused (or the VM is gone): this session ends on time, and the next open starts another.
+      await state.extendDeadline(projectId, running.sandboxId, extended, running.deadlineAt).catch(() => false)
       await refund(projectId, userId, extendByMs, today)
     }
   }
@@ -260,7 +277,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
   async function dropStale(projectId: string, st: SiteSandboxState) {
     if (!st.sandboxId) return
     if (await state.clearIfCurrent(projectId, st.sandboxId).catch(() => false)) {
-      await refundUnused(projectId, st.userId, st.deadlineAt)
+      await refundUnused(projectId, st)
       inBackground(discard(st.sandboxId))
     }
   }
@@ -268,7 +285,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
   return {
     async open(input) {
       const { projectId, userId, plan } = input
-      let claimed = false
+      let claim: Date | null = null
       let charged: { project: boolean; user: boolean; day: string } | null = null
       try {
         const current = await state.get(projectId)
@@ -283,19 +300,19 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
           await dropStale(projectId, current)
         }
 
-        if (!(await state.claimStart(projectId, userId, new Date(deps.now() + SITE_PREVIEW_LIMITS.startClaimMs)))) {
-          return { state: "starting" }
-        }
-        claimed = true
+        const until = new Date(deps.now() + SITE_PREVIEW_LIMITS.startClaimMs)
+        if (!(await state.claimStart(projectId, userId, until))) return { state: "starting" }
+        claim = until
         // Another request may have finished a start between the read above and the claim.
         const fresh = runningOf(await state.get(projectId))
         if (fresh) {
-          await state.releaseClaim(projectId)
+          await state.releaseClaim(projectId, claim)
           return runningStatus(projectId, userId, fresh.domain)
         }
 
-        if ((await state.countRunning(new Date(deps.now()))) >= deps.maxRunning) {
-          await state.releaseClaim(projectId)
+        // Starts in flight count too, or a burst of opens would all read the same total and all start.
+        if ((await state.countRunning(new Date(deps.now()), projectId)) >= deps.maxRunning) {
+          await state.releaseClaim(projectId, claim)
           return { state: "busy" }
         }
 
@@ -308,7 +325,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
           const userTotal = await state.addUserUsage(userId, sessionMs, today)
           charged.user = true
           if (userTotal <= allowance.user) {
-            inBackground(start(projectId, userId, today))
+            inBackground(start(projectId, userId, today, claim))
             return { state: "starting" }
           }
         }
@@ -316,13 +333,13 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
         await state.addProjectUsage(projectId, -sessionMs, today).catch(() => {})
         if (charged.user) await state.addUserUsage(userId, -sessionMs, today).catch(() => {})
         charged = null
-        await state.releaseClaim(projectId)
+        await state.releaseClaim(projectId, claim)
         return { state: "paused", reason, resumesAt: nextUtcMidnight() }
       } catch {
         console.warn("[site-sandbox] opening a preview failed")
         if (charged?.project) await state.addProjectUsage(projectId, -sessionMs, charged.day).catch(() => {})
         if (charged?.user) await state.addUserUsage(userId, -sessionMs, charged.day).catch(() => {})
-        if (claimed) await state.releaseClaim(projectId).catch(() => {})
+        if (claim) await state.releaseClaim(projectId, claim).catch(() => {})
         return { state: "unavailable" }
       }
     },
@@ -341,10 +358,11 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
 
     async stop(projectId) {
       const st = await state.get(projectId)
-      if (!st?.sandboxId) return
-      if (await state.clearIfCurrent(projectId, st.sandboxId).catch(() => false)) {
-        await refundUnused(projectId, st.userId, st.deadlineAt)
-      }
+      if (!st) return
+      // A start in flight then can't save: it discards its VM and refunds.
+      if (st.startingUntil) await state.releaseClaim(projectId, st.startingUntil)
+      if (!st.sandboxId) return
+      if (await state.clearIfCurrent(projectId, st.sandboxId).catch(() => false)) await refundUnused(projectId, st)
       await discard(st.sandboxId)
     },
   }
