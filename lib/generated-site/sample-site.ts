@@ -1,6 +1,7 @@
 // A small starter website, written into a new website project until it has a design of its own.
 
 import type { SiteFile } from "@/lib/generated-site/files"
+import { isWebPlatform, type ProjectPlatform } from "@/lib/projects"
 
 const GLOBALS_CSS = `@import "tailwindcss";
 
@@ -26,6 +27,11 @@ const GLOBALS_CSS = `@import "tailwindcss";
   --font-display: ui-serif, Georgia, Cambria, "Times New Roman", serif;
 }
 `
+
+/** The files a new project starts with: the sample site for a website, nothing for a mobile app. */
+export function newProjectSeed(platform: ProjectPlatform, title: string): SiteFile[] {
+  return isWebPlatform(platform) ? sampleSiteFiles(title) : []
+}
 
 /** The sample site, with `siteName` written into its code only as an escaped string literal. */
 export function sampleSiteFiles(siteName: string): SiteFile[] {

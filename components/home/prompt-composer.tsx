@@ -8,6 +8,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   FileTextIcon,
+  GlobeIcon,
   ImageIcon,
   PaperclipIcon,
   SmartphoneIcon,
@@ -23,8 +24,10 @@ import {
   isAcceptedAsset,
   MAX_ASSET_SIZE,
   MAX_ASSETS,
+  composerPlatforms,
+  isWebPlatform,
   MAX_PROMPT_LENGTH,
-  MOBILE_PLATFORMS,
+  resolveNewProjectPlatform,
   type ProjectPlatform,
 } from "@/lib/projects"
 import { parkPendingPrompt, takePendingPrompt } from "@/lib/pending-prompt"
@@ -113,7 +116,7 @@ function postProject(
   )
 }
 
-export function PromptComposer() {
+export function PromptComposer({ webProjects }: { webProjects: boolean }) {
   const t = useTranslations("composer")
   const tPlatforms = useTranslations("platforms")
   const tQuick = useTranslations("quickPrompts")
@@ -124,7 +127,8 @@ export function PromptComposer() {
 
   const [prompt, setPrompt] = React.useState("")
   const [files, setFiles] = React.useState<PromptFile[]>([])
-  const [platform, setPlatform] = React.useState<ProjectPlatform>(MOBILE_PLATFORMS[0])
+  const platformOptions = composerPlatforms(webProjects)
+  const [platform, setPlatform] = React.useState<ProjectPlatform>(platformOptions[0])
   const [error, setError] = React.useState<string | null>(null)
   const [isDragging, setIsDragging] = React.useState(false)
   const [previewFile, setPreviewFile] = React.useState<PromptFile | null>(null)
@@ -257,10 +261,11 @@ export function PromptComposer() {
     const draft = takePendingPrompt()
     if (!draft) return
     setPrompt(draft.prompt)
-    const savedPlatform = MOBILE_PLATFORMS.find((p) => p === draft.platform)
+    // A website draft parked while websites were on keeps the default once they're off.
+    const savedPlatform = resolveNewProjectPlatform(draft.platform, webProjects)
     if (savedPlatform) setPlatform(savedPlatform)
     setResumeAfterAuth(true)
-  }, [])
+  }, [webProjects])
 
   React.useEffect(() => {
     if (!resumeAfterAuth || isSessionPending) return
@@ -445,12 +450,12 @@ export function PromptComposer() {
                       />
                     }
                   >
-                    <SmartphoneIcon />
+                    {isWebPlatform(platform) ? <GlobeIcon /> : <SmartphoneIcon />}
                     <span className="hidden sm:inline">{tPlatforms(platform)}</span>
                     <ChevronDownIcon className="size-3.5 opacity-60" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent className="w-44 rounded-2xl">
-                    {MOBILE_PLATFORMS.map((option) => (
+                    {platformOptions.map((option) => (
                       <DropdownMenuItem
                         key={option}
                         className="rounded-xl py-2"

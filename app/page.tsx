@@ -9,6 +9,7 @@ import { PromptComposer } from "@/components/home/prompt-composer"
 import { SignInDialogProvider } from "@/components/home/sign-in-dialog"
 import { SiteHeader } from "@/components/home/site-header"
 import { TemplatesSection } from "@/components/home/templates-section"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 export default async function Home() {
   const t = await getTranslations("home")
@@ -59,7 +60,7 @@ export default async function Home() {
             </p>
 
             <div className="mt-10 w-full">
-              <PromptComposer />
+              <PromptComposer webProjects={webProjectsEnabled()} />
               <p className="mx-auto mt-4 max-w-lg text-sm text-pretty text-muted-foreground">
                 {tCommon.rich("askSupport", {
                   email: (chunks) => (

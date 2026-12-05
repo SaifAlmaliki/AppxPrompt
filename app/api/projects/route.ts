@@ -4,6 +4,8 @@ import { desc, eq } from "drizzle-orm"
 import { db, messages, projectAssets, projects } from "@/db"
 import { assertCanUseAgent, assertProjectSlot, claimProjectSlot, hasProjectSlot, PlanLimitError, planLimitResponse } from "@/lib/billing/credits"
 import { requestLocale } from "@/i18n/request"
+import { newProjectSeed } from "@/lib/generated-site/sample-site"
+import { putSiteFiles } from "@/lib/generated-site/store"
 import { detectChatLanguage } from "@/lib/i18n/chat-language"
 import { errorResponse, serverT, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
 import { LAST_EDITED, SUMMARY_COLUMNS, toProjectSummary } from "@/lib/project-summaries"
@@ -18,6 +20,7 @@ import {
 import { redactKeys } from "@/lib/services/key-patterns"
 import { getCurrentUser } from "@/lib/session"
 import { deleteObjects, safeFileName, uploadObject } from "@/lib/storage"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 function badRequest(key: ErrorKey, values?: ErrorValues) {
   return errorResponse(key, 400, {}, values)
@@ -70,7 +73,7 @@ export async function POST(request: Request) {
     return badRequest("promptTooLong", { max: MAX_PROMPT_LENGTH })
   }
 
-  const platform = resolveNewProjectPlatform(form.get("platform"), false)
+  const platform = resolveNewProjectPlatform(form.get("platform"), webProjectsEnabled())
   if (!platform) return badRequest("choosePlatform")
 
   const files = form.getAll("files").filter((f): f is File => f instanceof File && f.size > 0)
@@ -109,6 +112,7 @@ export async function POST(request: Request) {
   }
 
   try {
+    const title = projectNameFromPrompt(prompt)
     const project = await db.transaction(async (tx) => {
       await claimProjectSlot(tx, user.id, t)
       const [created] = await tx
@@ -116,7 +120,7 @@ export async function POST(request: Request) {
         .values({
           id: projectId,
           userId: user.id,
-          title: projectNameFromPrompt(prompt),
+          title,
           prompt,
           platform,
           chatLanguage,
@@ -136,6 +140,7 @@ export async function POST(request: Request) {
           }))
         )
       }
+      await putSiteFiles(projectId, newProjectSeed(platform, title), tx)
       return created
     })
 
