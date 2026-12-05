@@ -35,7 +35,7 @@ Each gets its own plan, written after the previous phase ships (Phase 1 measures
 - Migrations ship before code that reads them (`README.md`).
 - Encryption/signing secrets derive from `CLOUDHIKE_ENCRYPTION_KEY`, as `lib/sandbox/token.ts` does.
 - Follow `lib/sandbox/vercel-runner.ts`: dependencies injected so tests never touch Vercel; everything Vercel-SDK-shaped stays in the production factory.
-- Generated template: Next.js pinned to the exact version in this repo's `package-lock.json` (16.4.3 today), React 19.2.x, Tailwind 4.
+- The site template starts from [Skolaczk/next-starter](https://github.com/Skolaczk/next-starter), adapted as the contract's "The site template's base" table says: flattened out of `src/`, without next-auth, Drizzle, Neon, the Stripe wiring, next-intl routing, Jest, Playwright or git hooks. Versions are pinned from the starter's lock file (Next 16.4.6, React 19.3, TypeScript 7, Tailwind 4).
 
 ## Review Focus
 
@@ -335,7 +335,15 @@ expect(env.NEXT_TELEMETRY_DISABLED).toBe("1")
 
 - [ ] **Step 2: Run to verify it fails** → FAIL.
 
-- [ ] **Step 3: Implement the template and launcher; run `npm install` inside `site-template/` to create its lock file with exact versions matching the root lock for `next`, `react`, `react-dom`, `tailwindcss`, `@tailwindcss/postcss`.**
+- [ ] **Step 3: Build the template from the starter, then add the launcher**
+  1. Copy `Skolaczk/next-starter` at the latest `main` commit into `site-template/`. Record the commit hash in `site-template/README.md`, and keep its licence as `LICENSE-next-starter.md`.
+  2. Flatten `src/` to the root.
+  3. Remove what the contract's table removes, and the dependencies that go with it.
+  4. Replace its `proxy.ts` with Task 4's gate.
+  5. Make `app/layout.tsx` and `app/page.tsx` the minimal versions described above, and keep `globals.css` with the theme variables.
+  6. Add Vitest as a dev dependency.
+  7. Run `npm install` inside `site-template/` to refresh its lock file.
+  8. Check that `npx biome check .` and `npx tsc --noEmit` pass inside `site-template/`.
 
 - [ ] **Step 4: Run the test** → PASS. `npx tsc --noEmit` → no errors.
 

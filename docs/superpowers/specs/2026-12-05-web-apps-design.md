@@ -239,6 +239,7 @@ Quality comes from **curated systems the model composes within**, not from the m
 
 *(Owner's requirement. The mechanisms below are the designer's calls.)*
 
+- **The template starts from [Skolaczk/next-starter](https://github.com/Skolaczk/next-starter)** *(owner's decision)*: an MIT-licensed Next.js 16 starter with about 1k stars, bringing strict TypeScript, Tailwind 4, shadcn/ui, Biome, typed environment variables, a sitemap and robots, and dark mode. Its own sign-in, database and Stripe wiring are removed, because CloudHike handles data and sign-in, and Stripe is used through server functions. Jest gives way to Vitest, and Playwright and git hooks are left out of the preview server. The exact adaptation is in `docs/superpowers/plans/2026-12-05-web-apps-contract.md`.
 - **A fixed architecture, owned by the template, not invented per site.**
 
   ```text
