@@ -21,6 +21,7 @@ afterEach(() => {
 function seedProject(t: ReturnType<typeof setup>, projectId: string, userId: number, usageMs: number) {
   t.state.rows.set(projectId, {
     userId, sandboxId: null, domain: null, startingUntil: null, sessionStartedAt: null, deadlineAt: null, usageDay: t.day(), usageMs,
+    failureCount: 0, lastFailedAt: null,
   })
 }
 

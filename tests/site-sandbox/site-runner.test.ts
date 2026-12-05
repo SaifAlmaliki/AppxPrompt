@@ -60,7 +60,7 @@ describe("open", () => {
     expect(t.kept).toHaveLength(1)
   })
 
-  it("gives up on a VM that never becomes healthy within startWaitMs, discards it and refunds", async () => {
+  it("gives up on a VM that never becomes healthy within startWaitMs, discards it and charges only the time it ran", async () => {
     const t = setup({ neverHealthy: true })
     const started = t.now()
     await t.runner.open(input)
@@ -73,8 +73,8 @@ describe("open", () => {
     const row = await t.state.get(P)
     expect(row?.sandboxId).toBeNull()
     expect(row?.startingUntil).toBeNull()
-    expect(await t.projectUsage(P)).toBe(0)
-    expect(t.userUsage(7, "2026-01-01")).toBe(0)
+    expect(await t.projectUsage(P)).toBe(t.now() - started)
+    expect(t.userUsage(7, "2026-01-01")).toBe(t.now() - started)
   })
 
   it("probes health with the project's internal secret", async () => {
@@ -96,8 +96,10 @@ describe("open", () => {
     expect(first.stops).toBe(1)
     expect(first.deletes).toBe(1)
     expect(t.created).toHaveLength(2)
-    expect(await t.projectUsage(P)).toBe(2 * MIN + SITE_PREVIEW_LIMITS.sessionMs)
-    expect(t.userUsage(7)).toBe(2 * MIN + SITE_PREVIEW_LIMITS.sessionMs)
+    // The first VM is charged until it was dropped, after the health probe's one retry.
+    const firstRan = 2 * MIN + SITE_PREVIEW_LIMITS.healthRetryMs
+    expect(await t.projectUsage(P)).toBe(firstRan + SITE_PREVIEW_LIMITS.sessionMs)
+    expect(t.userUsage(7)).toBe(firstRan + SITE_PREVIEW_LIMITS.sessionMs)
     const status = await t.runner.open(input)
     expect(status.state).toBe("running")
     if (status.state === "running") expect(status.url).toContain([...t.handles.keys()][1])
@@ -177,7 +179,7 @@ describe("the self-check", () => {
     ["too many credentials", { body: JSON.stringify({ egressBlocked: true, envKeys: 2 }) }, { A_KEY: "a" }],
   ]
 
-  it.each(refusals)("refuses a VM whose self-check reports %s, discards it and refunds", async (_label, answer, credentials) => {
+  it.each(refusals)("refuses a VM whose self-check reports %s, discards it, refunds and backs off", async (_label, answer, credentials) => {
     const t = setup({ selfcheckAnswer: answer, credentials })
     expect((await t.runner.open(input)).state).toBe("starting")
     await t.settle()
@@ -189,7 +191,9 @@ describe("the self-check", () => {
     expect(row?.startingUntil).toBeNull()
     expect(await t.projectUsage(P)).toBe(0)
     expect(t.userUsage(7)).toBe(0)
-    expect((await t.runner.open(input)).state).toBe("starting")
+    expect(await t.runner.open(input)).toEqual({ state: "unavailable" })
+    await t.settle()
+    expect(t.created).toHaveLength(1)
   })
 
   it("accepts a VM whose egress is blocked and whose credentials all arrived", async () => {

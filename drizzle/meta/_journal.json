@@ -162,6 +162,13 @@
       "when": 1796472317670,
       "tag": "0022_far_gorilla_man",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796480937487,
+      "tag": "0023_lame_power_man",
+      "breakpoints": true
     }
   ]
 }

@@ -285,6 +285,9 @@ export const siteSandboxes = pgTable(
     /** The UTC day `usageMs` counts, as YYYY-MM-DD. */
     usageDay: text("usage_day"),
     usageMs: integer("usage_ms").default(0).notNull(),
+    /** Starts that failed in a row since the last one that worked, and when the latest did. */
+    failureCount: integer("failure_count").default(0).notNull(),
+    lastFailedAt: timestamp("last_failed_at"),
     updatedAt: timestamp("updated_at")
       .defaultNow()
       .notNull()

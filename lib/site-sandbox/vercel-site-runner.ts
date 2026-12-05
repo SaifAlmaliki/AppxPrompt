@@ -142,6 +142,13 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     }
   }
 
+  /** A running VM gets a second probe shortly after a first that didn't answer, so one slow answer doesn't end it. */
+  async function runningHealthy(domain: string, projectId: string) {
+    if (await healthy(domain, projectId)) return true
+    await sleep(SITE_PREVIEW_LIMITS.healthRetryMs)
+    return healthy(domain, projectId)
+  }
+
   /** Polls until `startWaitMs`, or until there's only just time left to self-check and save before `claim` runs out. */
   async function waitForHealth(domain: string, projectId: string, claim: Date) {
     const until = Math.min(
@@ -178,6 +185,10 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
    */
   async function start(projectId: string, userId: number, chargedOn: string, claim: Date) {
     let handle: SiteSandboxHandle | null = null
+    let startedAt = 0
+    /** What the start was doing, logged when it fails: a fixed phrase, never a value. */
+    let stage = "loading the site"
+    let claimGone = false
     try {
       const [files, credentials, hosts] = await Promise.all([
         deps.files(projectId),
@@ -186,7 +197,8 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
       ])
       const name = `site-${projectId.slice(0, 8)}-${deps.now().toString(36)}-${randomBytes(3).toString("hex")}`
       // The VM's timeout runs from its creation, so the session does too.
-      const startedAt = deps.now()
+      startedAt = deps.now()
+      stage = "creating the VM"
       handle = await sdk.create({
         name,
         source: { type: "snapshot", snapshotId: deps.snapshotId },
@@ -196,8 +208,10 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
         persistent: false,
         networkPolicy: hosts.length > 0 ? { allow: hosts } : "deny-all",
       })
+      stage = "writing the files"
       const writes = siteWrites(files)
       if (writes.length > 0) await handle.writeFiles(writes)
+      stage = "launching"
       const launch = JSON.stringify({
         projectId,
         previewSecret: sitePreviewSecret(projectId),
@@ -214,25 +228,49 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
       })
 
       const domain = handle.domain(SITE_PREVIEW_LIMITS.port)
+      stage = "waiting for health"
       await waitForHealth(domain, projectId, claim)
       const problem = await selfCheck(domain, projectId, Object.keys(credentials).length)
       if (problem) {
-        console.warn(`[site-sandbox] a VM was refused: ${problem}`)
+        stage = `the self-check: ${problem}`
         throw new Error(problem)
       }
+      stage = "saving"
       const saved = await state.saveStarted(projectId, claim, {
         sandboxId: name,
         domain,
         sessionStartedAt: new Date(startedAt),
         deadlineAt: new Date(startedAt + sessionMs),
       })
-      if (!saved) throw new Error("The start claim is gone.")
+      if (!saved) {
+        // Stop ended it, the project is gone, or another start took over: not the VM's failure.
+        claimGone = true
+        throw new Error("The start claim is gone.")
+      }
     } catch {
+      // The VM ran from its creation until now, and that time is charged. The rest of the session goes back.
+      const used = handle ? Math.min(sessionMs, Math.max(0, deps.now() - startedAt)) : 0
       if (handle) await discard(handle.name, handle)
-      await state.releaseClaim(projectId, claim).catch(() => {})
-      // Nothing was served from this session, so none of it is charged.
-      await refund(projectId, userId, sessionMs, chargedOn)
+      if (claimGone) {
+        await state.releaseClaim(projectId, claim).catch(() => {})
+      } else {
+        console.warn(`[site-sandbox] a start failed: ${stage}`)
+        // Counted in the same write that ends the claim, so no open between them starts another VM at once.
+        if (!(await state.failStart(projectId, claim, new Date(deps.now())).catch(() => false))) {
+          await state.releaseClaim(projectId, claim).catch(() => {})
+        }
+      }
+      await refund(projectId, userId, sessionMs - used, chargedOn)
     }
+  }
+
+  /** Whether the last failed starts hold off another one now: always after `maxFailedStarts`, else for a backoff. */
+  function backingOff(st: SiteSandboxState | null) {
+    if (!st || st.failureCount <= 0) return false
+    if (st.failureCount >= SITE_PREVIEW_LIMITS.maxFailedStarts) return true
+    if (!st.lastFailedAt) return false
+    const backoff = SITE_PREVIEW_LIMITS.failureBackoffMs * 2 ** (st.failureCount - 1)
+    return deps.now() < st.lastFailedAt.getTime() + backoff
   }
 
   /** Extends a session that is about to end, when both allowances have room and the session stays under its maximum. */
@@ -294,7 +332,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
         const current = await state.get(projectId)
         const running = runningOf(current)
         if (current && running) {
-          if (await healthy(running.domain, projectId)) {
+          if (await runningHealthy(running.domain, projectId)) {
             await extendIfNeeded(input, running)
             return runningStatus(projectId, userId, running.domain)
           }
@@ -302,6 +340,10 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
         } else if (current?.sandboxId) {
           await dropStale(projectId, current)
         }
+
+        // Only the owner reaches open, so only they can clear the streak.
+        if (input.retry && current && current.failureCount > 0) await state.clearFailures(projectId)
+        else if (backingOff(current)) return { state: "unavailable" }
 
         const until = new Date(deps.now() + SITE_PREVIEW_LIMITS.startClaimMs)
         if (!(await state.claimStart(projectId, userId, until))) return { state: "starting" }

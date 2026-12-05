@@ -41,7 +41,7 @@ describe("the platform ceiling", () => {
 })
 
 describe("a start and its claim", () => {
-  it("doesn't save once its claim was taken over: it discards its VM and refunds", async () => {
+  it("doesn't save once its claim was taken over: it discards its VM and refunds what it didn't use", async () => {
     const t = setup({ holdCreate: true })
     await t.runner.open(openA)
     await t.tick()
@@ -60,8 +60,11 @@ describe("a start and its claim", () => {
     const row = (await t.state.get(A))!
     expect(row.sandboxId).toBeNull()
     expect(row.startingUntil?.getTime()).toBe(claim2.getTime())
-    expect(await t.projectUsage(A)).toBe(sessionMs)
-    expect(t.userUsage(7)).toBe(sessionMs)
+    // The first VM ran from its create until it was discarded.
+    const firstRan = startClaimMs + 1_000
+    expect(await t.projectUsage(A)).toBe(sessionMs + firstRan)
+    expect(t.userUsage(7)).toBe(sessionMs + firstRan)
+    expect(row.failureCount).toBe(0)
 
     t.releaseCreate(1)
     await t.settle()
@@ -70,7 +73,7 @@ describe("a start and its claim", () => {
     expect(status.state).toBe("running")
     if (status.state === "running") expect(status.url).toContain(second.name)
     expect(second.stops).toBe(0)
-    expect(await t.projectUsage(A)).toBe(sessionMs)
+    expect(await t.projectUsage(A)).toBe(sessionMs + firstRan)
   })
 
   it("leaves a newer claim in place when a stale start fails", async () => {
@@ -88,6 +91,8 @@ describe("a start and its claim", () => {
     await t.tick()
     expect([...t.handles.values()][0].stops).toBe(1)
     expect((await t.state.get(A))!.startingUntil?.getTime()).toBe(claim2.getTime())
+    // The failure belonged to a claim that was already gone, so it isn't counted against the newer start.
+    expect((await t.state.get(A))!.failureCount).toBe(0)
     expect((await t.runner.open(openA)).state).toBe("starting")
     expect(t.created).toHaveLength(2)
 
@@ -95,7 +100,7 @@ describe("a start and its claim", () => {
     t.releaseCreate(1)
     await t.settle()
     expect((await t.runner.open(openA)).state).toBe("running")
-    expect(await t.projectUsage(A)).toBe(sessionMs)
+    expect(await t.projectUsage(A)).toBe(sessionMs + startClaimMs + 1_000)
   })
 
   it("ends the health wait in time for the self-check to finish before the claim runs out", async () => {
@@ -106,7 +111,7 @@ describe("a start and its claim", () => {
     expect(probes.length).toBeGreaterThan(0)
     for (const probe of probes) expect(probe.at).toBeLessThanOrEqual(T0 + startClaimMs - SELFCHECK_TIMEOUT_MS)
     expect([...t.handles.values()][0].deletes).toBe(1)
-    expect(await t.projectUsage(A)).toBe(0)
+    expect(await t.projectUsage(A)).toBe(t.now() - T0)
   })
 
   it("is ended by stop: the start discards its VM and refunds", async () => {
@@ -194,6 +199,7 @@ describe("refunds across UTC midnight", () => {
     const t = setup()
     t.state.rows.set(A, {
       userId: 7, sandboxId: null, domain: null, startingUntil: null, sessionStartedAt: null, deadlineAt: null, usageDay: "2026-01-02", usageMs: sessionMs,
+      failureCount: 0, lastFailedAt: null,
     })
     expect(await t.state.addProjectUsage(A, -3 * MIN, "2026-01-01")).toBe(sessionMs)
     expect((await t.state.get(A))!.usageDay).toBe("2026-01-02")

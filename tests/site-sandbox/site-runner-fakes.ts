@@ -12,6 +12,7 @@ export function memoryStore(clock: () => number) {
   const users = new Map<string, number>()
   const blank = (userId: number): SiteSandboxState => ({
     userId, sandboxId: null, domain: null, startingUntil: null, sessionStartedAt: null, deadlineAt: null, usageDay: null, usageMs: 0,
+    failureCount: 0, lastFailedAt: null,
   })
   const store: SiteSandboxStore & { rows: Map<string, SiteSandboxState>; users: Map<string, number> } = {
     rows,
@@ -33,8 +34,18 @@ export function memoryStore(clock: () => number) {
     async saveStarted(id, claim, s) {
       const current = rows.get(id)
       if (current?.startingUntil?.getTime() !== claim.getTime()) return false
-      rows.set(id, { ...current, ...s, startingUntil: null })
+      rows.set(id, { ...current, ...s, startingUntil: null, failureCount: 0, lastFailedAt: null })
       return true
+    },
+    async failStart(id, claim, at) {
+      const current = rows.get(id)
+      if (current?.startingUntil?.getTime() !== claim.getTime()) return false
+      rows.set(id, { ...current, startingUntil: null, failureCount: current.failureCount + 1, lastFailedAt: at })
+      return true
+    },
+    async clearFailures(id) {
+      const current = rows.get(id)
+      if (current) rows.set(id, { ...current, failureCount: 0, lastFailedAt: null })
     },
     async saveDeadline(id, deadlineAt) {
       const current = rows.get(id)
@@ -87,6 +98,8 @@ export type FakeHandle = SiteSandboxHandle & {
   writes: { path: string; content: string }[][]
   runArgs: Record<string, unknown> | null
   healthy: boolean
+  /** How many of the next health probes time out even though the VM is healthy. */
+  slowHealthProbes: number
 }
 
 export type SelfcheckAnswer = { status?: number; body: string }
@@ -128,6 +141,8 @@ export function setup(
       ({ status: 200, body: JSON.stringify(options.selfcheck ?? { egressBlocked: true, envKeys: Object.keys(credentials).length }) } as SelfcheckAnswer),
   }
   let files: SiteFile[] = options.files ?? [{ path: "app/page.tsx", content: "export default function Page() { return null }" }]
+  /** While set, create() throws after `createTakesMs`, as when the platform refuses a VM. */
+  const createFailure = { on: false }
 
   const sdk = {
     async create(opts: object) {
@@ -136,6 +151,7 @@ export function setup(
       const name = (opts as { name: string }).name
       if (options.holdCreate) await gate(index).wait
       now += options.createTakesMs ?? 0
+      if (createFailure.on) throw new Error(`the platform refused ${name}`)
       const fake: FakeHandle = {
         name,
         stdin: "",
@@ -145,6 +161,7 @@ export function setup(
         writes: [],
         runArgs: null,
         healthy: !options.neverHealthy,
+        slowHealthProbes: 0,
         domain: () => `https://${name}.vercel.run`,
         async writeFiles(list) {
           fake.writes.push(list.map((file) => ({ path: file.path, content: Buffer.from(file.content).toString("utf8") })))
@@ -180,7 +197,13 @@ export function setup(
     fetchCalls.push({ url: url.href, headers: { ...((init?.headers as Record<string, string>) ?? {}) }, at: now })
     const handle = handles.get(url.hostname.replace(/\.vercel\.run$/, ""))
     if (!handle || !handle.healthy) throw new TypeError("fetch failed")
-    if (url.pathname === "/appx-internal/health") return new Response("ok", { status: 200 })
+    if (url.pathname === "/appx-internal/health") {
+      if (handle.slowHealthProbes > 0) {
+        handle.slowHealthProbes--
+        throw new DOMException("The operation timed out.", "TimeoutError")
+      }
+      return new Response("ok", { status: 200 })
+    }
     if (url.pathname === "/appx-internal/selfcheck") {
       return new Response(selfcheck.answer.body, { status: selfcheck.answer.status ?? 200, headers: { "content-type": "application/json" } })
     }
@@ -218,7 +241,7 @@ export function setup(
   }
 
   return {
-    runner, state, handles, created, kept, fetchCalls, selfcheck, settle, tick,
+    runner, state, handles, created, kept, fetchCalls, selfcheck, settle, tick, createFailure,
     releaseCreate: (i: number) => gate(i).open(),
     setFiles: (value: SiteFile[]) => { files = value },
     setNow: (value: number) => { now = value },

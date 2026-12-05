@@ -7,8 +7,11 @@ import type { SitePreviewStatus } from "@/lib/site-preview-protocol"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 export interface SiteRunner {
-  /** Starts, extends or reuses the project's VM. Never waits for a start: that runs in the background. */
-  open(input: { projectId: string; userId: number; plan: PlanId }): Promise<SitePreviewStatus>
+  /**
+   * Starts, extends or reuses the project's VM. Never waits for a start: that runs in the background. After a failed
+   * start it answers "unavailable" for a while, and after `maxFailedStarts` in a row until `retry` clears the streak.
+   */
+  open(input: { projectId: string; userId: number; plan: PlanId; retry?: boolean }): Promise<SitePreviewStatus>
   /** Writes the files into the running VM. False when no VM is running. */
   sync(projectId: string, files: SiteFile[]): Promise<boolean>
   stop(projectId: string): Promise<void>
@@ -24,6 +27,12 @@ export const SITE_PREVIEW_LIMITS = {
   startWaitMs: 90_000,
   vcpus: 2,
   defaultMaxRunning: 100,
+  /** No start for this long after a failed one, doubling with each failure in a row. */
+  failureBackoffMs: 30_000,
+  /** After this many failed starts in a row, none until the owner retries. */
+  maxFailedStarts: 3,
+  /** Before a second health probe, when the first of a running VM didn't answer. */
+  healthRetryMs: 1_000,
 }
 
 const disabledRunner: SiteRunner = {

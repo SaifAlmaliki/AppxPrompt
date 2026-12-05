@@ -14,6 +14,9 @@ export type SiteSandboxState = {
   deadlineAt: Date | null
   usageDay: string | null
   usageMs: number
+  /** Starts that failed in a row since the last one that worked. */
+  failureCount: number
+  lastFailedAt: Date | null
 }
 
 export interface SiteSandboxStore {
@@ -22,12 +25,19 @@ export interface SiteSandboxStore {
   claimStart(projectId: string, userId: number, until: Date): Promise<boolean>
   /** Clears `startingUntil` only while it is still `claim`, the exact Date the claim was made with. */
   releaseClaim(projectId: string, claim: Date): Promise<void>
-  /** Saves the VM and clears `startingUntil`, only while it is still `claim`. Returns whether a row changed. */
+  /**
+   * Saves the VM, clears `startingUntil` and resets the failure streak, only while the claim is still `claim`.
+   * Returns whether a row changed.
+   */
   saveStarted(
     projectId: string,
     claim: Date,
     s: { sandboxId: string; domain: string; sessionStartedAt: Date; deadlineAt: Date },
   ): Promise<boolean>
+  /** Ends the claim `claim` as a failed start: clears it, counts one more failure and stamps `at`. Only while it is still `claim`. */
+  failStart(projectId: string, claim: Date, at: Date): Promise<boolean>
+  /** Forgets the failure streak, when the owner asks to try again. */
+  clearFailures(projectId: string): Promise<void>
   saveDeadline(projectId: string, deadlineAt: Date): Promise<void>
   /** Moves the deadline from `from` to `to`, only while the VM is `sandboxId` and the deadline is still `from`. */
   extendDeadline(projectId: string, sandboxId: string, from: Date, to: Date): Promise<boolean>
@@ -75,10 +85,23 @@ export const dbSiteSandboxStore: SiteSandboxStore = {
   async saveStarted(projectId, claim, s) {
     const rows = await db
       .update(siteSandboxes)
-      .set({ ...s, startingUntil: null })
+      .set({ ...s, startingUntil: null, failureCount: 0, lastFailedAt: null })
       .where(and(eq(siteSandboxes.projectId, projectId), eq(siteSandboxes.startingUntil, claim)))
       .returning({ projectId: siteSandboxes.projectId })
     return rows.length > 0
+  },
+
+  async failStart(projectId, claim, at) {
+    const rows = await db
+      .update(siteSandboxes)
+      .set({ startingUntil: null, failureCount: sql`${siteSandboxes.failureCount} + 1`, lastFailedAt: at })
+      .where(and(eq(siteSandboxes.projectId, projectId), eq(siteSandboxes.startingUntil, claim)))
+      .returning({ projectId: siteSandboxes.projectId })
+    return rows.length > 0
+  },
+
+  async clearFailures(projectId) {
+    await db.update(siteSandboxes).set({ failureCount: 0, lastFailedAt: null }).where(eq(siteSandboxes.projectId, projectId))
   },
 
   async saveDeadline(projectId, deadlineAt) {
