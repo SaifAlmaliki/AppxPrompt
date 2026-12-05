@@ -207,7 +207,9 @@ describe("UI_KIT", () => {
     )
   })
 
-  it("starts the section library empty", () => {
-    expect(SECTION_LIBRARY).toEqual([])
+  it("keeps the kit and the section library apart", () => {
+    for (const entry of SECTION_LIBRARY) expect(entry.file, entry.name).toMatch(/^components\/sections\/[a-z-]+\.tsx$/)
+    const sections = new Set(SECTION_LIBRARY.map((entry) => entry.name))
+    for (const entry of UI_KIT) expect(sections.has(entry.name), entry.name).toBe(false)
   })
 })

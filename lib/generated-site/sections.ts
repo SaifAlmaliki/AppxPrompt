@@ -192,5 +192,67 @@ export const UI_KIT: SiteLibraryEntry[] = [
   },
 ]
 
-/** The sections pages are built from. Filled in as the library is written. */
-export const SECTION_LIBRARY: SiteLibraryEntry[] = []
+const section = (file: string) => `components/sections/${file}.tsx`
+
+/**
+ * The sections pages are built from. Each `props` is the component's `<Name>Props` type as written in its file, with
+ * whitespace collapsed. They share `NavLink = { label: string; href: string }`, `SectionImage = { src: string; alt:
+ * string; width: number; height: number }` and `HeadingLevel = 2 | 3` from components/sections/types.ts.
+ */
+export const SECTION_LIBRARY: SiteLibraryEntry[] = [
+  {
+    name: "SiteHeader",
+    file: section("site-header"),
+    purpose:
+      'The site\'s header; the layouts already render it. "bar" puts the links beside the name (calm, practical sites), "centered" is a two-tier masthead with the name in the middle (editorial and luxury), "split" floats the links in a tinted track between the name and the actions (playful, friendly brands). Below md the links move into a menu.',
+    props:
+      '{ siteName: string; links: NavLink[]; cta?: NavLink; signIn?: NavLink; variant?: "bar" | "centered" | "split"; themeToggle?: boolean; labels: { menu: string; closeMenu: string; primaryNav: string; theme: string } }',
+  },
+  {
+    name: "SiteFooter",
+    file: section("site-footer"),
+    purpose:
+      'The site\'s footer; the layouts already render it. "columns" gives the name and tagline, the links and the contact details a column each (sites with an address and hours); "minimal" keeps it to one quiet line (portfolios, luxury, bold brands).',
+    props:
+      '{ siteName: string; tagline?: string; links: NavLink[]; contact?: { address?: string; phone?: string; email?: string; hours?: string[] }; variant?: "columns" | "minimal"; labels: { footerNav: string } }',
+  },
+  {
+    name: "HeroSplit",
+    file: section("hero-split"),
+    purpose:
+      "Two-column opening with a tall photo on an accent block; for service businesses with a strong image of the place or the people. Set imageSide to vary it across pages.",
+    props:
+      '{ eyebrow?: string; title: string; lede: string; primary: NavLink; secondary?: NavLink; image?: SectionImage; imageSide?: "start" | "end" }',
+  },
+  {
+    name: "HeroEditorial",
+    file: section("hero-editorial"),
+    purpose:
+      "A magazine-style opening: a heavy rule, the eyebrow in a side rail, a large headline, then a wide captioned photo; for studios, restaurants, journals and anyone with a story to tell.",
+    props:
+      "{ eyebrow?: string; title: string; lede: string; primary?: NavLink; image?: SectionImage; caption?: string }",
+  },
+  {
+    name: "HeroStatement",
+    file: section("hero-statement"),
+    purpose:
+      "Type alone, centred from md up, with an optional row of plain facts (hours, location, who it's for; never statistics); for sites without a good photo, or a confident one-line promise.",
+    props:
+      "{ eyebrow?: string; title: string; lede?: string; primary?: NavLink; secondary?: NavLink; details?: { label: string; value: string }[] }",
+  },
+  {
+    name: "HeroMedia",
+    file: section("hero-media"),
+    purpose:
+      "A wide photo with the copy on a solid panel cut into its corner; for places that sell on how they look (venues, hotels, gyms, salons). Needs a landscape photo.",
+    props: "{ title: string; lede: string; primary: NavLink; image?: SectionImage }",
+  },
+  {
+    name: "CtaBand",
+    file: section("cta-band"),
+    purpose:
+      'A closing call to action between sections or before the footer. "solid" is a full-width band in the primary colour (one per page), "split" a bordered panel with the actions on a tinted side, "quiet" a ruled line of type with an underlined link (editorial and luxury). headingLevel 3 nests it under a section\'s h2.',
+    props:
+      '{ title: string; text?: string; primary: NavLink; secondary?: NavLink; variant?: "solid" | "split" | "quiet"; headingLevel?: HeadingLevel }',
+  },
+]

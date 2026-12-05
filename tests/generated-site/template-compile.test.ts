@@ -35,10 +35,8 @@ const TEMPLATE = resolve("site-template")
 const fromTemplate = createRequire(join(TEMPLATE, "package.json"))
 const run = promisify(execFile)
 
-// The shell files that use section components the template doesn't have yet (the kit is in place). Exactly these are
-// skipped; each one compiles here once its sections exist, and until then scripts/sample-site.mjs check (Task 12)
-// covers them.
-const NEEDS_SECTIONS = ["app/not-found.tsx", "app/(marketing)/layout.tsx", "app/(app)/layout.tsx"]
+// The kit and the header and footer sections are in place, so every generated file compiles; none may be skipped.
+const SKIPPED: string[] = []
 
 const RESOLVE = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]
 
@@ -126,7 +124,7 @@ const PLANS: Record<string, SitePlan> = {
 describe("generated files in the site template", () => {
   it.each(Object.keys(PLANS))("type-check for %s", { timeout: 120_000 }, async (name) => {
     const { kept, skipped } = compilable(generatedSiteFiles(PLANS[name]))
-    expect([...skipped].sort(), "the files that import something the template lacks").toEqual([...NEEDS_SECTIONS].sort())
+    expect([...skipped].sort(), "the files that import something the template lacks").toEqual(SKIPPED)
     expect(kept.map((file) => file.path)).toEqual(
       expect.arrayContaining([
         "lib/env.ts",
@@ -135,6 +133,9 @@ describe("generated files in the site template", () => {
         "server/http.ts",
         "app/sitemap.ts",
         "app/layout.tsx",
+        "app/not-found.tsx",
+        "app/(marketing)/layout.tsx",
+        "app/(app)/layout.tsx",
         "app/(marketing)/loading.tsx",
         "app/(marketing)/error.tsx",
       ]),

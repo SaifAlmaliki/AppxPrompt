@@ -1,0 +1,199 @@
+import type { ReactNode } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { describe, expect, it, vi } from "vitest"
+
+import { CtaBand } from "@/components/sections/cta-band"
+import { HeroEditorial } from "@/components/sections/hero-editorial"
+import { HeroMedia } from "@/components/sections/hero-media"
+import { HeroSplit } from "@/components/sections/hero-split"
+import { HeroStatement } from "@/components/sections/hero-statement"
+import { SiteFooter } from "@/components/sections/site-footer"
+import { SiteHeader } from "@/components/sections/site-header"
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/services" }))
+
+const html = (node: ReactNode) => renderToStaticMarkup(node)
+const count = (text: string, part: string) => text.split(part).length - 1
+/** The opening tags of every link to `href`, whatever order its attributes are in. */
+const anchors = (markup: string, href: string) =>
+  [...markup.matchAll(/<a\b[^>]*>/g)].map((m) => m[0]).filter((a) => a.includes(`href="${href}"`))
+
+const link = { label: "Book a visit", href: "/book" }
+const heroProps = {
+  eyebrow: "Physiotherapy in Leith",
+  title: "Move without pain again",
+  lede: "Assessment, treatment and a plan you can follow at home.",
+  primary: link,
+  secondary: { label: "See treatments", href: "/services" },
+}
+const photo = { src: "https://ik.imagekit.io/x.jpg", alt: "Treatment room", width: 1200, height: 900 }
+const labels = { menu: "Menu", closeMenu: "Close menu", primaryNav: "Main navigation", theme: "Dark mode" }
+const navLinks = [
+  { label: "Home", href: "/" },
+  { label: "Services", href: "/services" },
+]
+
+describe("the heroes", () => {
+  it.each([
+    ["HeroSplit", HeroSplit],
+    ["HeroEditorial", HeroEditorial],
+    ["HeroStatement", HeroStatement],
+    ["HeroMedia", HeroMedia],
+  ] as const)("%s renders the page's one h1", (_, Hero) => {
+    const out = html(<Hero {...heroProps} />)
+    expect(count(out, "<h1")).toBe(1)
+    expect(out).toMatch(/<h1[^>]*class="[^"]*\btext-display\b/)
+    expect(out).toContain('href="/book"')
+  })
+
+  it.each([
+    ["HeroSplit", HeroSplit],
+    ["HeroEditorial", HeroEditorial],
+    ["HeroMedia", HeroMedia],
+  ] as const)("%s shows its photo with the alt text, or a placeholder without one", (_, Hero) => {
+    const withPhoto = html(<Hero {...heroProps} image={photo} />)
+    expect(withPhoto).toContain('alt="Treatment room"')
+    expect(withPhoto).toMatch(/<img[^>]*width="1200"[^>]*height="900"|<img[^>]*height="900"[^>]*width="1200"/)
+    expect(withPhoto).not.toContain('data-slot="image-placeholder"')
+    const without = html(<Hero {...heroProps} />)
+    expect(without).not.toContain("<img")
+    expect(without).toContain('data-slot="image-placeholder"')
+  })
+
+  it("puts HeroSplit's photo on the side asked for, from md: up", () => {
+    expect(html(<HeroSplit {...heroProps} image={photo} imageSide="start" />)).toContain("md:order-first")
+    expect(html(<HeroSplit {...heroProps} image={photo} />)).not.toContain("md:order-first")
+  })
+
+  it("gives HeroEditorial's photo its caption", () => {
+    expect(html(<HeroEditorial {...heroProps} image={photo} caption="The Leith clinic" />)).toMatch(
+      /<figure[\s\S]*<figcaption[^>]*>The Leith clinic<\/figcaption>/,
+    )
+  })
+
+  it("lists HeroStatement's details as facts", () => {
+    const out = html(
+      <HeroStatement
+        {...heroProps}
+        details={[
+          { label: "Open", value: "Mon–Sat, 8–8" },
+          { label: "Where", value: "12 Shore, Leith" },
+        ]}
+      />,
+    )
+    expect(out).toMatch(/<dl[\s\S]*<dt[^>]*>Open<\/dt>[\s\S]*<dd[^>]*>Mon–Sat, 8–8<\/dd>/)
+    expect(count(out, "<dt")).toBe(2)
+  })
+
+  it("leaves out what isn't given", () => {
+    const out = html(<HeroStatement title="Move without pain again" />)
+    expect(out).not.toContain("<a")
+    expect(out).not.toContain("<dl")
+    expect(out).not.toContain("<p")
+  })
+})
+
+describe("SiteHeader", () => {
+  const header = html(<SiteHeader siteName="Physio" links={navLinks} labels={labels} />)
+
+  it("names its navigation and marks the current page", () => {
+    expect(header).toMatch(/<nav[^>]*aria-label="Main navigation"/)
+    const services = anchors(header, "/services")
+    expect(services).toHaveLength(1)
+    expect(services[0]).toContain('aria-current="page"')
+    expect(anchors(header, "/").some((a) => a.includes("aria-current"))).toBe(false)
+  })
+
+  it("opens the menu from a labelled button below md", () => {
+    expect(header).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-controls=/)
+    expect(header).toMatch(/<button[^>]*class="[^"]*\bmd:hidden\b[^"]*"[^>]*>[\s\S]*?Menu/)
+  })
+
+  it("links the site's name home", () => {
+    expect(header).toMatch(/<a[^>]*href="\/"[^>]*>Physio<\/a>|<a[^>]*>Physio<\/a>/)
+    expect(anchors(header, "/").length).toBeGreaterThanOrEqual(2)
+  })
+
+  it.each(["bar", "centered", "split"] as const)("renders the %s layout", (variant) => {
+    const out = html(
+      <SiteHeader
+        siteName="Physio"
+        links={navLinks}
+        cta={link}
+        signIn={{ label: "Sign in", href: "/sign-in" }}
+        variant={variant}
+        themeToggle
+        labels={labels}
+      />,
+    )
+    expect(out).toMatch(new RegExp(`<header[^>]*data-variant="${variant}"`))
+    expect(out).toContain('href="/book"')
+    expect(out).toContain('href="/sign-in"')
+    expect(out).toContain('aria-label="Dark mode"')
+    expect(count(out, "<h1")).toBe(0)
+  })
+
+  it("leaves out the theme toggle, call to action and sign-in unless asked", () => {
+    expect(header).not.toContain('aria-label="Dark mode"')
+    expect(header).not.toContain('href="/book"')
+    expect(header).not.toContain('href="/sign-in"')
+  })
+})
+
+describe("SiteFooter", () => {
+  const contact = {
+    address: "12 Shore, Leith",
+    phone: "+44 131 555 0100",
+    email: "hello@harbour.example",
+    hours: ["Mon–Fri 8–8"],
+  }
+
+  it.each(["columns", "minimal"] as const)("names its navigation in the %s layout", (variant) => {
+    const out = html(
+      <SiteFooter
+        siteName="Physio"
+        tagline="Sports physio"
+        links={navLinks}
+        contact={contact}
+        variant={variant}
+        labels={{ footerNav: "Footer navigation" }}
+      />,
+    )
+    expect(out).toMatch(/<footer[^>]*data-variant/)
+    expect(out).toMatch(/<nav[^>]*aria-label="Footer navigation"/)
+    expect(out).toContain('href="/services"')
+    expect(count(out, "<h1")).toBe(0)
+  })
+
+  it("links the phone and email, written left to right", () => {
+    const out = html(<SiteFooter siteName="Physio" links={[]} contact={contact} labels={{ footerNav: "Footer navigation" }} />)
+    expect(anchors(out, "tel:+441315550100")[0]).toContain('dir="ltr"')
+    expect(anchors(out, "mailto:hello@harbour.example")[0]).toContain('dir="ltr"')
+    expect(out).toContain("<address")
+    expect(out).toContain("Mon–Fri 8–8")
+  })
+})
+
+describe("CtaBand", () => {
+  it("sets its heading at the level asked for, h2 by default", () => {
+    expect(html(<CtaBand title="Book" primary={link} headingLevel={3} />)).toContain("<h3")
+    expect(html(<CtaBand title="Book" primary={link} />)).toContain("<h2")
+  })
+
+  it.each(["solid", "split", "quiet"] as const)("renders the %s layout", (variant) => {
+    const out = html(
+      <CtaBand
+        title="Book"
+        text="Same-week appointments"
+        primary={link}
+        secondary={{ label: "Call", href: "tel:+441315550100" }}
+        variant={variant}
+      />,
+    )
+    expect(out).toMatch(new RegExp(`data-variant="${variant}"`))
+    expect(out).toContain('href="/book"')
+    expect(out).toContain('href="tel:+441315550100"')
+    expect(out).toContain("Same-week appointments")
+    expect(count(out, "<h1")).toBe(0)
+  })
+})

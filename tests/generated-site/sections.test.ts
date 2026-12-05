@@ -1,0 +1,159 @@
+// Source checks over the site template's section library (site-template/components/sections), shared by Tasks 9–11:
+// the entries loop over SECTION_LIBRARY, and the folder checks cover every file in it, helpers included. Rendering is
+// tested inside the template by site-template/appx/tests/sections-*.test.tsx.
+
+import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { describe, expect, it } from "vitest"
+
+import { DIRECTION_SHELL } from "@/lib/generated-site/directions"
+import { isAllowedSiteImport } from "@/lib/generated-site/packages"
+import { SECTION_LIBRARY } from "@/lib/generated-site/sections"
+import { bannedLookProblems, literalColorProblems, physicalClassProblems } from "@/lib/generated-site/token-check"
+
+import { exportedNames, importSpecifiers, jsxElements, jsxTextLiterals, typeSourceText } from "./source"
+
+const DIR = "site-template/components/sections"
+const files = readdirSync(DIR)
+  .filter((name) => /\.tsx?$/.test(name))
+  .sort()
+const read = (name: string) => readFileSync(join(DIR, name), "utf8")
+const isClient = (code: string) => code.startsWith('"use client"')
+
+/** Files in the folder that aren't sections themselves: shared types and the header's client parts. */
+const HELPERS = ["types.ts", "nav-links.tsx", "mobile-nav.tsx"]
+const CLIENT_HELPERS = ["nav-links.tsx", "mobile-nav.tsx"]
+
+const importAllowed = (spec: string) =>
+  spec.startsWith("./") || spec === "@/lib/utils" || spec.startsWith("@/components/") || isAllowedSiteImport(spec)
+
+describe("SECTION_LIBRARY", () => {
+  it.each(SECTION_LIBRARY.map((entry) => [entry.name, entry] as const))("%s matches its file", (_, entry) => {
+    const path = `site-template/${entry.file}`
+    expect(existsSync(path), path).toBe(true)
+    const code = readFileSync(path, "utf8")
+    expect(exportedNames(path, { types: true })).toEqual(expect.arrayContaining([entry.name, `${entry.name}Props`]))
+    // No drift between the index and the code.
+    expect(entry.props).toBe(typeSourceText(path, `${entry.name}Props`))
+    expect(literalColorProblems(code)).toEqual([])
+    expect(physicalClassProblems(code)).toEqual([])
+    expect(bannedLookProblems(code)).toEqual([])
+    if (!entry.name.startsWith("Hero")) expect(code).not.toMatch(/<h1\b|level=\{?1\}?/)
+    for (const el of jsxElements(path, ["img", "Image"])) expect(el.attributes, `line ${el.line}`).toContain("alt")
+    for (const spec of importSpecifiers(code)) expect(importAllowed(spec), spec).toBe(true)
+    expect(entry.client ?? false).toBe(isClient(code))
+    expect(entry.purpose.length, entry.name).toBeGreaterThan(30)
+  })
+
+  it("has four heroes, a header and a footer, and a call-to-action band", () => {
+    expect(SECTION_LIBRARY.filter((e) => e.name.startsWith("Hero"))).toHaveLength(4)
+    expect(SECTION_LIBRARY.map((e) => e.name)).toEqual(
+      expect.arrayContaining(["SiteHeader", "SiteFooter", "HeroSplit", "HeroEditorial", "HeroStatement", "HeroMedia", "CtaBand"]),
+    )
+    expect(new Set(SECTION_LIBRARY.map((e) => e.name)).size).toBe(SECTION_LIBRARY.length)
+  })
+
+  it("puts the header and footer where the generated layout imports them", () => {
+    expect(SECTION_LIBRARY.find((e) => e.name === "SiteHeader")?.file).toBe("components/sections/site-header.tsx")
+    expect(SECTION_LIBRARY.find((e) => e.name === "SiteFooter")?.file).toBe("components/sections/site-footer.tsx")
+  })
+
+  it("offers every header and footer layout a direction defaults to", () => {
+    const header = SECTION_LIBRARY.find((e) => e.name === "SiteHeader")!.props
+    const footer = SECTION_LIBRARY.find((e) => e.name === "SiteFooter")!.props
+    expect(header).toContain('variant?: "bar" | "centered" | "split"')
+    expect(footer).toContain('variant?: "columns" | "minimal"')
+    for (const shell of Object.values(DIRECTION_SHELL)) {
+      expect(header).toContain(`"${shell.header}"`)
+      expect(footer).toContain(`"${shell.footer}"`)
+    }
+  })
+})
+
+describe("the section library's folder", () => {
+  it("holds only library sections and their helpers", () => {
+    const sections = SECTION_LIBRARY.map((e) => e.file.slice("components/sections/".length))
+    expect(files.filter((name) => !HELPERS.includes(name)).sort()).toEqual([...new Set(sections)].sort())
+    for (const helper of HELPERS) expect(files, helper).toContain(helper)
+  })
+
+  it.each(files)("%s uses only tokens, logical sides and allowed imports", (name) => {
+    const code = read(name)
+    expect(literalColorProblems(code)).toEqual([])
+    expect(physicalClassProblems(code)).toEqual([])
+    expect(bannedLookProblems(code)).toEqual([])
+    for (const spec of importSpecifiers(code)) expect(importAllowed(spec), spec).toBe(true)
+  })
+
+  it.each(files)("%s sizes big type only from md: up and uses weights every Arabic face has", (name) => {
+    const code = read(name)
+    expect(code).not.toMatch(/(?<![\w:-])text-(?:[4-9]xl)\b/)
+    expect(code).not.toMatch(/(?<![\w-])(?!md:|lg:)[a-z0-9-]+:text-(?:[4-9]xl)\b/)
+    expect(code).not.toMatch(/\bfont-(?:thin|extralight|light|semibold|extrabold|black)\b/)
+  })
+
+  it.each(files)("%s times motion with tokens and keeps targets and line heights roomy", (name) => {
+    const code = read(name)
+    expect(code).not.toMatch(/(?<![\w-])duration-\d+\b|(?<![\w-])ease-(?:linear|in|out|in-out)\b/)
+    expect(code).not.toMatch(/(?<!motion-safe:)active:-?(?:translate|scale)/)
+    expect(code).not.toMatch(/\bh-(8|9|10)\b/)
+    expect(code).not.toMatch(/\bleading-none\b/)
+  })
+
+  it.each(files)("%s takes all its copy through props", (name) => {
+    expect(jsxTextLiterals(read(name))).toEqual([])
+    expect(read(name)).not.toMatch(/className="[^"]*\bsr-only\b[^"]*"[^>]*>\s*\p{L}/u)
+  })
+
+  it.each(files)("%s leaves the page's h1 to the heroes and sets headings that can wrap", (name) => {
+    const code = read(name)
+    if (!name.startsWith("hero-")) expect(code).not.toMatch(/<h1\b|level=\{?1\}?/)
+    for (const heading of code.matchAll(/<h1\b[^>]*>/g)) {
+      expect(heading[0]).toContain("text-display")
+      expect(heading[0]).toContain("min-w-0")
+    }
+  })
+
+  it.each(files)("%s shows photos with next/image and their alt text", (name) => {
+    const path = join(DIR, name)
+    expect(jsxElements(path, ["img"])).toEqual([])
+    for (const el of jsxElements(path, ["Image"])) {
+      expect(el.attributes, `line ${el.line}`).toEqual(expect.arrayContaining(["alt", "width", "height", "sizes"]))
+    }
+    if (jsxElements(path, ["Image"]).length > 0) expect(read(name)).toMatch(/import Image from "next\/image"/)
+  })
+
+  it.each(files)("%s mirrors icons that point a way", (name) => {
+    for (const icon of read(name).matchAll(/<(?:Arrow|Chevron)(?:Right|Left)(?:Icon)?\b[^>]*>/g))
+      expect(icon[0]).toContain("rtl:-scale-x-100")
+  })
+
+  it("marks exactly the files that need the client", () => {
+    const client = files.filter((name) => isClient(read(name)))
+    const libraryClient = SECTION_LIBRARY.filter((e) => e.client).map((e) => e.file.slice("components/sections/".length))
+    expect(client.sort()).toEqual([...new Set([...CLIENT_HELPERS, ...libraryClient])].sort())
+  })
+
+  it("builds the mobile menu on the kit's Sheet, its close button named in the site's language", () => {
+    const code = read("mobile-nav.tsx")
+    expect(code).toMatch(/from "@\/components\/ui\/sheet"/)
+    expect(code).toMatch(/<SheetContent\b[^>]*closeLabel=\{/)
+    expect(code).toMatch(/className="[^"]*\bmd:hidden\b/)
+  })
+
+  it("marks the current page in the navigation", () => {
+    const code = read("nav-links.tsx")
+    expect(code).toMatch(/usePathname\(\)/)
+    expect(code).toMatch(/aria-current=/)
+  })
+
+  it("starts-aligns the heroes, centring only the statement hero and only from md: up", () => {
+    for (const name of files.filter((n) => n.startsWith("hero-"))) {
+      const code = read(name)
+      expect(code, name).not.toMatch(/(?<![\w:-])text-center\b/)
+      if (name !== "hero-statement.tsx") expect(code, name).not.toMatch(/md:text-center/)
+    }
+    expect(read("hero-statement.tsx")).toMatch(/md:text-center/)
+  })
+})

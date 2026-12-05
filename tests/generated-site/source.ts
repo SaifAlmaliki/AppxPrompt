@@ -26,14 +26,91 @@ function declaredNames(declaration: Node): string[] {
   return declaration.id?.name ? [declaration.id.name as string] : []
 }
 
-/** The values a file exports (`default` for a default export); type-only exports are left out. */
-export function exportedNames(path: string): string[] {
+/** The values a file exports (`default` for a default export); type-only exports are left out unless `types` is set. */
+export function exportedNames(path: string, opts?: { types?: boolean }): string[] {
+  const types = opts?.types === true
   return program(readFileSync(path, "utf8")).flatMap((node) => {
     if (node.type === "ExportDefaultDeclaration") return ["default"]
-    if (node.type !== "ExportNamedDeclaration" || node.exportKind === "type") return []
-    if (node.declaration) return node.declaration.type.startsWith("TS") ? [] : declaredNames(node.declaration)
+    if (node.type !== "ExportNamedDeclaration" || (node.exportKind === "type" && !types)) {
+      return []
+    }
+    if (node.declaration) return node.declaration.type.startsWith("TS") && !types ? [] : declaredNames(node.declaration)
     return node.specifiers
-      .filter((s: Node) => s.exportKind !== "type")
+      .filter((s: Node) => types || s.exportKind !== "type")
       .map((s: Node) => (s.exported.type === "Identifier" ? s.exported.name : s.exported.value) as string)
   })
+}
+
+/**
+ * The source text of the type alias `name`'s right-hand side, with whitespace collapsed to single spaces and the
+ * separator before each closing brace dropped, so a formatted `{ a: string; b: number; }` reads `{ a: string; b: number }`.
+ */
+export function typeSourceText(path: string, name: string): string | undefined {
+  const code = readFileSync(path, "utf8")
+  for (const node of program(code)) {
+    const declaration = node.type === "ExportNamedDeclaration" ? node.declaration : node
+    if (declaration?.type !== "TSTypeAliasDeclaration" || declaration.id.name !== name) continue
+    const { start, end } = declaration.typeAnnotation as { start: number; end: number }
+    return code
+      .slice(start, end)
+      .replace(/\s+/g, " ")
+      .replace(/[;,]\s*\}/g, " }")
+  }
+  return undefined
+}
+
+function visit(node: unknown, onNode: (node: Node) => void) {
+  if (Array.isArray(node)) {
+    for (const child of node) visit(child, onNode)
+    return
+  }
+  if (typeof node !== "object" || node === null) return
+  const current = node as Node
+  if (typeof current.type === "string") onNode(current)
+  for (const [key, value] of Object.entries(current)) {
+    if (key === "loc" || key === "leadingComments" || key === "trailingComments" || key === "innerComments") continue
+    visit(value, onNode)
+  }
+}
+
+function jsxName(name: Node): string {
+  if (name.type === "JSXIdentifier") return name.name
+  if (name.type === "JSXMemberExpression") return `${jsxName(name.object)}.${name.property.name}`
+  return `${name.namespace.name}:${name.name.name}`
+}
+
+/** Each JSX element named one of `names`, with the names of the attributes written on it (spreads as `...`). */
+export function jsxElements(path: string, names: string[]): { name: string; attributes: string[]; line: number }[] {
+  const found: { name: string; attributes: string[]; line: number }[] = []
+  visit(program(readFileSync(path, "utf8")), (node) => {
+    if (node.type !== "JSXOpeningElement") return
+    const name = jsxName(node.name)
+    if (!names.includes(name)) return
+    found.push({
+      name,
+      line: node.loc.start.line,
+      attributes: node.attributes.map((a: Node) => (a.type === "JSXSpreadAttribute" ? "..." : jsxName(a.name))),
+    })
+  })
+  return found
+}
+
+const TEXT_ATTRIBUTES = new Set(["placeholder", "title", "aria-label", "aria-description", "alt", "label"])
+
+/** Words written into JSX (text between tags, or a text attribute's string), which should come in through props. */
+export function jsxTextLiterals(code: string): string[] {
+  const found: string[] = []
+  visit(program(code), (node) => {
+    if (node.type === "JSXText" && /\p{L}/u.test(node.value)) found.push(`${node.loc.start.line}: ${node.value.trim()}`)
+    if (node.type === "JSXElement" || node.type === "JSXFragment") {
+      for (const child of node.children as Node[])
+        if (child.type === "JSXExpressionContainer" && child.expression.type === "StringLiteral" && /\p{L}/u.test(child.expression.value))
+          found.push(`${child.loc.start.line}: ${child.expression.value}`)
+    }
+    if (node.type === "JSXAttribute" && node.name.type === "JSXIdentifier" && TEXT_ATTRIBUTES.has(node.name.name)) {
+      const value = node.value?.type === "JSXExpressionContainer" ? node.value.expression : node.value
+      if (value?.type === "StringLiteral" && /\p{L}/u.test(value.value)) found.push(`${node.loc.start.line}: ${node.name.name}=${value.value}`)
+    }
+  })
+  return found
 }
