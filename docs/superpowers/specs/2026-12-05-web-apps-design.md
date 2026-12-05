@@ -114,6 +114,18 @@ Hosting provider: **Vercel**, because AppxPrompt already runs on it, already use
 - The platform dropdown in `components/home/prompt-composer.tsx` gains **Website** with a browser icon, listed first after the mobile options or as a separate toggle. *(Builder's call on exact placement; it must be impossible to miss.)*
 - The hero speaks to both audiences, e.g. "Turn your idea into an app **or website**", and the suggestion chips change with the selected type (clinic booking site, restaurant with online orders, portfolio, SaaS landing page). Copy in both languages. *(Designer's proposal; the owner reviews the copy.)*
 - Project cards show a "Website" or "Mobile app" label.
+- **Website templates** *(owner's request, 2026-12-05: "the same starter templates we have for mobile apps")*. The home page's "Start from a template" section gets a **Mobile apps / Websites** switch, following the type chosen in the composer. Each website template card is drawn like the mobile cards: emoji, category, name, one-line description, the list of **pages** (instead of screens), and "Use this template". Using one fills the composer with a detailed prompt **and switches the composer to Website**. The prompts name the business, its pages, the features, and the feel of the site, so the planner can pick a fitting design direction. Eight to start *(designer's proposal; the owner reviews the copy)*:
+  - **Physiotherapy clinic** (Healthcare): Home, Treatments, Prices, Book, My bookings, Admin — online booking, calm clinical feel.
+  - **AI & IoT consultancy** (Professional services): Home, Services, Case studies, About, Book a call — a technical consultancy that wins clients with proof, editorial feel.
+  - **Restaurant with online orders** (Food & drink): Home, Menu, Order, Visit us, Admin — pickup orders and opening hours, warm feel.
+  - **Law firm** (Professional services): Home, Practice areas, Team, Request a consultation, Contact — refined, trustworthy.
+  - **Salon & spa** (Beauty): Home, Treatments, Prices, Book, Gallery — booking and a lookbook, soft luxury.
+  - **Fitness studio** (Fitness): Home, Timetable, Memberships, Book a class, My classes — bold, energetic.
+  - **Real estate agency** (Property): Home, Listings, Sell with us, About, Contact — listings with an enquiry form, modern.
+  - **Photography portfolio** (Creative): Home, Portfolio, Packages, About, Contact — image-led, minimal.
+  
+  The quick-prompt chips under the composer use different website ideas from the templates, so the two don't repeat each other: SaaS landing page, tutoring centre, event venue, home cleaning service, dental clinic, coffee shop.
+- Both languages, like the mobile templates. With `WEB_PROJECTS` off, the section looks exactly as today.
 
 ### 3. The plan: pages instead of screens
 

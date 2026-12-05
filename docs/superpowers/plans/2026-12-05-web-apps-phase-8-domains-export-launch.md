@@ -730,15 +730,26 @@ git commit -m "feat(web): website cards show the live site or page wireframes, n
 **Files:**
 - Modify: `app/page.tsx`, `app/layout.tsx` (`generateMetadata`)
 - Modify: `components/home/prompt-composer.tsx`
+- Modify: `components/home/templates-section.tsx` (website templates, Mobile apps / Websites switch)
 - Modify: `lib/home-data.ts`
-- Modify: `messages/en.json`, `messages/ar.json` (`home`, `meta.home`, `composer`, `quickPrompts`)
+- Modify: `messages/en.json`, `messages/ar.json` (`home`, `meta.home`, `composer`, `quickPrompts`, `templates.kind`, `templates.pagesLabel`, `templates.web.*`)
 - Test: `tests/home/composer-kind.test.ts`
+
+> **Scheduling (ruling 2026-12-05):** this task depends only on Phase 1's platform helpers and the flag, so it runs **right after Phase 3** (when websites can actually be built from a prompt), not at the end of Phase 8. Its tests and copy are unchanged by the move.
 
 **Interfaces:**
 - Consumes: `webProjectsEnabled()`, `isWebPlatform`, `composerPlatforms` (Phase 1).
 - Produces (`lib/home-data.ts`):
-  - `WEB_QUICK_PROMPTS`: `[{ id: "clinic-booking", emoji: "🩺" }, { id: "restaurant-orders", emoji: "🍽️" }, { id: "portfolio", emoji: "🎨" }, { id: "saas-landing", emoji: "🚀" }, { id: "law-firm", emoji: "⚖️" }, { id: "fitness-studio", emoji: "🧘" }] as const`
+  - `WEB_QUICK_PROMPTS`: `[{ id: "saas-landing", emoji: "🚀" }, { id: "tutoring-centre", emoji: "📚" }, { id: "event-venue", emoji: "🎉" }, { id: "cleaning-service", emoji: "🧽" }, { id: "dental-clinic", emoji: "🦷" }, { id: "coffee-shop", emoji: "☕" }] as const` (spec §2: different ideas from the templates)
   - `quickPromptsFor(platform: ProjectPlatform)`: `WEB_QUICK_PROMPTS` for `web`, `QUICK_PROMPTS` otherwise.
+  - `WEB_TEMPLATES`: `[{ id: "physio-clinic", emoji: "🩺" }, { id: "tech-consultancy", emoji: "🤖" }, { id: "restaurant", emoji: "🍽️" }, { id: "law-firm", emoji: "⚖️" }, { id: "salon-spa", emoji: "💇" }, { id: "fitness-studio", emoji: "🧘" }, { id: "real-estate", emoji: "🏡" }, { id: "photographer", emoji: "📷" }] as const` (spec §2)
+  - `templatesFor(platform: ProjectPlatform)`: `WEB_TEMPLATES` for `web`, `TEMPLATES` otherwise.
+  - `UsePromptDetail = string | { prompt: string; platform?: ProjectPlatform }` for `USE_PROMPT_EVENT`; a plain string keeps today's behaviour.
+- Templates section (`components/home/templates-section.tsx`, only changed when `webProjects` is true; with it false it renders exactly as today):
+  - A **Mobile apps / Websites** segmented control (`role="radiogroup"`, `templates.kind.label`) above the cards. It follows the composer's type: the composer sends `appxprompt:composer-kind` events on change and the section listens, and choosing a kind in the section sends the same event back so the composer switches too.
+  - Website cards use the same card markup as mobile cards, with `templates.web.<id>.{name, category, description, pages[], prompt}`; the chip list is labelled `templates.pagesLabel` ("Pages" / "الصفحات").
+  - "Use this template" on a website card dispatches `USE_PROMPT_EVENT` with `{ prompt, platform: "web" }`; the composer fills the prompt and switches to Website. Mobile cards keep dispatching a plain string.
+  - Copy: the spec §2 list (names, categories, pages); each prompt is a detailed paragraph naming the business, every page and what it contains, the key features (booking, orders, enquiry forms, galleries) and the feel (which guides the design direction), in the same style as the mobile template prompts. Arabic versions are written natively, not literally translated, with Arabic page names.
 - Composer (only when `webProjects` is true; with it false the composer renders exactly as today):
   - A segmented control (`role="radiogroup"`, label `composer.kind.label`) is first in the toolbar, with **Mobile app** (`SmartphoneIcon`) and **Website** (`GlobeIcon`). Choosing Website sets `platform = "web"`. Choosing Mobile app restores the last mobile choice (default `ios-android`).
   - The existing platform dropdown shows only while Mobile app is chosen, and lists only the three mobile options.
@@ -759,22 +770,39 @@ Copy (EN / AR). The owner reviews it. Write equivalent Arabic prompts for the ch
 | `composer.labelWeb` | Describe the website you want to build | صف الموقع الذي تريد بناءه |
 | `composer.placeholderWeb` | Describe your website… e.g. A site for my physiotherapy clinic with online booking | صف موقعك… مثلًا: موقع لعيادة العلاج الطبيعي مع حجز عبر الإنترنت |
 | `composer.generateWeb` | Generate website | أنشئ الموقع |
-| `quickPrompts.clinic-booking` | Clinic booking site — "A website for my physiotherapy clinic with services, prices, online booking, and a page where patients see their bookings." | موقع حجز لعيادة |
-| `quickPrompts.restaurant-orders` | Restaurant with online orders — "A website for my neighbourhood restaurant with the menu, opening hours, and online orders for pickup." | مطعم مع طلبات عبر الإنترنت |
-| `quickPrompts.portfolio` | Portfolio — "A portfolio site for a freelance photographer with galleries by project and a contact form." | معرض أعمال |
 | `quickPrompts.saas-landing` | SaaS landing page — "A landing page for a scheduling app with features, pricing plans, FAQs, and a waitlist sign-up." | صفحة هبوط لمنتج SaaS |
-| `quickPrompts.law-firm` | Law firm — "A website for a small family law firm with practice areas, the team, and a consultation request form." | مكتب محاماة |
-| `quickPrompts.fitness-studio` | Fitness studio classes — "A website for a yoga studio with the class timetable, memberships, and class booking." | استوديو لياقة |
+| `quickPrompts.tutoring-centre` | Tutoring centre — "A website for a tutoring centre with subjects, tutors, prices, and a form to book a free trial lesson." | مركز دروس خصوصية |
+| `quickPrompts.event-venue` | Event venue — "A website for a wedding and events venue with spaces, packages, a gallery, and an enquiry form with the event date." | قاعة مناسبات |
+| `quickPrompts.cleaning-service` | Home cleaning service — "A website for a home cleaning company with services, prices by home size, and online booking of a cleaning slot." | خدمة تنظيف منازل |
+| `quickPrompts.dental-clinic` | Dental clinic — "A website for a family dental clinic with treatments, the dentists, opening hours, and online appointment requests." | عيادة أسنان |
+| `quickPrompts.coffee-shop` | Coffee shop — "A website for a specialty coffee shop with the menu, the story of our beans, opening hours, and a map." | مقهى |
 
 - [ ] **Step 1: Write the failing test**
 
 ```ts
-expect(quickPromptsFor("web").map((p) => p.id)).toEqual(["clinic-booking", "restaurant-orders", "portfolio", "saas-landing", "law-firm", "fitness-studio"])
+expect(quickPromptsFor("web").map((p) => p.id)).toEqual(["saas-landing", "tutoring-centre", "event-venue", "cleaning-service", "dental-clinic", "coffee-shop"])
 expect(quickPromptsFor("ios")).toBe(QUICK_PROMPTS)
+expect(templatesFor("web").map((t) => t.id)).toEqual(["physio-clinic", "tech-consultancy", "restaurant", "law-firm", "salon-spa", "fitness-studio", "real-estate", "photographer"])
+expect(templatesFor("android")).toBe(TEMPLATES)
+// chips and templates don't repeat each other
+expect(WEB_QUICK_PROMPTS.map((p) => p.id).filter((id) => WEB_TEMPLATES.some((t) => t.id === id))).toEqual([])
 it.each(["en", "ar"])("%s has a label and prompt for every website chip", (locale) => {
   const messages = JSON.parse(readFileSync(`messages/${locale}.json`, "utf8"))
   for (const { id } of WEB_QUICK_PROMPTS) expect(messages.quickPrompts[id]).toEqual({ label: expect.any(String), prompt: expect.any(String) })
 })
+it.each(["en", "ar"])("%s has a complete card for every website template", (locale) => {
+  const messages = JSON.parse(readFileSync(`messages/${locale}.json`, "utf8"))
+  for (const { id } of WEB_TEMPLATES) {
+    const card = messages.templates.web[id]
+    expect(card).toEqual({ name: expect.any(String), category: expect.any(String), description: expect.any(String), pages: expect.any(Array), prompt: expect.any(String) })
+    expect(card.pages.length).toBeGreaterThanOrEqual(4)
+    expect(card.prompt.length).toBeGreaterThan(200) // detailed, like the mobile templates
+  }
+})
+// the composer reads both detail shapes
+expect(readUsePromptDetail("A recipe app")).toEqual({ prompt: "A recipe app" })
+expect(readUsePromptDetail({ prompt: "A clinic site", platform: "web" })).toEqual({ prompt: "A clinic site", platform: "web" })
+expect(readUsePromptDetail({ prompt: "x", platform: "web" }, { webEnabled: false })).toEqual({ prompt: "x" }) // flag off: platform ignored
 ```
 
 - [ ] **Step 2: Run to verify it fails**
@@ -789,6 +817,7 @@ Expected: PASS, including the i18n checks.
 
 - [ ] **Step 5: Check by hand.**
   - With `WEB_PROJECTS=1`, in English and Arabic: the hero reads "app or website", the Website choice is visible without opening anything, the chips switch when you change type, and a website chip fills the composer.
+  - The templates section switches between Mobile apps and Websites with the composer (both ways); "Use this template" on a website card fills the composer and switches it to Website; the website cards look like the mobile ones and list pages.
   - Keyboard: Tab reaches the control, and the arrow keys switch type.
   - With the flag off, the home page looks as it did before.
 
