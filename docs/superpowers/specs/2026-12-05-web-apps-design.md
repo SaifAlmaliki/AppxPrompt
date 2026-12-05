@@ -38,6 +38,8 @@ A website here is both things Lovable makes (agreed, option 3): public marketing
 
 10. **Own your code**: ZIP download and Push to GitHub give a standard Next.js project that runs with `npm install && npm run dev`.
 11. **The home page speaks to website builders too**, not only "Turn your idea into a mobile app".
+12. **Generated sites look modern and sophisticated, not AI-generated** (section 12). *(Owner's requirement.)*
+13. **Generated code is maintainable and reliable**, following software engineering best practices (sections 13 and 14). *(Owner's requirement.)*
 
 ## Non-goals
 
@@ -203,25 +205,88 @@ Hosting provider: **Vercel**, because AppxPrompt already runs on it, already use
 Each step ships behind a `WEB_PROJECTS=1` flag, so mobile is unaffected while it's built.
 
 1. **Template and preview sandbox**: the Next.js template snapshot, the runner (start, resume, write files, stop on idle, token middleware, self-check), the per-project, per-user and platform caps, and a hand-written test site shown in the workspace's browser frame. Measure start times, and confirm CloudHike Auth accepts browser calls from the preview and hosted addresses.
-2. **Project type and plan**: the enum migration, the Website option, the web planner instructions, `SitePlan` and the page plan card.
-3. **Building**: foundation, site shell, components and pages through the job chain, with per-page validation and refunds.
-4. **Editing**: chat edits, click-to-edit with Tailwind, instant themes, AI images.
-5. **CloudHike**: the web backend client, sign-in and owner pages.
-6. **Publishing**: Vercel project per site, sites-domain subdomain, badge, status, errors.
-7. **Server functions on the live site**: route handlers in the preview and in production, credentials as sensitive variables, self-test and Fix it.
-8. **Custom domains** for Pro.
-9. **Export**: ZIP and GitHub.
-10. **Home page copy**, pricing and docs, then turn the flag on **for everyone, Free included**, with tight daily preview limits on Free and larger ones on Pro. `SANDBOX_ALLOWED_USERS` stays available for a staged rollout but is empty at launch. *(Agreed.)*
+2. **Design directions and section library** in the template, with the generated architecture of section 13 (schemas, env, backend client, error and loading files), checked by hand on a sample site in every direction at three widths before any agent uses them.
+3. **Project type and plan**: the enum migration, the Website option, the web planner instructions (including picking a direction), `SitePlan` and the page plan card.
+4. **Building**: foundation, site shell, components and pages through the job chain, with per-page checks, the design review pass, the quality gate, and refunds.
+5. **Editing**: chat edits, click-to-edit with Tailwind, instant themes, AI images.
+6. **CloudHike**: the web backend client, sign-in and owner pages, unique constraints for bookings.
+7. **Publishing**: the domain mitigations, Vercel project per site, `<name>.appxprompt.com`, badge, status, errors.
+8. **Server functions on the live site**: route handlers in the preview and in production, credentials as sensitive variables, self-test, Fix it, and production failure reports.
+9. **Custom domains** for Pro.
+10. **Export**: ZIP and GitHub.
+11. **Home page copy**, pricing and docs, then turn the flag on **for everyone, Free included**, with tight daily preview limits on Free and larger ones on Pro. `SANDBOX_ALLOWED_USERS` stays available for a staged rollout but is empty at launch. *(Agreed.)*
 
-## Open point: the domain for hosted sites
+### 12. Design quality of generated sites: modern and sophisticated, not AI slop
 
-The owner owns `appxprompt.com` and proposed `xxx.appxprompt.com` for sites. AppxPrompt itself runs on `appxprompt.com`, so customer sites there would be the **same site** as AppxPrompt in the browser's eyes:
+*(Owner's requirement. The mechanisms below are the designer's calls.)*
 
-- AI-written code on any customer site could set cookies for all of `appxprompt.com`, which can interfere with AppxPrompt's sign-in.
-- The browser's same-site cookie protections treat requests from customer sites as coming from AppxPrompt itself.
-- If one customer publishes a phishing page, Google Safe Browsing and spam filters can flag the whole domain, including AppxPrompt and `support@appxprompt.com` email.
+Quality comes from **curated systems the model composes within**, not from the model's taste on each page.
 
-This is why Lovable, Vercel and Netlify host customer sites on separate domains (`lovable.app`, `vercel.app`, `netlify.app`). **Recommendation: register a separate domain for sites** (for example `appxprompt.site` or `appxprompt.app`) and keep `appxprompt.com` for AppxPrompt alone. Since the domain is one setting, the rest of the design doesn't change either way.
+- **Design directions.** AppxPrompt ships a small hand-made set of design directions in the site template, for example *Editorial*, *Warm & organic*, *Refined luxury*, *Bold modern*, *Calm clinical*, *Playful*. Each is a complete design system, not a prompt hint:
+  - a distinctive font pairing loaded with `next/font` (display plus text face; never Inter, Roboto, Arial, Space Grotesk or system fonts as the primary face)
+  - a type scale (a fixed ratio such as 1.25), a 4 px spacing scale, radius, border, shadow and motion tokens (100–300 ms, natural easing, respects `prefers-reduced-motion`)
+  - five palettes (the five themes): 4–5 tinted neutrals plus 1–3 sharp accents, light and dark, every text/background pair at WCAG AA contrast or better
+- **The planner picks a direction** that fits the business (a law firm isn't playful; a kids' party venue isn't clinical), and the plan card shows it as the direction's name, the two typefaces and palette swatches, so the owner can change it before building. Stored in `plan.design.direction`. Switching direction later is a chat change that rewrites tokens, not pages.
+- **A section library.** The template includes hand-built, responsive, accessible sections in every direction's style: several hero layouts, feature and service grids, testimonials, pricing, FAQ, team, gallery, booking widget, contact, call-to-action bands, headers and footers. Agents assemble and adapt them, and may write new sections that use only the system's tokens. Two pages of one site never look like two different sites.
+- **Content that belongs to the business.** The planner asks for or infers the real business name, services, prices, location and tone, and copy is written for that business. Forbidden: lorem ipsum, filler slogans ("Unlock your potential", "Elevate your experience", "Welcome to our website"), fake statistics, emoji used as icons. Icons are `lucide-react`. Images are ImageKit generations described for that business (the existing flow), with correct aspect ratios and `alt` text.
+- **Banned looks**, written into the web instructions and checked where code can check them: purple-to-blue gradients on white as a default, generic SaaS blue, glassmorphism, centred-everything layouts, identical three-card rows on every page, more than three typefaces, decorative colour without meaning.
+- **Checked by code** (web validator, alongside the literal-colour rule mobile already has): colours and fonts only from tokens; one `h1` per page and no skipped heading levels; `alt` on every image; marketing pages export `metadata` (title, description, Open Graph); interactive elements are real `button`/`a` elements with visible focus states and at least 44 px targets; no fixed widths that break at 360 px.
+- **Design review pass.** After a page builds and renders, a reviewer prompt reads the page's code against a short rubric (hierarchy, spacing rhythm, contrast, consistency with the site's other pages, copy quality, banned looks) and returns concrete fixes, applied in one round. This costs no extra credits.
+- **Responsive by construction.** Mobile-first Tailwind classes, tested by the per-page check at phone, tablet and desktop widths in the preview (the device toggle uses the same widths).
+- **AppxPrompt's own web workspace UI** (browser frame, device toggle, plan card, publish and domain dialogs) follows AppxPrompt's existing design system (`app/globals.css`, `components/ui`), so it looks like the rest of the product, and is held to the same bar: real loading and empty states, no layout jumps, keyboard accessible, right-to-left correct.
+
+### 13. Engineering quality of generated sites: maintainable and reliable
+
+*(Owner's requirement. The mechanisms below are the designer's calls.)*
+
+- **A fixed architecture, owned by the template, not invented per site.**
+
+  ```text
+  app/(marketing)/...        public pages, server components, metadata
+  app/(app)/...              signed-in customer pages
+  app/(admin)/...            owner-only pages
+  app/api/**/route.ts        server functions
+  components/ui/             the UI kit (template-owned)
+  components/sections/       section library (template-owned, adaptable)
+  components/<feature>/      feature components written by the agent
+  lib/backend/               data client and hooks (generated by AppxPrompt)
+  lib/schemas/               zod schemas, one per collection (generated by AppxPrompt from the plan)
+  lib/env.ts                 typed, validated environment, server-only
+  server/<service>.ts        one module per outside service, server-only
+  ```
+
+  Files AppxPrompt generates (backend client, schemas, types, env, layout shell) are deterministic code, not model output, and the agent may not edit them.
+- **Types end to end.** TypeScript `strict`, no `any`. Collection types and zod schemas are generated from `plan.collections`, so pages, forms and server routes share one definition of each record.
+- **Validation at every boundary.** Forms and route handlers parse input with the same zod schema; route handlers return one error shape (`{ error: { code, message } }`) and use `fail()` for user-facing errors, as today's server rules say.
+- **Server and client kept apart.** Server modules import `server-only`; secrets are read only through `lib/env.ts`; client components never import `server/`.
+- **Failure handled, never swallowed.** Every route group gets `loading.tsx`, `error.tsx` and `not-found.tsx`; data hooks expose loading, empty and error states and pages render all three; outbound calls have timeouts; a missing or rejected credential shows a friendly message, not a crash.
+- **Correctness where money and time are involved.** Bookings and orders are created only through server routes that re-check availability on the server, with an idempotency key from the client so a double click or retry can't create two. Double booking is also prevented by a database unique constraint on the slot (adding `unique` field support to `lib/cloudhike/app-schema.ts`, additively, if it doesn't exist). Payment webhooks verify their signatures and are idempotent.
+- **Public forms are protected**: server-side validation, a honeypot field, and a per-IP rate limit on public form routes.
+- **Secure defaults** in the template's `next.config`: security headers (CSP suited to the site's allowed hosts, `X-Content-Type-Options`, `Referrer-Policy`, frame protection).
+- **Tests.** Server logic the agent writes (availability, pricing, permissions) comes with Vitest unit tests next to it; server routes keep the existing self-test.
+- **Quality gate before handover and before publish**, run in the preview sandbox: formatting (Prettier, applied automatically on write), `eslint`, `tsc --noEmit`, the unit tests, and before publishing a full `next build`. A failure goes back to the agent with the output, up to 2 rounds, before the build step is marked failed (with the usual refund). So a publish that would fail on Vercel is caught before it is sent.
+- **Readable code.** Small components with one job, named exports, descriptive names, no dead code, comments only where something isn't obvious. The exported README explains the structure, how to run it, and the environment variables.
+- **Production failures are visible.** Server function failures on the live site are reported to the owner's Activity tab with the same scrubbed diagnostics and "Fix it" as in the preview. *(Builder picks the mechanism, e.g. the template's route wrapper posting a scrubbed report to AppxPrompt's gateway.)*
+
+### 14. How AppxPrompt's own code for this is built
+
+The same bar applies to the code added to AppxPrompt:
+
+- Follows the repo's existing patterns: dependencies injected (as `VercelRunnerDeps` in `lib/sandbox/vercel-runner.ts`) so everything is testable without Vercel; everything that depends on one provider's API shape lives in one file (as `lib/publish/expo.ts` does for Expo), so `lib/publish/site/vercel.ts` holds all Vercel deployment and domain calls.
+- Test-first, with Vitest, for every new module; the mobile snapshot tests from section 1 guard independence.
+- Every multi-step operation (create Vercel project, set env, attach domain, deploy) is safe to repeat and resumes from what already exists, as `setUpBackend` does.
+- Migrations ship before the code that reads them, as the README describes.
+- No credential in logs, Sentry, API responses or the browser, as the integrations design requires.
+
+## Domain for hosted sites
+
+**Decided: `<name>.appxprompt.com` for now.** The owner will register a separate domain if website traffic grows. Because AppxPrompt itself runs on `appxprompt.com`, browsers treat customer sites as the same site as AppxPrompt, and one phishing site could hurt the whole domain's reputation. Mitigations in the first release *(designer's calls)*:
+
+- AppxPrompt's own cookies are host-only (no `Domain` attribute, `__Host-` prefix where possible), so customer sites can't read them. The builder checks every cookie AppxPrompt and CloudHike Auth set today and fixes any that aren't.
+- AppxPrompt's state-changing routes check the `Origin` header against AppxPrompt's exact origin, since same-site cookie rules no longer separate it from customer sites.
+- Reserved names include everything AppxPrompt uses or may use: `www`, `app`, `api`, `auth`, `admin`, `mail`, `docs`, `status`, `support`, `billing`, `cdn`, `assets`, `preview`, and the like.
+- The suspend tool (section 8) plus Google Search Console on `appxprompt.com` to catch Safe Browsing reports early.
+- **Moving later is one setting** (`SITES_DOMAIN`): new publishes use the new domain, and the old `*.appxprompt.com` wildcard keeps answering with permanent redirects to the new address so links don't break.
 
 ## Left to the builder
 
