@@ -139,6 +139,15 @@ describe("upstreamHeaders", () => {
     expect(upstreamHeaders({ host, origin: `https://${host}` }, { rawUrl: "/contact", internalOrigin }).origin).toBe(`https://${host}`)
   })
 
+  it("reads only the path, so /_next in the query or fragment of a page keeps its Origin", () => {
+    for (const rawUrl of ["/contact?ref=/_next", "/contact?x=/__nextjs_source-map", "/contact#/_next/hmr", "/?/_next"]) {
+      expect(upstreamHeaders({ host, origin: `https://${host}` }, { rawUrl, internalOrigin }).origin, rawUrl).toBe(`https://${host}`)
+    }
+    for (const rawUrl of ["/_next/hmr", "/_next/hmr?id=1", "/__nextjs_source-map?filename=x"]) {
+      expect(upstreamHeaders({ host, origin: `https://${host}` }, { rawUrl, internalOrigin }).origin, rawUrl).toBe(internalOrigin)
+    }
+  })
+
   it("drops hop-by-hop headers from plain requests and keeps them on upgrades", () => {
     const headers = { host, connection: "keep-alive, x-secret", "keep-alive": "timeout=5", "x-secret": "1", te: "trailers", "x-kept": "1" }
     const plain = upstreamHeaders(headers, { rawUrl: "/", internalOrigin })

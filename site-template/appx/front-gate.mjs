@@ -79,7 +79,9 @@ export function upstreamHeaders(headers, { rawUrl, internalOrigin, upgrade = fal
     const listed = typeof out.connection === "string" ? out.connection.split(",").map((name) => name.trim().toLowerCase()) : []
     for (const name of [...HOP_BY_HOP, ...listed]) delete out[name]
   }
-  const path = rawUrl.toLowerCase()
+  // Only the path: a page's query or fragment may mention /_next too.
+  const end = rawUrl.search(/[?#]/)
+  const path = (end === -1 ? rawUrl : rawUrl.slice(0, end)).toLowerCase()
   const devResource = path.includes("/_next") || path.includes("/__nextjs")
   if (devResource && typeof out.host === "string" && out.origin === `https://${out.host}`) out.origin = internalOrigin
   return out
