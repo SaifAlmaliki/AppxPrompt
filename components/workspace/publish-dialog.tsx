@@ -22,7 +22,7 @@ import {
 import type { WebPublishState } from "@/hooks/use-web-publish"
 import { useAuth } from "@/lib/auth-client"
 import { isUpgradeReason, PLANS } from "@/lib/plans"
-import type { ProjectPlatform } from "@/lib/projects"
+import type { MobilePlatform } from "@/lib/projects"
 import {
   FORMAT_PLATFORM,
   VERSION_PATTERN,
@@ -69,7 +69,7 @@ export function PublishDialog({
   webPublish,
 }: {
   projectId: string
-  platform: ProjectPlatform
+  platform: MobilePlatform
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Saves edits still on their way, so the build has them. */
@@ -491,7 +491,7 @@ function ExportForm({
   onExport,
   onDisconnected,
 }: {
-  platform: ProjectPlatform
+  platform: MobilePlatform
   account: string
   initialVersion: string
   busy: boolean

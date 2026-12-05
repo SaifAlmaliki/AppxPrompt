@@ -39,7 +39,8 @@
   "platforms": {
     "ios-android": "iOS و Android",
     "ios": "iOS فقط",
-    "android": "Android فقط"
+    "android": "Android فقط",
+    "web": "موقع ويب"
   },
   "header": {
     "nav": {
@@ -1515,6 +1516,7 @@
     "signInToCreate": "يُرجى تسجيل الدخول لإنشاء مشروع.",
     "invalidRequest": "طلب غير صالح.",
     "projectNotFound": "لم يُعثر على المشروع.",
+    "webNotYet": "هذه الميزة غير متاحة للمواقع بعد.",
     "themeNotFound": "لم يُعثر على السمة.",
     "sessionLookupFailed": "تعذّر التحقق من الجلسة.",
     "anonymousCreator": "صانع على AppxPrompt",

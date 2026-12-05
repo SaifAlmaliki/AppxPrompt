@@ -18,6 +18,7 @@ import { screenLimitMessage } from "@/lib/billing/credits"
 import { getBackendStatus, setUpBackend } from "@/lib/cloudhike/backend"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { buildCost, PLANS } from "@/lib/plans"
+import { isMobilePlatform } from "@/lib/projects"
 import { expandNumberReply } from "@/lib/interview-choices"
 import { normalizeService, serviceDefinitionSchema } from "@/lib/services/definition"
 import { integrationsEnabled } from "@/lib/services/flags"
@@ -553,6 +554,9 @@ export async function runPlannerTurn(
   assetNames: string[],
   account: PlannerState["account"]
 ): Promise<{ confirmed: boolean; plan: AppPlan | null; changes: AppChanges | null }> {
+  // The agent route refuses websites before this, so this only guards the type.
+  const { platform } = project
+  if (!isMobilePlatform(platform)) throw new Error("The planner only plans mobile apps.")
   const turnStartedAt = Date.now()
   configureAgents()
   warnIfSearchUnavailable()
@@ -580,7 +584,7 @@ export async function runPlannerTurn(
     serverRows,
     serverRoutes: project.plan?.serverRoutes ?? [],
     status: project.status,
-    platform: project.platform,
+    platform,
     plan: project.plan,
     builtScreens: rows.filter((row) => row.code).length,
     assetNames,

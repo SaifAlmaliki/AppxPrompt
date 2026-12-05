@@ -9,6 +9,7 @@ import { getRun } from "@/lib/agent/runs"
 import { componentImportProblem, fatalScreenProblem, screenImportProblem } from "@/lib/agent/validate-screen"
 import { errorResponse, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
 import { getCurrentUser } from "@/lib/session"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -43,10 +44,12 @@ async function saveFile(request: Request, { params }: { params: Promise<{ projec
   if (code.length > MAX_FILE_LENGTH) return error("fileTooBigToSave", 400)
 
   const [project] = await db
-    .select({ id: projects.id, plan: projects.plan, status: projects.status })
+    .select({ id: projects.id, platform: projects.platform, plan: projects.plan, status: projects.status })
     .from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
   if (!project?.plan) return error("projectNotFound", 404)
+  const refused = await mobileOnly(project)
+  if (refused) return refused
   if (project.status === "building" || getRun(project.id) || (await activeBuild(project.id))) {
     return error("agentBusyEdit", 409)
   }

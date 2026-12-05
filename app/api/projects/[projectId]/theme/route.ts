@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm"
 import { db, projects } from "@/db"
 import { errorResponse, type ErrorKey } from "@/lib/i18n/server"
 import { getCurrentUser } from "@/lib/session"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -23,10 +24,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ pr
   if (typeof themeId !== "string") return error("invalidRequest", 400)
 
   const [project] = await db
-    .select({ plan: projects.plan })
+    .select({ platform: projects.platform, plan: projects.plan })
     .from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
   if (!project) return error("projectNotFound", 404)
+  const refused = await mobileOnly(project)
+  if (refused) return refused
   if (!project.plan?.themePackage?.themes.some((theme) => theme.id === themeId)) return error("themeNotFound", 404)
 
   await db

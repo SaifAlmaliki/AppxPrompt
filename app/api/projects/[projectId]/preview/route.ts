@@ -8,6 +8,7 @@ import { errorResponse } from "@/lib/i18n/server"
 import { UUID_PATTERN, getProjectAccess } from "@/lib/project-access"
 import { getCurrentUser } from "@/lib/session"
 import { activeTheme } from "@/lib/themes"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 /**
  * The app as a card or a visitor's preview runs it. Always on the local provider,
@@ -20,7 +21,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ pro
   if (!UUID_PATTERN.test(projectId)) return notFound()
 
   const [project] = await db
-    .select({ id: projects.id, title: projects.title, plan: projects.plan, isPublic: projects.isPublic })
+    .select({ id: projects.id, title: projects.title, platform: projects.platform, plan: projects.plan, isPublic: projects.isPublic })
     .from(projects)
     .where(eq(projects.id, projectId))
   if (!project) return notFound()
@@ -29,6 +30,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ pro
     const user = await getCurrentUser().catch(() => null)
     if (!user || !(await getProjectAccess(project.id, user.id))) return notFound()
   }
+  const refused = await mobileOnly(project)
+  if (refused) return refused
 
   const rows = await db.select().from(screens).where(eq(screens.projectId, project.id)).orderBy(asc(screens.position))
   const plan = project.plan && { ...project.plan, backend: null }

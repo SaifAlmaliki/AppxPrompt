@@ -13,6 +13,7 @@ import { integrationsEnabled } from "@/lib/services/flags"
 import { copyServiceDefinitions } from "@/lib/services/store"
 import { getCurrentUser } from "@/lib/session"
 import { copyObject, deleteObjects, safeFileName } from "@/lib/storage"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 function error(key: ErrorKey, status: number) {
   return errorResponse(key, status)
@@ -30,6 +31,8 @@ export async function POST(_request: Request, { params }: { params: Promise<{ pr
   const access = await getProjectAccess(projectId, user.id)
   if (access?.role !== "owner") return error("projectNotFound", 404)
   const { project } = access
+  const refused = await mobileOnly(project)
+  if (refused) return refused
   const t = await serverT("errors")
 
   if (project.status === "building" || getRun(project.id) || (await activeBuild(project.id))) {

@@ -24,7 +24,7 @@ import {
   MAX_ASSET_SIZE,
   MAX_ASSETS,
   MAX_PROMPT_LENGTH,
-  PROJECT_PLATFORMS,
+  MOBILE_PLATFORMS,
   type ProjectPlatform,
 } from "@/lib/projects"
 import { parkPendingPrompt, takePendingPrompt } from "@/lib/pending-prompt"
@@ -124,7 +124,7 @@ export function PromptComposer() {
 
   const [prompt, setPrompt] = React.useState("")
   const [files, setFiles] = React.useState<PromptFile[]>([])
-  const [platform, setPlatform] = React.useState<ProjectPlatform>(PROJECT_PLATFORMS[0])
+  const [platform, setPlatform] = React.useState<ProjectPlatform>(MOBILE_PLATFORMS[0])
   const [error, setError] = React.useState<string | null>(null)
   const [isDragging, setIsDragging] = React.useState(false)
   const [previewFile, setPreviewFile] = React.useState<PromptFile | null>(null)
@@ -257,7 +257,7 @@ export function PromptComposer() {
     const draft = takePendingPrompt()
     if (!draft) return
     setPrompt(draft.prompt)
-    const savedPlatform = PROJECT_PLATFORMS.find((p) => p === draft.platform)
+    const savedPlatform = MOBILE_PLATFORMS.find((p) => p === draft.platform)
     if (savedPlatform) setPlatform(savedPlatform)
     setResumeAfterAuth(true)
   }, [])
@@ -450,7 +450,7 @@ export function PromptComposer() {
                     <ChevronDownIcon className="size-3.5 opacity-60" />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent className="w-44 rounded-2xl">
-                    {PROJECT_PLATFORMS.map((option) => (
+                    {MOBILE_PLATFORMS.map((option) => (
                       <DropdownMenuItem
                         key={option}
                         className="rounded-xl py-2"

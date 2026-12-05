@@ -6,6 +6,7 @@ import { activeBuild } from "@/lib/agent/builds"
 import { getRun } from "@/lib/agent/runs"
 import { errorResponse, type ErrorKey } from "@/lib/i18n/server"
 import { getCurrentUser } from "@/lib/session"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -21,10 +22,12 @@ export async function POST(_request: Request, { params }: { params: Promise<{ pr
   if (!UUID_PATTERN.test(projectId)) return error("projectNotFound", 404)
 
   const [project] = await db
-    .select({ id: projects.id, status: projects.status })
+    .select({ id: projects.id, platform: projects.platform, status: projects.status })
     .from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
   if (!project) return error("projectNotFound", 404)
+  const refused = await mobileOnly(project)
+  if (refused) return refused
 
   if (project.status === "building" || getRun(project.id) || (await activeBuild(project.id))) {
     return error("agentBusy", 409)

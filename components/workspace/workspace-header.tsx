@@ -16,7 +16,7 @@ import {
 } from "lucide-react"
 
 import { isBackendConnected, type BackendStatus } from "@/lib/backend-protocol"
-import { STATUS_STYLES, type ProjectPlatform, type ProjectStatus } from "@/lib/projects"
+import { STATUS_STYLES, type MobilePlatform, type ProjectStatus } from "@/lib/projects"
 import type { ServiceSummary } from "@/lib/services/protocol"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -52,7 +52,7 @@ export function WorkspaceHeader({
   projectId: string
   name: string
   status: ProjectStatus
-  platform: ProjectPlatform
+  platform: MobilePlatform
   credits: number
   backend: BackendStatus
   services: ServiceSummary[]

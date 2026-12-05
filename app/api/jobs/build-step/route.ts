@@ -5,6 +5,7 @@ import { db, projects } from "@/db"
 import { runBuildStep } from "@/lib/agent/builder"
 import { BuildLostError, claimBuildStep, finishBuild, queueNextStep } from "@/lib/agent/builds"
 import { verifyJobSignature } from "@/lib/jobs"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 // Jobs decides when a step has run too long; this only has to outlast its longest timeout on the plan in use.
 // Hobby allows at most 300 seconds.
@@ -27,6 +28,8 @@ export async function POST(request: Request) {
 
   try {
     const [project] = await db.select().from(projects).where(eq(projects.id, build.projectId))
+    const refused = await mobileOnly(project)
+    if (refused) return refused
     const more = await runBuildStep(log, project)
     await log.flush()
     if (more) await queueNextStep(buildId, step)

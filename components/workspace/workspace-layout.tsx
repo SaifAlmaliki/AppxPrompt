@@ -22,7 +22,7 @@ import {
 } from "@/lib/agent-protocol"
 import type { BackendConnectResult, BackendStatus } from "@/lib/backend-protocol"
 import type { GitHubConnectResult } from "@/lib/github-protocol"
-import type { ProjectPlatform, ProjectStatus } from "@/lib/projects"
+import type { MobilePlatform, ProjectStatus } from "@/lib/projects"
 import type { ServiceConnectResult, ServiceSummary } from "@/lib/services/protocol"
 import { cn } from "@/lib/utils"
 import {
@@ -77,7 +77,7 @@ export function WorkspaceLayout({
   project: {
     id: string
     title: string
-    platform: ProjectPlatform
+    platform: MobilePlatform
     status: ProjectStatus
     plan: AppPlan | null
   }

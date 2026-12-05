@@ -19,13 +19,13 @@ import { EDIT_CREDITS, PLANS, SCREEN_CREDITS, type PlanId } from "@/lib/plans"
 import { ALLOWED_COMPONENT_MODULES, ALLOWED_PACKAGES, ALLOWED_PROJECT_MODULES } from "@/lib/generated-app/project-files"
 import { RESEARCH_LIMITS } from "@/lib/research/limits"
 import type { PlannerService } from "@/lib/services/protocol"
-import { PLATFORM_LABELS, type ProjectPlatform, type ProjectStatus } from "@/lib/projects"
+import { PLATFORM_LABELS, type MobilePlatform, type ProjectStatus } from "@/lib/projects"
 import { BASE_THEME_TOKENS, THEME_TOKENS } from "@/lib/themes"
 import { generatedImageUrlStart, isImageKitEnabled } from "@/lib/imagekit"
 
 export type PlannerState = {
   status: ProjectStatus
-  platform: ProjectPlatform
+  platform: MobilePlatform
   plan: AppPlan | null
   /** How many screens already have code. */
   builtScreens: number

@@ -1,17 +1,35 @@
 // Project rules shared by the composer (client) and the projects API (server).
 
-export const PROJECT_PLATFORMS = ["ios-android", "ios", "android"] as const
+export const MOBILE_PLATFORMS = ["ios-android", "ios", "android"] as const
+export type MobilePlatform = (typeof MOBILE_PLATFORMS)[number]
+
+export const PROJECT_PLATFORMS = [...MOBILE_PLATFORMS, "web"] as const
 export type ProjectPlatform = (typeof PROJECT_PLATFORMS)[number]
 
 // English only: for the agent's instructions and prompts. Pages shown to people use `platforms.<id>` in the message files.
-export const PLATFORM_LABELS: Record<ProjectPlatform, string> = {
+export const PLATFORM_LABELS: Record<MobilePlatform, string> = {
   "ios-android": "iOS & Android",
   ios: "iOS only",
   android: "Android only",
 }
 
-export function isProjectPlatform(value: unknown): value is ProjectPlatform {
-  return PROJECT_PLATFORMS.includes(value as ProjectPlatform)
+export function isMobilePlatform(value: unknown): value is MobilePlatform {
+  return MOBILE_PLATFORMS.includes(value as MobilePlatform)
+}
+
+export function isWebPlatform(value: unknown): value is "web" {
+  return value === "web"
+}
+
+/** The platform a new project may have, or null. Websites only while they're turned on. */
+export function resolveNewProjectPlatform(value: unknown, webEnabled: boolean): ProjectPlatform | null {
+  if (isMobilePlatform(value)) return value
+  return webEnabled && isWebPlatform(value) ? value : null
+}
+
+/** The platforms the composer offers, in order. */
+export function composerPlatforms(webEnabled: boolean): readonly ProjectPlatform[] {
+  return webEnabled ? PROJECT_PLATFORMS : MOBILE_PLATFORMS
 }
 
 export const PROJECT_STATUSES = ["planning", "building", "ready", "failed"] as const

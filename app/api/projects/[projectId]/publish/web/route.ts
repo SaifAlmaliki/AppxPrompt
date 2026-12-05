@@ -6,6 +6,7 @@ import { getWebPublish, startWebPublish } from "@/lib/publish/web"
 import { ExportUnavailableError, getProjectAccess } from "@/lib/project-access"
 import { errorResponse, serverT, type ErrorKey } from "@/lib/i18n/server"
 import { getCurrentUser } from "@/lib/session"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 // Only sending the project to Expo happens in this request, which takes seconds. The deploy itself runs on EAS.
 export const maxDuration = 300
@@ -23,6 +24,8 @@ async function ownedProject({ params }: Context) {
   if (!user) return { failure: await error("signInRequired", 401) }
   const access = await getProjectAccess(projectId, user.id)
   if (access?.role !== "owner") return { failure: await error("projectNotFound", 404) }
+  const refused = await mobileOnly(access.project)
+  if (refused) return { failure: refused }
   return { user, project: access.project }
 }
 

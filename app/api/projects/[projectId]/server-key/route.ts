@@ -5,6 +5,7 @@ import { getProjectAccess } from "@/lib/project-access"
 import { integrationsEnabled } from "@/lib/services/flags"
 import { rotateServerKey } from "@/lib/services/server-key"
 import { getCurrentUser } from "@/lib/session"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 /** Gives the app's server functions a new key for reaching its data. Only the owner can. */
 export async function POST(request: Request, { params }: { params: Promise<{ projectId: string }> }) {
@@ -15,6 +16,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
 
   const access = await getProjectAccess(projectId, user.id)
   if (access?.role !== "owner") return errorResponse("projectNotFound", 404)
+  const refused = await mobileOnly(access.project)
+  if (refused) return refused
 
   const body = (await request.json().catch(() => null)) as { action?: unknown } | null
   if (body?.action !== "rotate") return errorResponse("invalidRequest", 400)

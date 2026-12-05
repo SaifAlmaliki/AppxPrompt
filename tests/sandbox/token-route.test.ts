@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   user: null as { id: number } | null,
-  access: null as { role: string } | null,
+  access: null as { role: string; project?: { platform: string } } | null,
 }))
 
 vi.mock("@/lib/session", () => ({ getCurrentUser: async () => mocks.user }))
@@ -21,7 +21,7 @@ beforeEach(() => {
   vi.stubEnv("CLOUDHIKE_ENCRYPTION_KEY", "test-secret")
   vi.stubEnv("APP_INTEGRATIONS", "1")
   mocks.user = { id: 7 }
-  mocks.access = { role: "owner" }
+  mocks.access = { role: "owner", project: { platform: "ios-android" } }
 })
 
 afterEach(() => vi.unstubAllEnvs())
@@ -55,6 +55,13 @@ describe("POST sandbox-token", () => {
     expect((await run()).status).toBe(404)
     vi.stubEnv("SANDBOX_ALLOWED_USERS", "1, 7")
     expect((await run()).status).toBe(200)
+  })
+
+  it("refuses a website project", async () => {
+    mocks.access = { role: "owner", project: { platform: "web" } }
+    const response = await run()
+    expect(response.status).toBe(409)
+    expect((await response.json()).key).toBe("webNotYet")
   })
 
   it("404s when integrations are off", async () => {

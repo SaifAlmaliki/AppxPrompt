@@ -16,6 +16,7 @@ import { MAX_PROMPT_LENGTH } from "@/lib/projects"
 import { redactKeys } from "@/lib/services/key-patterns"
 import { listServiceSummaries } from "@/lib/services/store"
 import { getCurrentUser, type SessionUser } from "@/lib/session"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 // Planning takes seconds. Following a build's stream can take a few minutes, and the build runs on CloudHike Jobs.
 // Hobby allows at most 300 seconds.
@@ -44,6 +45,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     .from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
   if (!project) return error("projectNotFound", 404)
+  const refused = await mobileOnly(project)
+  if (refused) return refused
 
   const body = (await request.json().catch(() => null)) as AgentRequest | null
   if (!body || !["start", "message", "confirm"].includes(body.action)) return error("invalidRequest", 400)

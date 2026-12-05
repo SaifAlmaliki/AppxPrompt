@@ -9,11 +9,11 @@ import { errorResponse, serverT, type ErrorKey, type ErrorValues } from "@/lib/i
 import { LAST_EDITED, SUMMARY_COLUMNS, toProjectSummary } from "@/lib/project-summaries"
 import {
   isAcceptedAsset,
-  isProjectPlatform,
   MAX_ASSET_SIZE,
   MAX_ASSETS,
   MAX_PROMPT_LENGTH,
   projectNameFromPrompt,
+  resolveNewProjectPlatform,
 } from "@/lib/projects"
 import { redactKeys } from "@/lib/services/key-patterns"
 import { getCurrentUser } from "@/lib/session"
@@ -70,8 +70,8 @@ export async function POST(request: Request) {
     return badRequest("promptTooLong", { max: MAX_PROMPT_LENGTH })
   }
 
-  const platform = form.get("platform")
-  if (!isProjectPlatform(platform)) return badRequest("choosePlatform")
+  const platform = resolveNewProjectPlatform(form.get("platform"), false)
+  if (!platform) return badRequest("choosePlatform")
 
   const files = form.getAll("files").filter((f): f is File => f instanceof File && f.size > 0)
   if (files.length > MAX_ASSETS) return badRequest("attachLimit", { max: MAX_ASSETS })

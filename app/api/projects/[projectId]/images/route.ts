@@ -7,6 +7,7 @@ import { IMAGE_CREDITS } from "@/lib/plans"
 import { ImageKitError, UPLOADABLE_IMAGE_TYPES, generateImage, transformImage, uploadImage } from "@/lib/imagekit"
 import { errorResponse, serverT, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
 import { getCurrentUser } from "@/lib/session"
+import { mobileOnly } from "@/lib/web-projects/guard"
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -31,10 +32,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
   if (!UUID_PATTERN.test(projectId)) return error("projectNotFound", 404)
 
   const [project] = await db
-    .select({ id: projects.id })
+    .select({ id: projects.id, platform: projects.platform })
     .from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
   if (!project) return error("projectNotFound", 404)
+  const refused = await mobileOnly(project)
+  if (refused) return refused
 
   try {
     if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
