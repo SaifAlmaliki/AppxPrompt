@@ -698,6 +698,51 @@
       "canvas": "Canvas",
       "preview": "Preview"
     },
+    "site": {
+      "chatNotice": "Building your site by chat arrives in a coming update. For now, here's its live preview.",
+      "previewLabel": "Website preview",
+      "frameTitle": "Live preview of {name}",
+      "reload": "Reload",
+      "address": {
+        "label": "Current page",
+        "starting": "Starting…",
+        "busy": "Waiting for a free spot…",
+        "paused": "Paused",
+        "unavailable": "Not available"
+      },
+      "device": {
+        "label": "Preview width",
+        "desktop": "Desktop",
+        "tablet": "Tablet",
+        "phone": "Phone",
+        "tooltip": "{device} · {width} px"
+      },
+      "status": {
+        "starting": {
+          "title": "Starting your site…",
+          "body": "This takes a few seconds the first time."
+        },
+        "busy": {
+          "title": "Lots of sites are starting right now. Yours is next.",
+          "body": "There's nothing you need to do. It starts on its own as soon as there's room."
+        },
+        "paused": {
+          "title": "Your preview is paused for now",
+          "user": "You've used today's preview time. It comes back {day} at {time}.",
+          "project": "This site has used today's preview time. It comes back {day} at {time}.",
+          "later": "It comes back once the daily limit resets."
+        },
+        "unavailable": {
+          "title": "The preview isn't available right now",
+          "body": "Please try again in a little while.",
+          "retry": "Try again"
+        }
+      },
+      "readOnly": {
+        "title": "The live preview is for the owner only",
+        "body": "Only the person who made this website can open its live preview."
+      }
+    },
     "setUpBackendMessage": "I connected my CloudHike account. Please set up the backend for this app.",
     "header": {
       "viewOnly": "View only",

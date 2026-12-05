@@ -11,7 +11,7 @@ import { getBackendStatus } from "@/lib/cloudhike/backend"
 import { GITHUB_CONNECT_RESULTS, type GitHubConnectResult } from "@/lib/github-protocol"
 import { serverT } from "@/lib/i18n/server"
 import { getProjectAccess } from "@/lib/project-access"
-import { isMobilePlatform } from "@/lib/projects"
+import { isMobilePlatform, isWebPlatform } from "@/lib/projects"
 import { sandboxAllowedFor } from "@/lib/sandbox/allowed"
 import { createSandboxToken } from "@/lib/sandbox/token"
 import { ifIntegrations } from "@/lib/server-routes/gate"
@@ -22,6 +22,7 @@ import { listServiceSummaries } from "@/lib/services/store"
 import { getCurrentUser } from "@/lib/session"
 import { getObjectUrl } from "@/lib/storage"
 import { Logo } from "@/components/home/logo"
+import { SiteWorkspace } from "@/components/workspace/site/site-workspace"
 import { WorkspaceLayout } from "@/components/workspace/workspace-layout"
 import { isImageKitEnabled } from "@/lib/imagekit"
 
@@ -57,6 +58,9 @@ export default async function WorkspacePage({
   const access = await getProjectAccess(projectId, user.id)
   if (!access) notFound()
   const { project, role } = access
+  if (isWebPlatform(project.platform)) {
+    return <SiteWorkspace project={{ id: project.id, title: project.title }} readOnly={role !== "owner"} />
+  }
   // The workspace only shows mobile apps so far.
   if (!isMobilePlatform(project.platform)) notFound()
 
