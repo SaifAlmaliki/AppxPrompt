@@ -76,6 +76,10 @@ function luminance(hex: string) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+/**
+ * WCAG 2 contrast ratio (1 to 21) of two `#rrggbb` colours. Expects `#rrggbb` and doesn't check:
+ * anything else gives a meaningless number, not NaN (`"red"` → 9.45 against white, `"#zzzzzz"` reads as black).
+ */
 export function contrastRatio(a: string, b: string) {
   const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x)
   return (light + 0.05) / (dark + 0.05)

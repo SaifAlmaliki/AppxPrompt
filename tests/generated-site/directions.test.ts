@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -20,9 +20,13 @@ import {
 import { DIRECTION_THEMES, THEME_PAIRS } from "@/lib/generated-site/palettes"
 
 // The template's own Next (the one that loads the fonts), not the root's.
-const fontData = JSON.parse(
-  readFileSync("site-template/node_modules/next/dist/compiled/@next/font/dist/google/font-data.json", "utf8"),
-)
+const FONT_DATA = "site-template/node_modules/next/dist/compiled/@next/font/dist/google/font-data.json"
+const fontData = existsSync(FONT_DATA) ? JSON.parse(readFileSync(FONT_DATA, "utf8")) : null
+
+function googleFonts() {
+  if (!fontData) throw new Error(`${FONT_DATA} not found: run npm install in site-template first`)
+  return fontData
+}
 
 const anyTheme = DESIGN_DIRECTIONS.editorial.themes[0]
 
@@ -50,10 +54,16 @@ describe("contrast helpers", () => {
 
   it("holds accent to 3:1 and everything else to 4.5:1", () => {
     for (const pair of CONTRAST_PAIRS) {
-      const graphic = pair.text === "accent" && (pair.on === "background" || pair.on === "surface")
-      expect(pair.min).toBe(graphic ? 3 : 4.5)
+      expect(pair.min).toBe(pair.text === "accent" ? 3 : 4.5)
     }
-    expect(CONTRAST_PAIRS).toHaveLength(19)
+    expect(CONTRAST_PAIRS).toHaveLength(23)
+  })
+
+  it("checks every colour that sits on surface-muted", () => {
+    const onMuted = CONTRAST_PAIRS.filter((pair) => pair.on === "surface-muted").map((pair) => pair.text)
+    expect(onMuted.sort()).toEqual(
+      ["accent", "danger", "foreground", "muted-foreground", "primary", "success", "warning"].sort(),
+    )
   })
 
   it("aliases shadcn names to real tokens", () => {
@@ -84,6 +94,7 @@ describe("design directions", () => {
         expect(themeContrastProblems(theme)).toEqual([])
         expect(Object.keys(theme.colors).sort()).toEqual([...SITE_COLOR_TOKENS].sort())
       }
+      const fontData = googleFonts()
       for (const font of [
         direction.fonts.display,
         direction.fonts.text,

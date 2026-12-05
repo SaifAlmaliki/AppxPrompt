@@ -59,7 +59,7 @@ export const DIRECTION_THEMES: Record<DirectionId, SiteTheme[]> = {
     theme("signal", "Signal", "light", "#fafaf7 #ffffff #efefea #d6d6cf #111111 #55554f #b4231a #ffffff #0b7a5c #ffffff"),
     theme("acid", "Acid", "light", "#f4f5ef #fcfdf8 #e8eade #d2d5c4 #1b1f16 #575d4d #1b1f16 #f4f5ef #4d7c0f #ffffff"),
     theme("blackout", "Blackout", "dark", "#0b0b0b #151515 #1e1e1e #2e2e2e #f5f5f0 #a3a39b #c6f432 #0b0b0b #ff6a3d #0b0b0b"),
-    theme("volt", "Volt", "dark", "#111111 #1a1a1a #232323 #333333 #f2f2ec #a6a69e #ff6a3d #111111 #c6f432 #111111"),
+    theme("volt", "Volt", "dark", "#15181c #1d2126 #262b31 #3a4048 #eef1f4 #a2aab3 #eef1f4 #15181c #ff3d2e #15181c"),
   ],
   "calm-clinical": [
     theme("linen", "Linen", "light", "#f7f8f6 #ffffff #eef1ee #d8ded9 #1b2622 #56635e #1f6f64 #ffffff #a85a33 #ffffff"),
