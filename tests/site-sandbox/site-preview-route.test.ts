@@ -45,6 +45,27 @@ describe("POST site-preview", () => {
     expect(mocks.open).toHaveBeenCalledWith({ projectId: PROJECT, userId: 7, plan: "free" })
   })
 
+  it("passes on an explicit retry from the JSON body", async () => {
+    const response = await POST(
+      new Request("http://x", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ retry: true }) }),
+      { params: Promise.resolve({ projectId: PROJECT }) },
+    )
+    expect(response.status).toBe(200)
+    expect(mocks.open).toHaveBeenCalledWith({ projectId: PROJECT, userId: 7, plan: "free", retry: true })
+  })
+
+  it.each([
+    ["an empty body", undefined],
+    ["a body that isn't JSON", "retry"],
+    ["retry that isn't true", JSON.stringify({ retry: "yes" })],
+    ["a JSON array", "[true]"],
+    ["JSON null", "null"],
+  ])("opens without a retry for %s", async (_label, body) => {
+    const response = await POST(new Request("http://x", { method: "POST", body }), { params: Promise.resolve({ projectId: PROJECT }) })
+    expect(response.status).toBe(200)
+    expect(mocks.open).toHaveBeenCalledWith({ projectId: PROJECT, userId: 7, plan: "free" })
+  })
+
   it("401s a signed-out visitor", async () => {
     mocks.user = null
     const response = await run()
