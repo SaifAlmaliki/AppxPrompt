@@ -30,6 +30,37 @@ function googleFonts() {
 
 const anyTheme = DESIGN_DIRECTIONS.editorial.themes[0]
 
+/** OKLCH chroma and hue (degrees) of a #rrggbb colour. */
+function oklch(hex: string) {
+  const value = parseInt(hex.slice(1), 16)
+  const [r, g, b] = [(value >> 16) & 255, (value >> 8) & 255, value & 255].map((channel) => {
+    const c = channel / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s
+  const bb = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
+  return { chroma: Math.hypot(a, bb), hue: ((Math.atan2(bb, a) * 180) / Math.PI + 360) % 360 }
+}
+
+// A light/dark pair is one brand in two modes: primary and accent may change lightness, not hue.
+// Below this OKLCH chroma a colour is neutral (ink, off-white) and has no hue to keep.
+const NEUTRAL_CHROMA = 0.03
+const PAIR_HUE_TOLERANCE = 25
+
+/** Why two colours aren't the same hue family, or null when they are. */
+function hueMismatch(light: string, dark: string) {
+  const [a, b] = [oklch(light), oklch(dark)]
+  const neutral = [a.chroma < NEUTRAL_CHROMA, b.chroma < NEUTRAL_CHROMA]
+  if (neutral[0] && neutral[1]) return null
+  if (neutral[0] !== neutral[1]) return `${light} vs ${dark}: one is neutral, the other isn't`
+  const distance = Math.abs(a.hue - b.hue) % 360
+  const degrees = Math.min(distance, 360 - distance)
+  return degrees <= PAIR_HUE_TOLERANCE ? null : `${light} vs ${dark}: ${degrees.toFixed(0)}° apart`
+}
+
 describe("contrast helpers", () => {
   it("measures WCAG 2 contrast", () => {
     expect(contrastRatio("#000000", "#ffffff")).toBeCloseTo(21, 1)
@@ -122,6 +153,18 @@ describe("design directions", () => {
       }
     })
   }
+
+  it("keeps accent and primary hues across each light/dark pair", () => {
+    expect(hueMismatch("#4d7c0f", "#ff3d2e")).toMatch(/° apart$/)
+    expect(hueMismatch("#1a1a17", "#c6f432")).toMatch(/neutral/)
+    for (const id of DIRECTION_IDS) {
+      for (const [lightId, darkId] of THEME_PAIRS[id]) {
+        const [light, dark] = [lightId, darkId].map((themeId) => DIRECTION_THEMES[id].find((t) => t.id === themeId)!)
+        for (const token of ["accent", "primary"] as const)
+          expect(hueMismatch(light.colors[token], dark.colors[token]), `${lightId}/${darkId} ${token}`).toBeNull()
+      }
+    }
+  })
 
   it("bans generic primary fonts", () => {
     for (const family of ["Inter", "Roboto", "Arial", "Helvetica Neue", "Space Grotesk", "system-ui", "-apple-system", "Segoe UI"])
