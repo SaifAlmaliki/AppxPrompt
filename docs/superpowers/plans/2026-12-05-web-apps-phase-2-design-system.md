@@ -102,6 +102,8 @@ git commit -m "feat(web): website plan types and page file paths"
 
 ### Task 2: Design directions, palettes and contrast rules
 
+> **Implemented 2026-12-05 (commits d1c871b, 90ad04f, 1b49605).** The palette values below are the starting values only. Seven dark themes (Ink, Noir, Velvet, Blackout, Volt, Disco, Arcade) were changed so light/dark pairs share their primary and accent hue family, and four surface-muted pairs were added to `CONTRAST_PAIRS`. **`lib/generated-site/palettes.ts` and `directions.ts` are the source of truth; later tasks read values from the code, never from this section.**
+
 **Files:**
 - Create: `lib/generated-site/directions.ts` (directions, fonts, rules, helpers)
 - Create: `lib/generated-site/palettes.ts` (the 30 themes and their light/dark pairs)
