@@ -15,6 +15,8 @@
 
 - **Website projects, phase 1: live preview.** Behind `WEB_PROJECTS=1`, the home page can create a Website project, and its workspace shows the site running live in a browser frame. See "Website previews (phase 1)" below. Migrations 0021, 0022 and 0023 must be applied first.
 
+- **Website projects, phase 2: design system.** Six design directions with five AA themes each, the UI kit and section library in the site template, the generated site files, and a sample site generated from a direction. See "Website design system (phase 2)" below.
+
 - **Publish.** The Publish button exports `.aab`, `.apk`, or `.ipa` files. Nothing builds on Vercel, see "How publishing works" below.
 
 ## How plans and credits work
@@ -126,6 +128,68 @@
 - **Browser sign-in check** (`scripts/check-auth-cors.mjs`, 2026-12-05, against AppxPrompt's own CloudHike Auth). The `POST /sign-in/email` preflight answers 204 with `access-control-allow-origin: *` and `access-control-allow-headers: authorization, content-type, x-api-key` for a `vercel.run` preview, an `appxprompt.com` subdomain and a custom domain alike. So a site in the browser can call CloudHike Auth directly with the `x-api-key` header that generated apps already send. A header named `x-publishable-key` would be refused, so Phase 5 must keep `x-api-key`. The wildcard origin only works without cookies: sign-in has to keep using bearer tokens, not credentialed requests.
 - **Turning it on.** `WEB_PROJECTS=1` together with `SANDBOX_PROVIDER=vercel` shows the Website choice and turns on previews. `SITE_TEMPLATE_SNAPSHOT_ID` must be set too, or previews answer "unavailable". Auth is the same as server functions (OIDC on Vercel, or `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` and `VERCEL_TOKEN`).
 - **Migrations.** Apply 0021 (the `web` project platform), 0022 (`site_files`, `site_sandboxes` and `site_preview_usage`) and 0023 (`site_sandboxes.failure_count` and `last_failed_at`, for the failed-start backoff) before deploying this code (`npm run db:push`). With `WEB_PROJECTS` off nothing reads the new tables, but they're still expected.
+
+## Website design system (phase 2)
+
+- **Six directions** (`lib/generated-site/directions.ts`). Each sets a display and a text face from Google Fonts, an Arabic pair, a type-scale ratio, radius, shadow and motion (100–300 ms, its own easing), plus a header and footer layout (`DIRECTION_SHELL`):
+  - editorial: Newsreader and Libre Franklin (Arabic: Noto Naskh Arabic, IBM Plex Sans Arabic), 1.333, centered header
+  - warm-organic: Fraunces and Nunito Sans (El Messiri, Almarai), 1.25, bar header
+  - refined-luxury: Cormorant and Jost (Amiri, Markazi Text), 1.333, square corners, centered header
+  - bold-modern: Bricolage Grotesque and DM Sans (Alexandria, Readex Pro), 1.414, hard offset shadow, bar header
+  - calm-clinical: Manrope and Atkinson Hyperlegible Next (Noto Kufi Arabic, IBM Plex Sans Arabic), 1.2, bar header
+  - playful: Fredoka and Figtree (Baloo Bhaijaan 2, Tajawal), 1.25, a little overshoot in its easing, split header
+
+  Inter, Roboto, Arial, Helvetica, Space Grotesk and system fonts are never a primary face (`BANNED_PRIMARY_FONT`).
+- **Themes** (`lib/generated-site/palettes.ts`). Five per direction, light and dark, two light/dark pairs each (`THEME_PAIRS`). A paired theme ships both modes with a toggle; an unpaired one ships only its own mode, with no toggle, and stays that way whatever the visitor's system prefers. The palettes are hand-made, so none of them is a stock Tailwind 300–700 shade.
+- **Contrast rules** (`CONTRAST_PAIRS`, tested for every theme). 4.5:1 for text, muted text, primary, both foregrounds on their fills and the status colours on every surface they sit on; 3:1 for the accent. Primary and accent keep their hue within 25° (OKLCH) across a light/dark pair. They're told apart by lightness (0.15) or by colour (one at chroma 0.09 or more). Because contrast is checked on each colour as it is, kit and section text is never faded with `/85`-style opacity (tested).
+- **The kit** (`site-template/components/ui/`). It's shadcn/ui on the tokens: accordion, badge, button, calendar, card, checkbox, dialog, field, image placeholder, input, label, native select, section heading, separator, sheet, skeleton, skip link, textarea, theme provider and theme toggle. Every control is at least 44 px, has the same focus ring, and has a hover state and a different pressed state in both modes. Motion stops under `prefers-reduced-motion`, and there are only logical sides.
+- **The section library** (`site-template/components/sections/`, described to the agent in `lib/generated-site/sections.ts`). It holds:
+  - headers: bar, centered and split. Bar shows its links from lg, or from xl past five links; centered from md; split from lg. Below that the links go in a Sheet menu.
+  - footers: columns and minimal
+  - four heroes: split, editorial, media and statement
+  - a CTA band: solid, split or quiet
+  - content sections: FeatureGrid (list by default, cards, numbered), ServiceList, Testimonials (feature, grid), Pricing, FAQ, Team and Gallery
+  - the BookingWidget and ContactSection forms
+
+  All copy comes through props, and headings follow a `headingLevel`, so a page has one `h1`.
+- **Generated paths and who owns them.** AppxPrompt generates these from the plan (`GENERATED_SITE_PATHS`, `lib/generated-site/site-files.ts`), and agents can't edit them:
+  - `app/globals.css` (the tokens) and `lib/fonts.ts`
+  - `app/layout.tsx`, `app/not-found.tsx`, `app/icon.svg`, `app/opengraph-image.tsx`, `app/robots.ts` and `app/sitemap.ts`
+  - each route group's `layout`, `loading`, `error` and `not-found`
+  - `lib/env.ts`, `lib/site-config.ts`, `lib/site-hosts.json`, `lib/types.ts`, `lib/schemas/`, `lib/backend/` and `server/http.ts`
+
+  The template owns the configs, `proxy.ts`, `appx/`, `lib/utils.ts`, `lib/security-headers.ts`, the kit and the sections (`TEMPLATE_OWNED`), which are never replaced. Pages, the site's own components and its server routes belong to the agent. Robots rules block each private page with a query string too (`/members?` beside `/members$`). Site paths with hidden or reordering characters (including U+00AD, U+061C and U+2060) are refused.
+- **Contract changes in this phase.** The starter's `lib/fonts.ts`, `lib/site-config.ts`, `app/sitemap.ts`, `app/robots.ts`, `env.mjs`, share image and favicons became generated. They were deleted from the template. `lib/site-config.ts` doesn't import env, so client components can use it. The root `tsconfig.json` excludes `site-template`, which type-checks in its own folder. `lib/security-headers.ts` and `lib/server-only-stub.ts` live in the template's `lib/`, never in the preview-only `appx/`. New Website projects start with the sample site (`lib/generated-site/sample-site.ts`, a five-page physiotherapy clinic), and `scripts/sample-site.mjs` writes it into the template, cleans it out and checks every direction.
+- **Start times with the new snapshot** (2026-12-06, `scripts/measure-site-preview.mjs`, 5 cold starts with the sample site). These are medians:
+  - create 0.84 s, healthy 3.38 s and running 3.69 s
+  - the first page took 6.55 s, against Phase 1's 4.87 s: the sample site is bigger and its first compile now builds the kit, the sections and two Google fonts
+  - the next load of `/` took 0.46 s, and an open of a running VM 0.76 s
+
+  Phase 1 measured 3.19 s to healthy. Everything is still well under the 20-second target.
+- **Hand check** (2026-12-05, headless Chromium with axe-core against the launcher on the sample site). It covered the six directions plus editorial in dark mode, bold-modern on the unpaired Signal theme, warm-organic in Arabic, refined-luxury on Velvet and bold-modern on Acid. All five pages were screenshotted at 390, 834 and 1280 px. The final pass found:
+  - no horizontal scroll at 360, 390, 834 or 1280
+  - one `h1` and no skipped levels on every page
+  - no serious or critical axe findings
+  - every control reachable by Tab, with a visible ring
+  - the menu traps focus, closes on Escape and gives focus back to its button
+  - reduced motion takes transitions to 0
+  - a booked slot shows as taken, also after a reload
+  - Arabic is mirrored, in its own faces, with no heading tracking
+  - no Next.js dev indicator
+
+  The first pass found and fixed these:
+  - the solid CTA band's lede at 85% opacity, which fell to 4.1:1 on Sherbet
+  - bar headers wrapping the name and links at 768–1023 px
+  - the feature quote 15 lines tall beside its heading at 834 px
+  - numbered items whose titles didn't line up
+  - pressed outline and ghost buttons, range days and the dark-mode theme toggle that looked the same as hover
+  - Velvet's primary and accent reading as one colour
+  - five stock Tailwind colours
+- **Follow-ups.**
+  - Pricing's narrow action column wraps a long button label onto two lines at 1280 px.
+  - HeroMedia without a photo shows an empty tinted block.
+  - Next has no fallback metrics for Atkinson Hyperlegible Next, so calm-clinical sites log a font-override warning and shift a little when the font loads.
+  - The feature quote is still very large on long quotes at lg.
 
 ## Remaining
 

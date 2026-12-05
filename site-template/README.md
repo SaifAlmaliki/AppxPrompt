@@ -32,3 +32,60 @@ Adapted as the web-apps contract describes:
   and websocket upgrade (`front-gate.mjs`), since `next dev` answers its dev endpoints before `proxy.ts` runs.
   `appx/package.json` only marks the folder as ES modules, so Node can load `preview-auth.ts` there.
 - `app/layout.tsx` and `app/(marketing)/page.tsx` are minimal placeholders that a project's files replace.
+
+## The design system
+
+A site is drawn in one of six design directions (`lib/generated-site/directions.ts` and `palettes.ts` in
+AppxPrompt): editorial, warm-organic, refined-luxury, bold-modern, calm-clinical and playful. A direction sets a
+display and a text face (and an Arabic pair), a type-scale ratio, radius, shadow, motion timings and five themes.
+None of it is written here: AppxPrompt generates `app/globals.css` (the tokens: colours, type scale, spacing,
+radius, shadow, motion, light and dark) and `lib/fonts.ts` (`next/font/google`) from the site's plan, so a template
+component only ever names tokens (`bg-surface`, `text-muted-foreground`, `font-display`, `ease-standard`,
+`duration-(--default-transition-duration)`), never a colour, font or duration of its own. Every text colour is
+checked at WCAG AA (4.5:1, accents 3:1) against every surface it can sit on, so components set text at full
+strength: no `text-foreground/80` and the like, which falls below what was checked.
+
+### The kit (`components/ui/`)
+
+shadcn/ui (new-york, `radix-ui`) adapted to the tokens: accordion, badge, button, calendar (react-day-picker),
+card, checkbox, dialog, field, image-placeholder, input, label, native-select, section-heading, separator, sheet,
+skeleton, skip-link, textarea, theme-provider and theme-toggle (next-themes). Every control is a real `button`,
+`a` or form element, at least 44 px, with the same focus ring (`ring-ring` offset on `ring-offset-background`), a
+hover and a visibly different pressed state, and motion that `prefers-reduced-motion` turns off. Only logical
+classes (`ms-*`, `ps-*`, `start-*`, `border-s`), so an Arabic site mirrors.
+
+### The section library (`components/sections/`)
+
+Headers (`site-header`: bar, centered, split, with `mobile-nav` on the kit's Sheet below the layout's breakpoint)
+and footers (`site-footer`: columns, minimal); four heroes (`hero-split`, `hero-editorial`, `hero-media`,
+`hero-statement`); `cta-band` (solid, split, quiet); content sections `feature-grid` (list, the default; cards;
+numbered), `service-list`, `testimonials` (feature, grid), `pricing`, `faq`, `team` and `gallery`; and the two forms,
+`booking-widget` and `contact-section`, which take an `onSubmit` and never save anything themselves. Each takes all
+its copy and data through props, imports only the kit, `@/lib/utils` and the allowed packages, and sets its own
+headings from a `headingLevel`, so a page keeps one `h1` (the hero's) and no skipped levels.
+`lib/generated-site/sections.ts` in AppxPrompt is what the agent is told about each one.
+
+### What a project's files hold
+
+The project writes everything else, and some of that is generated from its plan rather than written by the agent:
+`app/globals.css`, `app/layout.tsx`, `app/not-found.tsx`, `app/icon.svg`, `app/opengraph-image.tsx`,
+`app/robots.ts`, `app/sitemap.ts`, the `layout`, `loading`, `error` and `not-found` files of the `(marketing)`,
+`(app)` and `(admin)` route groups, `lib/env.ts`, `lib/fonts.ts`, `lib/site-config.ts`, `lib/site-hosts.json`,
+`lib/types.ts`, `lib/schemas/`, `lib/backend/` and `server/http.ts` (`GENERATED_SITE_PATHS` in
+`lib/generated-site/site-files.ts`). Agents can't edit those; the pages, the site's own components and its server
+routes are theirs. The template's own files (`TEMPLATE_OWNED` in `lib/generated-site/files.ts`: the configs,
+`proxy.ts`, `appx/`, `lib/utils.ts`, `lib/security-headers.ts`, the kit and the sections) are never replaced. Without
+the generated files this folder doesn't build as a site: the kit and sections type-check and test on their own.
+
+### Checking it with the sample site
+
+`scripts/sample-site.mjs` in AppxPrompt writes the starter site (a five-page physiotherapy clinic,
+`lib/generated-site/sample-site.ts`) into this folder and takes it out again:
+
+- `node scripts/sample-site.mjs write <direction> [--theme <id>] [--mode dark] [--locale ar]` writes it, keeping
+  what each file held before in `.sample-files.json`. Start `appx/launcher.mjs` on it to look at it.
+- `node scripts/sample-site.mjs clean` puts every file back byte for byte and removes what it added.
+- `node scripts/sample-site.mjs check` writes it in every direction and in Arabic, runs `tsc`, Biome and Vitest
+  on each, then `next build` once (with `.next` set aside), and fails if any step does.
+
+`scripts/build-site-template.mjs` refuses to snapshot while the sample is written, so clean first.
