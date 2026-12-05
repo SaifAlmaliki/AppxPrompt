@@ -140,7 +140,7 @@ it("every mobile-only route calls mobileOnly", () => {
 })
 ```
 
-`MOBILE_ONLY_ROUTES` is the list in Step 5, kept in the test file. Mock `@/lib/i18n/server` as `tests/sandbox/token-route.test.ts` does.
+`MOBILE_ONLY_ROUTES` is the list in Step 5, kept in the test file. Phase 1 guards every route on it; a later phase that gives one of them a web branch removes it from this list in the same task. Mock `@/lib/i18n/server` as `tests/sandbox/token-route.test.ts` does.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -200,25 +200,25 @@ git commit -m "feat(web): add the web platform behind WEB_PROJECTS, mobile route
   - `siteFilesSignature(files: SiteFile[]): string` — sha256 over sorted `path\0content\0`.
 - Produces (`store.ts`): `listSiteFiles(projectId: string): Promise<SiteFile[]>`; `putSiteFiles(projectId: string, files: SiteFile[], tx?: Tx): Promise<void>` — throws `UnsafeSitePathError` on the first unsafe path before writing anything; upserts.
 - Produces (`sample-site.ts`): `sampleSiteFiles(siteName: string): SiteFile[]`, which returns:
-  - `app/layout.tsx`, which renders the header and footer around `children`
+  - `app/layout.tsx` (the root layout), which renders the header and footer around `children`
   - `app/globals.css`, which imports Tailwind 4 and maps the theme variables in `@theme`
-  - `app/page.tsx`: a home page with a hero, three services and a call to action
-  - `app/about/page.tsx`
+  - `app/(marketing)/page.tsx`: a home page with a hero, three services and a call to action
+  - `app/(marketing)/about/page.tsx`
   - `components/site-header.tsx`, with links to `/` and `/about` through `next/link`
   - `components/site-footer.tsx`
 
-  Style with Tailwind utility classes, and keep literal colours out of everything except the variables in `app/globals.css`. This sample stands in until Phase 2's design directions replace it, so keep it tasteful and small. The project's `app/layout.tsx` and `app/globals.css` override the template's minimal defaults from Task 5.
+  Page paths use Phase 2's route groups (`pageFilePath`: `/` → `app/(marketing)/page.tsx`), so Phase 2 replaces the sample without moving files. Style with Tailwind utility classes, and keep literal colours out of everything except the variables in `app/globals.css`. This sample stands in until Phase 2's design directions replace it, so keep it tasteful and small. The project's `app/layout.tsx` and `app/globals.css` override the template's minimal defaults from Task 5.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```ts
-it.each(["app/page.tsx", "components/site-header.tsx", "app/about/page.tsx", "public/logo.svg"])("accepts %s", (p) => expect(isSafeSitePath(p)).toBe(true))
+it.each(["app/(marketing)/page.tsx", "components/site-header.tsx", "app/(marketing)/about/page.tsx", "public/logo.svg"])("accepts %s", (p) => expect(isSafeSitePath(p)).toBe(true))
 it.each(["../x.ts", "/etc/passwd", "app/../proxy.ts", "proxy.ts", "appx/launcher.mjs", "package.json", "next.config.ts", "node_modules/x/index.ts", ".next/x", "app\\page.tsx", "app/page.exe", "app/\u0000.ts", "./app/page.tsx", "secrets/x.ts", "a".repeat(201) + ".ts"])("refuses %s", (p) => expect(isSafeSitePath(p)).toBe(false))
 expect(siteFilesSignature([a, b])).toBe(siteFilesSignature([b, a]))
 expect(siteFilesSignature([a])).not.toBe(siteFilesSignature([{ ...a, content: a.content + " " }]))
 // sample-site.test.ts
 expect(sampleSiteFiles("Physio Clinic").every((f) => isSafeSitePath(f.path))).toBe(true)
-expect(sampleSiteFiles("Physio Clinic").find((f) => f.path === "app/page.tsx")!.content).toContain("Physio Clinic")
+expect(sampleSiteFiles("Physio Clinic").find((f) => f.path === "app/(marketing)/page.tsx")!.content).toContain("Physio Clinic")
 // and every sample file compiles: parse each .tsx with @babel/parser (plugins: jsx, typescript) without throwing
 ```
 
@@ -263,7 +263,7 @@ git commit -m "feat(web): store site files with safe paths, add the sample site"
 - Produces (`site-template/proxy.ts`): `proxy(request: NextRequest)` and `config = { matcher: "/:path*" }`:
   - `GET /appx-enter?t&to` — verify `t` against `APPX_PROJECT_ID` / `APPX_PREVIEW_SECRET` (from the launcher's env); on success redirect 303 to `safeReturnPath(to)` and set `appx_preview=<t>; Path=/; Max-Age=<seconds left>; HttpOnly; Secure; SameSite=None; Partitioned`; on failure 401.
   - `/appx-internal/health` and `/appx-internal/selfcheck` — require `INTERNAL_HEADER === APPX_INTERNAL_SECRET`; health → 200 `ok`; selfcheck → `APPX_SELFCHECK` JSON.
-  - Anything else — 401 with a short plain-text body unless the `appx_preview` cookie verifies; then `NextResponse.next()`.
+  - Anything else — 401 with a short plain-text body unless the `appx_preview` cookie verifies, or the request carries `INTERNAL_HEADER` equal to a non-empty `APPX_INTERNAL_SECRET` (constant-time compare); then `NextResponse.next()`. The internal header lets AppxPrompt's own server-side requests (Phase 3's page checks, Phase 7's self-tests) reach any path.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -283,6 +283,7 @@ expect(safeReturnPath("/about?x=1")).toBe("/about?x=1")
 // - /appx-enter with a valid token → 303, Location ends with "/about", Set-Cookie contains "appx_preview=", "Partitioned", "SameSite=None", "HttpOnly", "Secure"
 // - /appx-enter with B's token → 401
 // - / with no cookie → 401; with the valid cookie → passes (x-middleware-next header present)
+// - /about with x-appxprompt-internal = APPX_INTERNAL_SECRET and no cookie → passes; with a wrong value → 401; with APPX_INTERNAL_SECRET unset and an empty header → 401
 // - /appx-internal/selfcheck without the header → 401; with it → body equals APPX_SELFCHECK
 ```
 
@@ -304,7 +305,7 @@ git commit -m "feat(web): signed preview tokens and the site template's request 
 ### Task 5: The site template, launcher and template snapshot
 
 **Files:**
-- Create: `site-template/package.json`, `site-template/package-lock.json`, `site-template/next.config.ts`, `site-template/tsconfig.json`, `site-template/postcss.config.mjs`, `site-template/app/layout.tsx`, `site-template/app/globals.css`, `site-template/app/page.tsx`, `site-template/.gitignore`
+- Create: `site-template/package.json`, `site-template/package-lock.json`, `site-template/next.config.ts`, `site-template/tsconfig.json`, `site-template/postcss.config.mjs`, `site-template/app/layout.tsx`, `site-template/app/globals.css`, `site-template/app/(marketing)/page.tsx`, `site-template/.gitignore`
 - Create: `site-template/appx/launcher.mjs`, `site-template/appx/launch-config.mjs`
 - Create: `scripts/build-site-template.mjs`
 - Modify: `tsconfig.json` (`exclude` adds `site-template/node_modules`, `site-template/.next`), `eslint` config to ignore `site-template/.next`, `.env.example` (`WEB_PROJECTS=`, `SITE_TEMPLATE_SNAPSHOT_ID=`, `SITE_PREVIEW_MAX_RUNNING=`)
@@ -318,7 +319,7 @@ git commit -m "feat(web): signed preview tokens and the site template's request 
 - Produces (`scripts/build-site-template.mjs`): with `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`, `VERCEL_TOKEN`: creates a sandbox (`image: "vercel/sandbox/node:24"`, `vcpus: 2`, network allowed), writes `site-template/` (without `node_modules`, `.next`) to `/vercel/sandbox/site`, runs `npm ci`, starts the launcher with dummy input, requests `/appx-internal/health` until 200 and `/` once (warms the dev cache), stops the process, calls `sandbox.snapshot({ expiration: 0 })`, prints `SITE_TEMPLATE_SNAPSHOT_ID=<id>`.
 - Template content (Next.js App Router):
   - `app/globals.css` imports Tailwind 4 and defines the placeholder theme variables (`--color-background`, `--color-foreground`, `--color-primary`, `--color-muted`), mapped in `@theme`.
-  - `app/layout.tsx` renders a bare `<html lang="en"><body>{children}</body></html>`, and `app/page.tsx` shows a one-line placeholder. Both are self-contained, so the template runs and warms its cache with no project files; a project's files replace them.
+  - `app/layout.tsx` renders a bare `<html lang="en"><body>{children}</body></html>`, and `app/(marketing)/page.tsx` (the path Phase 2's `pageFilePath("/")` gives) shows a one-line placeholder. There's no `app/page.tsx`: two files for `/` are a Next.js build error. Both are self-contained, so the template runs and warms its cache with no project files; a project's files replace them.
   - `next.config.ts` sets `poweredByHeader: false`.
 
 - [ ] **Step 1: Write the failing test**
@@ -340,7 +341,7 @@ expect(env.NEXT_TELEMETRY_DISABLED).toBe("1")
   2. Flatten `src/` to the root.
   3. Remove what the contract's table removes, and the dependencies that go with it.
   4. Replace its `proxy.ts` with Task 4's gate.
-  5. Make `app/layout.tsx` and `app/page.tsx` the minimal versions described above, and keep `globals.css` with the theme variables.
+  5. Make `app/layout.tsx` and `app/(marketing)/page.tsx` the minimal versions described above (delete the starter's `app/page.tsx`), and keep `globals.css` with the theme variables.
   6. Add Vitest as a dev dependency.
   7. Run `npm install` inside `site-template/` to refresh its lock file.
   8. Check that `npx biome check .` and `npx tsc --noEmit` pass inside `site-template/`.
@@ -408,7 +409,7 @@ export function getSiteRunner(): SiteRunner // disabled runner (always "unavaila
   2. Running but unhealthy → `clearIfCurrent`, stop and delete the VM, refund unused time, continue to start.
   3. Not running → `claimStart`; on losing the claim return `starting`. On winning: `countRunning ≥ maxRunning` → release, `busy`. Charge `sessionMs` to project then user; if either total exceeds the plan's allowance → refund both, release, `paused` with that reason. Otherwise run the start in `keepAlive` and return `starting`.
   4. Start: `create({ name, source: snapshot, ports: [3000], timeout: sessionMs, resources: { vcpus }, persistent: false, networkPolicy: { allow: hosts } })`; write files under `site/`; `runCommand({ cmd: "node", args: ["site/appx/launcher.mjs"], detached: true, stdin })` with the launch JSON line; poll health until `startWaitMs`; read `/appx-internal/selfcheck` and refuse the VM unless `egressBlocked === true` and `envKeys` equals the number of credentials; `saveStarted`. Any failure: discard the VM, clear state, refund both charges.
-- `allowedHosts` for Phase 1: the host of `NEXT_PUBLIC_APP_URL`, `fonts.googleapis.com`, `fonts.gstatic.com`, and the ImageKit endpoint's host when set. `credentials` returns `{}` in Phase 1.
+- `allowedHosts` for Phase 1: the host of `NEXT_PUBLIC_APP_URL`, `fonts.googleapis.com`, `fonts.gstatic.com`, and the ImageKit endpoint's host when set. `credentials` returns `{}` in Phase 1. Both names stay: Phase 5 wires `siteRuntimeSecrets(projectId)` into `credentials`, and Phase 7 extends that function and `allowedHosts`.
 - `sync`: when a VM is running, write each file under `site/` (refusing unsafe paths via `isSafeSitePath`) and return `true`; otherwise `false`.
 
 - [ ] **Step 1: Write the failing tests** (fake SDK, in-memory store, fake clock and fetch, as in `tests/sandbox/vercel-runner.test.ts`)
@@ -499,7 +500,7 @@ Extract the platform and seed decision into `newProjectSeed(platform: ProjectPla
 
 ```ts
 expect(newProjectSeed("ios-android", "Habit Tracker")).toEqual([])
-expect(newProjectSeed("web", "Physio Clinic").map((f) => f.path)).toContain("app/page.tsx")
+expect(newProjectSeed("web", "Physio Clinic").map((f) => f.path)).toContain("app/(marketing)/page.tsx")
 ```
 
 - [ ] **Step 2: Run to verify it fails** → FAIL.
