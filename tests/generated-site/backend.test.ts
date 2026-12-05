@@ -201,6 +201,91 @@ describe("createLocalProvider", () => {
     expect((await collection.list()).map((i: { id: string }) => i.id)).toEqual([added.id, "stored"])
   })
 
+  describe("after a write fails", () => {
+    const user = { id: "a@b.c", email: "a@b.c", name: "Ana" }
+
+    // Real storage with a signed-in user, a setting and stored records, where writes over 100 characters fail.
+    function nearlyFull() {
+      const storage = new MemoryStorage()
+      storage.setItem("site:auth:user", JSON.stringify(user))
+      storage.setItem("site:value:theme", '"dark"')
+      storage.setItem("site:value:lang", '"ar"')
+      storage.setItem("site:collection:bookings", JSON.stringify([{ id: "stored" }]))
+      storage.setItem("site:collection:posts", JSON.stringify([{ id: "post" }]))
+      const setItem = storage.setItem.bind(storage)
+      storage.setItem = (key: string, value: string) => {
+        if (value.length > 100) throw new Error("QuotaExceededError")
+        setItem(key, value)
+      }
+      const removeItem = storage.removeItem.bind(storage)
+      storage.removeItem = (key: string) => {
+        if (key === "site:value:lang") throw new Error("SecurityError")
+        removeItem(key)
+      }
+      return storage
+    }
+
+    async function failOneWrite(backend: any) {
+      await backend.collection("bookings").list()
+      await backend.collection("bookings").insert({ service: "x".repeat(200) })
+    }
+
+    it("still reads what real storage holds", async () => {
+      const storage = nearlyFull()
+      const backend = provider(storage)
+      await failOneWrite(backend)
+      expect(storage.getItem("site:collection:bookings")).toBe('[{"id":"stored"}]')
+      expect(await backend.auth.getUser()).toEqual(user)
+      expect(await backend.keyValue.get("theme")).toBe("dark")
+      expect((await backend.collection("posts").list()).map((i: { id: string }) => i.id)).toEqual(["post"])
+    })
+
+    it("reads back from memory what it couldn't write, and keeps writing other keys to storage", async () => {
+      const storage = nearlyFull()
+      const backend = provider(storage)
+      await failOneWrite(backend)
+      const bookingsCollection = provider(storage).collection("bookings")
+      expect((await bookingsCollection.list()).map((i: { id: string }) => i.id)).toEqual(["stored"])
+      const ids = (await backend.collection("bookings").list()).map((i: { id: string }) => i.id)
+      expect(ids).toHaveLength(2)
+      expect(ids[1]).toBe("stored")
+      await backend.keyValue.set("long", "y".repeat(200))
+      expect(await backend.keyValue.get("long")).toBe("y".repeat(200))
+      await backend.keyValue.set("short", 1)
+      expect(storage.getItem("site:value:short")).toBe("1")
+      // Once a key is in memory, its later writes stay there, even small ones.
+      await backend.collection("bookings").remove(ids[0])
+      expect(storage.getItem("site:collection:bookings")).toBe('[{"id":"stored"}]')
+      expect(await backend.collection("bookings").get(ids[0])).toBeNull()
+    })
+
+    it("reads a removed key as missing", async () => {
+      const storage = nearlyFull()
+      const backend = provider(storage)
+      await failOneWrite(backend)
+      await backend.keyValue.remove("lang")
+      expect(storage.getItem("site:value:lang")).toBe('"ar"')
+      expect(await backend.keyValue.get("lang")).toBeNull()
+      await backend.keyValue.set("long", "y".repeat(200))
+      await backend.keyValue.remove("long")
+      expect(await backend.keyValue.get("long")).toBeNull()
+      await backend.auth.signOut()
+      expect(await backend.auth.getUser()).toBeNull()
+    })
+
+    it("keeps its loaded records on a storage event", async () => {
+      const window = new EventTarget()
+      const storage = nearlyFull()
+      const backend = provider(storage, { window })
+      await failOneWrite(backend)
+      const before = (await backend.collection("bookings").list()).map((i: { id: string }) => i.id)
+      window.dispatchEvent(Object.assign(new Event("storage"), { key: "site:collection:bookings" }))
+      window.dispatchEvent(Object.assign(new Event("storage"), { key: null }))
+      expect(backend.collection("bookings").peek().map((i: { id: string }) => i.id)).toEqual(before)
+      expect(before).toHaveLength(2)
+    })
+  })
+
   it("uses localStorage by default, and memory when there is none", async () => {
     const storage = new MemoryStorage()
     await provider(undefined, { localStorage: storage }).keyValue.set("theme", "dark")

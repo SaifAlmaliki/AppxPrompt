@@ -97,6 +97,24 @@ describe("siteSchemaFiles", () => {
     expect(file.content).toContain("export type NewBooking = z.infer<typeof newBookingSchema>;")
   })
 
+  it("only makes a references field non-empty when it's a string", () => {
+    const collection: DataCollection = {
+      name: "notes",
+      typeName: "Note",
+      fields: [
+        { name: "pinned", type: "boolean", references: "clients" },
+        { name: "rank", type: "number", references: "clients" },
+        { name: "tagIds", type: "string[]", references: "clients" },
+      ],
+      items: [{ id: "n1", pinned: false, rank: 0, tagIds: [] }],
+    }
+    const [file] = siteSchemaFiles([collection])
+    expect(file.content).not.toContain(".min(1)")
+    const mod = loadSchemas([collection])
+    expect(mod.noteSchema.safeParse(collection.items[0]).success).toBe(true)
+    expect(validSeedItems(collection).map((i) => i.id)).toEqual(["n1"])
+  })
+
   it("keeps a hostile field name literal", () => {
     const name = "q\"\n`${x}` </script> \u2028\\"
     const collection: DataCollection = { name: "notes", typeName: "Note", fields: [{ name, type: "string" }], items: [] }

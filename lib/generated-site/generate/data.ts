@@ -124,7 +124,7 @@ function schemaFile(collection: DataCollection): string {
     `${key("id")}: z.string()`,
     `${key("createdAt")}: z.string().optional()`,
     `${key("updatedAt")}: z.string().optional()`,
-    ...collection.fields.map((field) => `${key(field.name)}: ${ZOD_TYPES[field.type]}${field.references ? ".min(1)" : ""}`),
+    ...collection.fields.map((field) => `${key(field.name)}: ${ZOD_TYPES[field.type]}${field.references && field.type === "string" ? ".min(1)" : ""}`),
   ]
   return [
     `import { z } from "zod";\n`,

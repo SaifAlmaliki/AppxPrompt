@@ -103,26 +103,39 @@ function browserStorage(): Storage | null {
 }
 
 // localStorage can throw on any call: in private browsing, when it's full, or when the visitor blocks it.
-// After the first throw, everything stays in memory for the rest of the visit.
+// A read that throws means it can't be used, so everything stays in memory for the rest of the visit.
+// A write that throws usually means it's full: what it holds is still read, and that key lives in memory from then on.
 function createStore(storage: Storage | null): Store {
-  const memory = new Map<string, string>();
+  // Values that couldn't be written, read before storage. null marks a key removed in memory only.
+  const overlay = new Map<string, string | null>();
   let target = storage;
 
-  function attempt<T>(use: (storage: Storage) => T, fallback: () => T): T {
-    if (target) {
+  function write(key: string, value: string | null) {
+    if (target && !overlay.has(key)) {
       try {
-        return use(target);
+        if (value === null) target.removeItem(key);
+        else target.setItem(key, value);
+        return;
       } catch {
-        target = null;
+        // Kept in memory below.
       }
     }
-    return fallback();
+    overlay.set(key, value);
   }
 
   return {
-    get: (key) => attempt((s) => s.getItem(key), () => memory.get(key) ?? null),
-    set: (key, value) => attempt((s) => s.setItem(key, value), () => void memory.set(key, value)),
-    remove: (key) => attempt((s) => s.removeItem(key), () => void memory.delete(key)),
+    get(key) {
+      if (overlay.has(key)) return overlay.get(key) ?? null;
+      if (!target) return null;
+      try {
+        return target.getItem(key);
+      } catch {
+        target = null;
+        return null;
+      }
+    },
+    set: (key, value) => write(key, value),
+    remove: (key) => write(key, null),
   };
 }
 
