@@ -176,6 +176,54 @@ describe("the other kit pieces", () => {
     expect(out).toMatch(/dir="rtl"/)
   })
 
+  // DayPicker's default nav always draws previous ← and next →, whatever `dir` is; the "around" layout flips them itself.
+  const navButton = (out: string, which: "previous" | "next") =>
+    new RegExp(`<button[^>]*class="[^"]*rdp-button_${which}[^"]*"`).exec(out)?.[0] ?? ""
+
+  it("Calendar points the month arrows the reading way in right-to-left", () => {
+    const rtl = html(<Calendar dir="rtl" mode="single" defaultMonth={new Date(2026, 0, 1)} />)
+    expect(navButton(rtl, "previous")).toContain("[&amp;&gt;svg]:-scale-x-100")
+    expect(navButton(rtl, "next")).toContain("[&amp;&gt;svg]:-scale-x-100")
+    const ltr = html(<Calendar dir="ltr" mode="single" defaultMonth={new Date(2026, 0, 1)} />)
+    expect(navButton(ltr, "previous")).not.toBe("")
+    expect(navButton(ltr, "previous")).not.toContain("-scale-x-100")
+    const around = html(<Calendar dir="rtl" navLayout="around" mode="single" defaultMonth={new Date(2026, 0, 1)} />)
+    expect(navButton(around, "previous")).not.toBe("")
+    expect(navButton(around, "previous")).not.toContain("-scale-x-100")
+  })
+
+  it("Calendar's month and year dropdowns are 44 px targets", () => {
+    const out = html(
+      <Calendar
+        dir="ltr"
+        mode="single"
+        captionLayout="dropdown"
+        startMonth={new Date(2025, 0, 1)}
+        endMonth={new Date(2027, 11, 1)}
+        defaultMonth={new Date(2026, 0, 1)}
+      />,
+    )
+    const labels = [...out.matchAll(/class="([^"]*rdp-caption_label[^"]*)"/g)].map((m) => m[1])
+    expect(labels).toHaveLength(2)
+    for (const label of labels) expect(label).toMatch(/\bh-11\b/)
+    expect(out).not.toMatch(/class="[^"]*\bh-10\b/)
+  })
+
+  it("AccordionTrigger takes a heading level", () => {
+    const item = (level?: 2 | 3 | 4) =>
+      html(
+        <Accordion type="single" collapsible>
+          <AccordionItem value="a">
+            <AccordionTrigger level={level}>Question</AccordionTrigger>
+            <AccordionContent>Answer</AccordionContent>
+          </AccordionItem>
+        </Accordion>,
+      )
+    expect(item(2)).toMatch(/<h2[^>]*>\s*<button[^>]*aria-expanded="false"/)
+    expect(item(4)).toMatch(/<h4[^>]*>\s*<button/)
+    expect(item()).toMatch(/<h3[^>]*>\s*<button/)
+  })
+
   it("Card, Badge, Label, Separator and Skeleton render", () => {
     const out = html(
       <Card>

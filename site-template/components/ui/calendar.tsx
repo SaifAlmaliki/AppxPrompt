@@ -26,7 +26,8 @@ const CHEVRONS = {
   down: ChevronDownIcon,
 } as const;
 
-// DayPicker flips its arrow keys and its previous/next chevrons from `dir`, so the calendar always takes one.
+// DayPicker flips its arrow keys from `dir`, so the calendar always takes one. Its default nav still draws
+// previous ← and next → in either direction (only navLayout="around" flips them), so those get mirrored here.
 function Calendar({
   className,
   classNames,
@@ -34,6 +35,7 @@ function Calendar({
   captionLayout = "label",
   components,
   dir,
+  navLayout,
   ...props
 }: React.ComponentProps<typeof DayPicker> & {
   dir: "ltr" | "rtl";
@@ -42,11 +44,13 @@ function Calendar({
   const navButton = cn(
     buttonVariants({ variant: "ghost", size: "icon" }),
     "select-none aria-disabled:opacity-50",
+    dir === "rtl" && navLayout !== "around" && "[&>svg]:-scale-x-100",
   );
 
   return (
     <DayPicker
       dir={dir}
+      navLayout={navLayout}
       showOutsideDays={showOutsideDays}
       captionLayout={captionLayout}
       className={cn(
@@ -83,7 +87,7 @@ function Calendar({
           "select-none font-medium",
           captionLayout === "label"
             ? "text-base"
-            : "flex h-10 items-center gap-1 rounded-md ps-3 pe-2 text-base [&>svg]:size-4 [&>svg]:text-muted-foreground",
+            : "flex h-11 items-center gap-1 rounded-md ps-3 pe-2 text-base [&>svg]:size-4 [&>svg]:text-muted-foreground",
           defaults.caption_label,
         ),
         month_grid: cn("w-full border-collapse", defaults.month_grid),
@@ -163,10 +167,10 @@ function CalendarDayButton({
       data-range-middle={modifiers.range_middle || undefined}
       className={cn(
         buttonVariants({ variant: "ghost", size: "icon" }),
-        "size-(--cell-size) font-normal tabular-nums leading-none",
+        "size-(--cell-size) font-normal tabular-nums leading-normal",
         modifiers.today &&
           "font-bold underline decoration-2 decoration-accent underline-offset-4",
-        "data-[range-middle=true]:rounded-none data-[range-end=true]:bg-primary data-[range-middle=true]:bg-surface-muted data-[range-start=true]:bg-primary data-[selected-single=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-start=true]:text-primary-foreground data-[selected-single=true]:text-primary-foreground data-[range-end=true]:hover:bg-primary/90 data-[range-start=true]:hover:bg-primary/90 data-[selected-single=true]:hover:bg-primary/90",
+        "data-[range-middle=true]:rounded-none data-[range-end=true]:bg-primary data-[range-middle=true]:bg-surface-muted data-[range-start=true]:bg-primary data-[selected-single=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-start=true]:text-primary-foreground data-[selected-single=true]:text-primary-foreground data-[range-end=true]:active:bg-primary/80 data-[range-start=true]:active:bg-primary/80 data-[selected-single=true]:active:bg-primary/80 data-[range-end=true]:hover:bg-primary/90 data-[range-start=true]:hover:bg-primary/90 data-[selected-single=true]:hover:bg-primary/90",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         defaults.day_button,
         className,

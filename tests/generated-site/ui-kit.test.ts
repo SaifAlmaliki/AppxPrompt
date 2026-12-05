@@ -79,6 +79,17 @@ describe("the UI kit's source", () => {
     expect(code).not.toMatch(/\bfont-(?:thin|extralight|light|semibold|extrabold|black)\b/)
   })
 
+  it.each(kitFiles)("%s times motion with the direction's tokens and keeps targets and line heights roomy", (file) => {
+    const code = readFileSync(file, "utf8")
+    // Durations and easings come from the motion tokens (--default-transition-duration, --duration-slow, ease-standard).
+    expect(code).not.toMatch(/(?<![\w-])duration-\d+\b|(?<![\w-])ease-(?:linear|in|out|in-out)\b/)
+    // A pressed-state transform must be skipped for people who ask for reduced motion.
+    expect(code).not.toMatch(/(?<!motion-safe:)active:-?(?:translate|scale)/)
+    expect(code).not.toMatch(/\bh-(8|9|10)\b/)
+    // leading-none clips Arabic ascenders and descenders.
+    expect(code).not.toMatch(/\bleading-none\b/)
+  })
+
   it.each(kitFiles)("%s has no hard-coded screen-reader text", (file) => {
     const code = readFileSync(file, "utf8")
     expect(code).not.toMatch(/className="[^"]*\bsr-only\b[^"]*"[^>]*>\s*\p{L}/u)
@@ -93,6 +104,27 @@ describe("the UI kit's source", () => {
     expect(button).toMatch(/icon:\s*"[^"]*\bsize-11\b/)
     expect(button).toMatch(/destructive:\s*"[^"]*\bbg-danger\b[^"]*\btext-background\b/)
     expect(button).toContain('type = "button"')
+  })
+
+  it("gives every button variant a pressed state, on the direction's motion tokens", () => {
+    const button = read("button.tsx")
+    for (const variant of ["default", "outline", "ghost", "link", "destructive"])
+      expect(button, variant).toMatch(new RegExp(`\\b${variant}:\\s*"[^"]*\\bactive:`))
+    expect(button).toContain("motion-safe:active:translate-y-px")
+    expect(button).toContain("duration-(--default-transition-duration)")
+    expect(button).toContain("ease-standard")
+    // Selected calendar days darken when pressed too; other days get the ghost variant's pressed state.
+    expect(read("calendar.tsx")).toMatch(/data-\[selected-single=true\]:active:bg-primary\/80/)
+  })
+
+  it("keeps badges static", () => {
+    expect(read("badge.tsx")).not.toMatch(/asChild|radix-ui/)
+    expect(UI_KIT.find((entry) => entry.name === "Badge")?.props).not.toContain("asChild")
+  })
+
+  it("lets an accordion question sit at the right heading level", () => {
+    expect(read("accordion.tsx")).toMatch(/level\?:\s*2\s*\|\s*3\s*\|\s*4/)
+    expect(UI_KIT.find((entry) => entry.name === "AccordionTrigger")?.props).toContain("level?: 2 | 3 | 4")
   })
 
   it("gives form controls a 44 px minimum and a 3:1 boundary", () => {

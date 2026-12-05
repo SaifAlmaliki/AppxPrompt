@@ -28,24 +28,31 @@ function AccordionItem({
 function AccordionTrigger({
   className,
   children,
+  level = 3,
   ...props
-}: React.ComponentProps<typeof AccordionPrimitive.Trigger>) {
+}: React.ComponentProps<typeof AccordionPrimitive.Trigger> & {
+  /** The heading level around the question: one below the section's heading. */
+  level?: 2 | 3 | 4;
+}) {
+  const Heading = `h${level}` as const;
   return (
-    <AccordionPrimitive.Header className="flex">
-      <AccordionPrimitive.Trigger
-        data-slot="accordion-trigger"
-        className={cn(
-          "flex min-h-11 min-w-0 flex-1 items-center justify-between gap-4 rounded-md py-4 text-start text-lg leading-snug outline-hidden transition-colors hover:underline hover:underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 [&[data-state=open]>svg]:rotate-180",
-          className,
-        )}
-        {...props}
-      >
-        {children}
-        <ChevronDownIcon
-          aria-hidden="true"
-          className="pointer-events-none size-5 shrink-0 text-muted-foreground transition-transform duration-(--duration-slow)"
-        />
-      </AccordionPrimitive.Trigger>
+    <AccordionPrimitive.Header asChild>
+      <Heading className="flex">
+        <AccordionPrimitive.Trigger
+          data-slot="accordion-trigger"
+          className={cn(
+            "flex min-h-11 min-w-0 flex-1 items-center justify-between gap-4 rounded-md py-4 text-start text-lg leading-snug outline-hidden transition-colors hover:underline hover:underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 [&[data-state=open]>svg]:rotate-180",
+            className,
+          )}
+          {...props}
+        >
+          {children}
+          <ChevronDownIcon
+            aria-hidden="true"
+            className="pointer-events-none size-5 shrink-0 text-muted-foreground transition-transform duration-(--duration-slow)"
+          />
+        </AccordionPrimitive.Trigger>
+      </Heading>
     </AccordionPrimitive.Header>
   );
 }

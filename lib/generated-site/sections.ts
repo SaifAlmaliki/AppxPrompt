@@ -64,7 +64,7 @@ export const UI_KIT: SiteLibraryEntry[] = [
     name: "Badge",
     file: ui("badge"),
     purpose: "A small static tag: a price note, a category, \"New\". Not interactive.",
-    props: 'variant?: "default" | "secondary" | "outline" | "accent"; asChild?: boolean',
+    props: 'variant?: "default" | "secondary" | "outline" | "accent"; the <span> props (never wrap a link or button in it)',
   },
   {
     name: "Card",
@@ -93,8 +93,8 @@ export const UI_KIT: SiteLibraryEntry[] = [
   {
     name: "AccordionTrigger",
     file: ui("accordion"),
-    purpose: "The question: a button inside an <h3>, with a chevron that turns when open.",
-    props: "children: ReactNode",
+    purpose: "The question: a button inside a heading (<h3> by default), with a chevron that turns when open.",
+    props: "level?: 2 | 3 | 4 (default 3; one below the section's heading); children: ReactNode",
     client: true,
   },
   { name: "AccordionContent", file: ui("accordion"), purpose: "The answer shown when its item is open.", props: "children: ReactNode", client: true },

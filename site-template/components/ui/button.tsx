@@ -5,16 +5,18 @@ import type * as React from "react";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md font-medium text-base outline-hidden transition-[color,background-color,border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg:not([class*='size-'])]:size-5 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md font-medium text-base outline-hidden transition-[color,background-color,border-color,box-shadow,translate] duration-(--default-transition-duration) ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 motion-safe:active:translate-y-px [&_svg:not([class*='size-'])]:size-5 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        default:
+          "bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80",
         outline:
-          "border border-border bg-transparent text-foreground hover:border-foreground hover:bg-surface-muted",
-        ghost: "text-foreground hover:bg-surface-muted",
-        link: "text-primary underline decoration-1 underline-offset-4 hover:decoration-2",
-        destructive: "bg-danger text-background hover:bg-danger/90",
+          "border border-border bg-transparent text-foreground hover:border-foreground hover:bg-surface-muted active:bg-border/60",
+        ghost: "text-foreground hover:bg-surface-muted active:bg-border/60",
+        link: "text-primary underline decoration-1 underline-offset-4 hover:decoration-2 active:text-primary/80",
+        destructive:
+          "bg-danger text-background hover:bg-danger/90 active:bg-danger/80",
       },
       size: {
         default: "h-11 px-5 has-[>svg]:px-4",
