@@ -102,6 +102,9 @@ Open [http://localhost:3000](http://localhost:3000).
 | `STRIPE_TOPUP_100_PRICE_ID`, `STRIPE_TOPUP_400_PRICE_ID`, `STRIPE_TOPUP_1000_PRICE_ID` | One-time credit top-ups ($5, $15, $29) |
 | `AI_MODEL`, `AI_BUILDER_MODEL` | Different models. Planning defaults to `anthropic/claude-opus-5.5`; screen code defaults to `anthropic/claude-sonnet-5.5` |
 | `DEFAULT_SCREEN_COUNT` | Most screens in a plan unless someone asks for more. Defaults to 3 |
+| `WEB_PROJECTS` | Website projects. `1` shows the Website choice and turns on live previews. Needs `SANDBOX_PROVIDER=vercel` too |
+| `SITE_TEMPLATE_SNAPSHOT_ID` | The template snapshot website previews start from. Without it, previews answer "unavailable". See "Deploying website previews" below |
+| `SITE_PREVIEW_MAX_RUNNING` | Most website previews running at once across the platform. Defaults to 100 |
 
 Publishing doesn't need a server-side Expo key, because each person connects their own Expo access token.
 
@@ -144,6 +147,16 @@ The services and credentials tables (`drizzle/0014_*.sql`) and the chat-key reda
 1. Apply the 0014 tables first, with `npm run db:push` or your own migration process. Nothing reads them yet, so this is safe for the version that is running now.
 2. Run `drizzle/0015_redact_message_keys.sql` **by hand** with `psql`, first on a scratch copy of the database and then on production. It rewrites saved chat messages, so check the result on the copy before production. Check that `standard_conforming_strings` is `on` first (`SHOW standard_conforming_strings;`), because the patterns in the file rely on it.
 3. Deploy the code, then set `APP_INTEGRATIONS=1` when you want the feature on.
+
+### Deploying website previews
+
+Website projects run their preview in a Vercel Sandbox VM, so they use the same `SANDBOX_PROVIDER=vercel` setup as server functions. Until `WEB_PROJECTS=1` is set, nothing reads the new tables.
+
+1. Apply migrations `drizzle/0021_*.sql` (the `web` project platform) and `drizzle/0022_*.sql` (`site_files`, `site_sandboxes`, `site_preview_usage`) **before** deploying this code, with `npm run db:push` or your own migration process.
+2. Build the template snapshot with `node --env-file=.env scripts/build-site-template.mjs` (it needs `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` and `VERCEL_TOKEN`), and set the `SITE_TEMPLATE_SNAPSHOT_ID=...` it prints. Build a new one whenever `site-template/` changes.
+3. Deploy the code, then set `WEB_PROJECTS=1` when you want the feature on.
+
+`node --env-file=.env --import tsx scripts/measure-site-preview.mjs` times VM starts, and `node scripts/check-auth-cors.mjs <AUTH_URL>` checks whether sites in the browser can call CloudHike Auth. See "Website previews (phase 1)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md).
 
 ## Project structure
 
