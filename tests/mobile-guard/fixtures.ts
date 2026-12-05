@@ -1,5 +1,8 @@
-import type { AppPlan } from "@/lib/agent-protocol"
+import type { AppPlan, PlannedServerRoute } from "@/lib/agent-protocol"
 import type { PlannerState } from "@/lib/agent/instructions"
+import type { BackendStatus } from "@/lib/backend-protocol"
+import type { ServerTarget } from "@/lib/generated-app/server-files"
+import type { PlannerService } from "@/lib/services/protocol"
 import { fallbackThemePackage } from "@/lib/themes"
 
 const design: AppPlan["design"] = {
@@ -122,4 +125,84 @@ export const MOBILE_PLANNER_STATE: PlannerState = {
   services: [],
   serverRoutes: [],
   integrations: true,
+}
+
+const SERVER_ROUTE: PlannedServerRoute = {
+  id: "habit-tips",
+  path: "app/api/habits/tips+api.ts",
+  purpose: "Suggests three short tips for keeping up the person's habit.",
+  kind: "function",
+  services: ["openai", "backend"],
+  access: "signed_in",
+}
+
+/** The same app on stack navigation, running on its CloudHike backend with one server function. */
+export const MOBILE_PLAN_WITH_BACKEND: AppPlan = {
+  ...MOBILE_PLAN,
+  navigation: "stack",
+  screens: MOBILE_PLAN.screens.map((screen) => ({ ...screen, tab: null })),
+  serverRoutes: [SERVER_ROUTE],
+  backend: {
+    apiPath: "/api/apps/proj-guard/data",
+    authUrl: "https://auth.cloudhike.test/api/auth",
+    authKey: "public-auth-key",
+    services: ["postgres", "auth", "storage"],
+  },
+}
+
+export const MOBILE_SERVER_TARGET: ServerTarget = { kind: "sandbox", projectId: "proj-guard", token: "sandbox-token" }
+
+const CONNECTED_BACKEND: BackendStatus = {
+  available: true,
+  accountConnected: true,
+  state: "ready",
+  services: [
+    { type: "postgres", status: "running" },
+    { type: "auth", status: "running" },
+    { type: "storage", status: "running" },
+  ],
+  dashboardUrl: "https://cloudhike.test/projects/proj-guard",
+  error: null,
+}
+
+const OPENAI_SERVICE: PlannerService = {
+  slug: "openai",
+  name: "OpenAI",
+  status: "connected",
+  fields: [
+    { name: "OPENAI_API_KEY", set: true },
+    { name: "OPENAI_ORG_ID", set: false },
+  ],
+}
+
+/** A new project before its first plan, as every new mobile project's first prompt sees it. */
+export const MOBILE_FRESH_PLANNER_STATE: PlannerState = {
+  status: "planning",
+  platform: "ios-android",
+  plan: null,
+  builtScreens: 0,
+  rows: [],
+  assetNames: ["habit-sketch.png"],
+  backend: {
+    available: true,
+    accountConnected: false,
+    state: "disconnected",
+    services: [],
+    dashboardUrl: null,
+    error: null,
+  },
+  account: { plan: "free", credits: 100 },
+  services: [],
+  serverRoutes: [],
+  integrations: true,
+}
+
+/** A built app with its CloudHike backend connected, one outside service, and one server function. */
+export const MOBILE_CONNECTED_PLANNER_STATE: PlannerState = {
+  ...MOBILE_PLANNER_STATE,
+  plan: MOBILE_PLAN_WITH_BACKEND,
+  backend: CONNECTED_BACKEND,
+  account: { plan: "pro", credits: 640 },
+  services: [OPENAI_SERVICE],
+  serverRoutes: [SERVER_ROUTE],
 }

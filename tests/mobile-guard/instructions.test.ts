@@ -11,12 +11,20 @@ vi.hoisted(() => {
 import * as instructions from "@/lib/agent/instructions"
 import { plannerInstructions } from "@/lib/agent/instructions"
 
-import { MOBILE_PLANNER_STATE } from "./fixtures"
+import { MOBILE_CONNECTED_PLANNER_STATE, MOBILE_FRESH_PLANNER_STATE, MOBILE_PLANNER_STATE } from "./fixtures"
 
 describe("mobile agent instructions", () => {
   it("keeps the mobile planner instructions byte-for-byte", () => {
     vi.stubEnv("IMAGEKIT_ENABLED", "")
     expect(plannerInstructions(MOBILE_PLANNER_STATE)).toMatchSnapshot()
+  })
+
+  it("keeps the planner instructions of a new project with no plan yet", () => {
+    expect(plannerInstructions(MOBILE_FRESH_PLANNER_STATE)).toMatchSnapshot()
+  })
+
+  it("keeps the planner instructions of a built app with its backend, a service, and a server function", () => {
+    expect(plannerInstructions(MOBILE_CONNECTED_PLANNER_STATE)).toMatchSnapshot()
   })
 
   it.each([
