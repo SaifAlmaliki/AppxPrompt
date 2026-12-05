@@ -69,7 +69,8 @@ function HeroSplit({
             alt={image.alt}
             width={image.width}
             height={image.height}
-            sizes="(min-width: 768px) 40vw, 100vw"
+            // The photo's column is 5 of 12, less the accent block's offset: about 26rem in a full-width container.
+            sizes="(min-width: 72rem) 26rem, (min-width: 48rem) 36vw, 100vw"
             loading="eager"
             fetchPriority="high"
             className="relative aspect-4/3 h-auto w-full rounded-lg object-cover shadow-card md:aspect-3/4"

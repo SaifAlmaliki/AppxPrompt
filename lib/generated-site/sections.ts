@@ -204,7 +204,7 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     name: "SiteHeader",
     file: section("site-header"),
     purpose:
-      'The site\'s header; the layouts already render it. "bar" puts the links beside the name (calm, practical sites), "centered" is a two-tier masthead with the name in the middle (editorial and luxury), "split" floats the links in a tinted track between the name and the actions (playful, friendly brands). Below md the links move into a menu.',
+      'The site\'s header; the layouts already render it. "bar" puts the links beside the name (calm, practical sites), "centered" is a two-tier masthead with the name in the middle (editorial and luxury), "split" floats the links in a tinted track between the name and the actions (playful, friendly brands). Below md (lg for "split") the links move into a menu. The desktop navigation shows at most 7 links ("bar", "centered") or 5 ("split"), HEADER_NAV_LIMITS in the same file; with more, the menu button stays at every width and the menu lists them all, so keep header links few.',
     props:
       '{ siteName: string; links: NavLink[]; cta?: NavLink; signIn?: NavLink; variant?: "bar" | "centered" | "split"; themeToggle?: boolean; labels: { menu: string; closeMenu: string; primaryNav: string; theme: string } }',
   },
@@ -212,7 +212,7 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     name: "SiteFooter",
     file: section("site-footer"),
     purpose:
-      'The site\'s footer; the layouts already render it. "columns" gives the name and tagline, the links and the contact details a column each (sites with an address and hours); "minimal" keeps it to one quiet line (portfolios, luxury, bold brands).',
+      'The site\'s footer; the layouts already render it. "columns" sets the name and tagline beside a column of links (fuller sites); "minimal" keeps it to one quiet line (portfolios, luxury, bold brands). Either shows a contact block (address, phone, email, hours) only when contact is passed, which the generated layouts don\'t do yet.',
     props:
       '{ siteName: string; tagline?: string; links: NavLink[]; contact?: { address?: string; phone?: string; email?: string; hours?: string[] }; variant?: "columns" | "minimal"; labels: { footerNav: string } }',
   },

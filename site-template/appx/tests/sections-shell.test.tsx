@@ -7,8 +7,9 @@ import { HeroEditorial } from "@/components/sections/hero-editorial"
 import { HeroMedia } from "@/components/sections/hero-media"
 import { HeroSplit } from "@/components/sections/hero-split"
 import { HeroStatement } from "@/components/sections/hero-statement"
+import { closeWhenWide } from "@/components/sections/mobile-nav"
 import { SiteFooter } from "@/components/sections/site-footer"
-import { SiteHeader } from "@/components/sections/site-header"
+import { HEADER_NAV_LIMITS, SiteHeader } from "@/components/sections/site-header"
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/services" }))
 
@@ -58,6 +59,12 @@ describe("the heroes", () => {
     const without = html(<Hero {...heroProps} />)
     expect(without).not.toContain("<img")
     expect(without).toContain('data-slot="image-placeholder"')
+  })
+
+  it("asks for HeroSplit's photo at its column's width", () => {
+    expect(html(<HeroSplit {...heroProps} image={photo} />)).toContain(
+      'sizes="(min-width: 72rem) 26rem, (min-width: 48rem) 36vw, 100vw"',
+    )
   })
 
   it("puts HeroSplit's photo on the side asked for, from md: up", () => {
@@ -133,10 +140,84 @@ describe("SiteHeader", () => {
     expect(count(out, "<h1")).toBe(0)
   })
 
+  const many = Array.from({ length: 8 }, (_, i) => ({ label: `Page ${i + 1}`, href: `/page-${i + 1}` }))
+  const menuButton = (markup: string) => /<button[^>]*aria-haspopup="dialog"[^>]*>/.exec(markup)?.[0] ?? ""
+  const desktopNav = (markup: string) => /<nav\b[^>]*>[\s\S]*?<\/nav>/.exec(markup)?.[0] ?? ""
+  const classOf = (tag: string) => /class="([^"]*)"/.exec(tag)?.[1].split(" ") ?? []
+
+  it("shows the split layout's links from lg up, with the menu button until then", () => {
+    const out = html(<SiteHeader siteName="Physio" links={navLinks} variant="split" labels={labels} />)
+    const nav = classOf(/<nav\b[^>]*>/.exec(out)![0])
+    expect(nav).toEqual(expect.arrayContaining(["hidden", "lg:flex"]))
+    expect(nav.some((c) => c.startsWith("md:"))).toBe(false)
+    expect(classOf(menuButton(out))).toContain("lg:hidden")
+    expect(classOf(menuButton(out))).not.toContain("md:hidden")
+  })
+
+  it.each([
+    ["bar", 7],
+    ["centered", 7],
+    ["split", 5],
+  ] as const)("caps the %s layout's desktop links at %i and keeps the menu at every width past that", (variant, limit) => {
+    expect(HEADER_NAV_LIMITS[variant]).toBe(limit)
+    const crowded = html(<SiteHeader siteName="Physio" links={many} variant={variant} labels={labels} />)
+    expect(count(desktopNav(crowded), "<a")).toBe(limit)
+    expect(desktopNav(crowded)).not.toContain(`href="/page-${limit + 1}"`)
+    const button = classOf(menuButton(crowded))
+    expect(button.length).toBeGreaterThan(0)
+    expect(button.filter((c) => /^(?:sm|md|lg|xl):hidden$|^hidden$/.test(c))).toEqual([])
+
+    const fits = html(<SiteHeader siteName="Physio" links={many.slice(0, limit)} variant={variant} labels={labels} />)
+    expect(count(desktopNav(fits), "<a")).toBe(limit)
+    expect(classOf(menuButton(fits))).toContain(variant === "split" ? "lg:hidden" : "md:hidden")
+  })
+
   it("leaves out the theme toggle, call to action and sign-in unless asked", () => {
     expect(header).not.toContain('aria-label="Dark mode"')
     expect(header).not.toContain('href="/book"')
     expect(header).not.toContain('href="/sign-in"')
+  })
+})
+
+describe("closeWhenWide", () => {
+  function fakeWindow() {
+    const listeners = new Set<(event: { matches: boolean }) => void>()
+    const queries: string[] = []
+    const win = {
+      matchMedia: (query: string) => {
+        queries.push(query)
+        return {
+          addEventListener: (_: string, fn: (event: { matches: boolean }) => void) => listeners.add(fn),
+          removeEventListener: (_: string, fn: (event: { matches: boolean }) => void) => listeners.delete(fn),
+        }
+      },
+    } as unknown as Pick<Window, "matchMedia">
+    const fire = (matches: boolean) => {
+      for (const fn of listeners) fn({ matches })
+    }
+    return { win, listeners, queries, fire }
+  }
+
+  it("closes the menu when the window grows past the breakpoint, not when it shrinks", () => {
+    const { win, queries, fire } = fakeWindow()
+    const close = vi.fn()
+    closeWhenWide(win, "(min-width: 64rem)", close)
+    expect(queries).toEqual(["(min-width: 64rem)"])
+    fire(false)
+    expect(close).not.toHaveBeenCalled()
+    fire(true)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops listening when cleaned up", () => {
+    const { win, listeners, fire } = fakeWindow()
+    const close = vi.fn()
+    const cleanup = closeWhenWide(win, "(min-width: 48rem)", close)
+    expect(listeners.size).toBe(1)
+    cleanup()
+    expect(listeners.size).toBe(0)
+    fire(true)
+    expect(close).not.toHaveBeenCalled()
   })
 })
 

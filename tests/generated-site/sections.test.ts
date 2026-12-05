@@ -139,7 +139,29 @@ describe("the section library's folder", () => {
     const code = read("mobile-nav.tsx")
     expect(code).toMatch(/from "@\/components\/ui\/sheet"/)
     expect(code).toMatch(/<SheetContent\b[^>]*closeLabel=\{/)
-    expect(code).toMatch(/className="[^"]*\bmd:hidden\b/)
+    // The button hides from the header layout's breakpoint, unless the desktop navigation can't hold every link.
+    expect(code).toMatch(/from\?:\s*"md"\s*\|\s*"lg"/)
+    expect(code).toContain('"md:hidden"')
+    expect(code).toContain('"lg:hidden"')
+    expect(code).toMatch(/always\s*\?\s*undefined/)
+    // Widening the window past the breakpoint closes the menu, and the listener is removed on unmount.
+    expect(code).toMatch(/matchMedia\(/)
+    expect(code).toMatch(/removeEventListener\("change"/)
+  })
+
+  it("caps each header layout's desktop links, and says so in the library", () => {
+    const limits = /export const HEADER_NAV_LIMITS = \{\s*bar: (\d+),\s*centered: (\d+),\s*split: (\d+),?\s*\}/.exec(
+      read("site-header.tsx"),
+    )
+    expect(limits?.slice(1).map(Number)).toEqual([7, 7, 5])
+    const purpose = SECTION_LIBRARY.find((e) => e.name === "SiteHeader")!.purpose
+    expect(purpose).toContain('at most 7 links ("bar", "centered") or 5 ("split")')
+    expect(purpose).toContain("HEADER_NAV_LIMITS")
+  })
+
+  it("promises a footer contact block only when contact is passed", () => {
+    const purpose = SECTION_LIBRARY.find((e) => e.name === "SiteFooter")!.purpose
+    expect(purpose).toMatch(/only when contact is passed/)
   })
 
   it("marks the current page in the navigation", () => {
