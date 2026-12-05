@@ -27,8 +27,8 @@ import {
   PROJECT_PLATFORMS,
   type ProjectPlatform,
 } from "@/lib/projects"
+import { parkPendingPrompt, takePendingPrompt } from "@/lib/pending-prompt"
 import { redactKeys } from "@/lib/services/key-patterns"
-import { PENDING_PROMPT_KEY } from "@/lib/social-auth"
 import { cn } from "@/lib/utils"
 import {
   Attachment,
@@ -254,19 +254,12 @@ export function PromptComposer() {
   const [resumeAfterAuth, setResumeAfterAuth] = React.useState(false)
 
   React.useEffect(() => {
-    const saved = sessionStorage.getItem(PENDING_PROMPT_KEY)
-    if (!saved) return
-    sessionStorage.removeItem(PENDING_PROMPT_KEY)
-    try {
-      const draft = JSON.parse(saved) as { prompt?: string; platform?: string }
-      if (!draft.prompt) return
-      setPrompt(draft.prompt)
-      const savedPlatform = PROJECT_PLATFORMS.find((p) => p === draft.platform)
-      if (savedPlatform) setPlatform(savedPlatform)
-      setResumeAfterAuth(true)
-    } catch {
-      // Ignore a malformed draft.
-    }
+    const draft = takePendingPrompt()
+    if (!draft) return
+    setPrompt(draft.prompt)
+    const savedPlatform = PROJECT_PLATFORMS.find((p) => p === draft.platform)
+    if (savedPlatform) setPlatform(savedPlatform)
+    setResumeAfterAuth(true)
   }, [])
 
   React.useEffect(() => {
@@ -279,7 +272,7 @@ export function PromptComposer() {
 
   function parkDraft() {
     const { prompt, platform } = draftRef.current
-    sessionStorage.setItem(PENDING_PROMPT_KEY, JSON.stringify({ prompt: redactKeys(prompt).text, platform }))
+    parkPendingPrompt(prompt, platform)
   }
 
   function handleSubmit(event?: React.FormEvent) {
