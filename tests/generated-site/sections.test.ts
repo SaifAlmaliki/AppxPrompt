@@ -12,7 +12,7 @@ import { isAllowedSiteImport } from "@/lib/generated-site/packages"
 import { SECTION_LIBRARY } from "@/lib/generated-site/sections"
 import { bannedLookProblems, literalColorProblems, physicalClassProblems } from "@/lib/generated-site/token-check"
 
-import { exportedNames, importSpecifiers, jsxElements, jsxTextLiterals, typeSourceText } from "./source"
+import { exportedNames, importSpecifiers, jsxClassLists, jsxElements, jsxTextLiterals, typeSourceText } from "./source"
 
 const DIR = "site-template/components/sections"
 const files = readdirSync(DIR)
@@ -24,6 +24,23 @@ const isClient = (code: string) => code.startsWith('"use client"')
 /** Files in the folder that aren't sections themselves: shared types, the header's and the forms' client parts. */
 const HELPERS = ["types.ts", "nav-links.tsx", "mobile-nav.tsx", "form-parts.tsx"]
 const CLIENT_HELPERS = ["nav-links.tsx", "mobile-nav.tsx", "form-parts.tsx"]
+
+const BREAKPOINTS = ["", "sm:", "md:", "lg:", "xl:", "2xl:"]
+
+/**
+ * Where a grid item loses its column. Tailwind 4's `col-span-N` is `grid-column: span N / span N`, which resets the
+ * start too, so a `lg:col-span-7` after `md:col-start-1` drops the item back into auto-placement from lg up (it once
+ * pushed HeroMedia's panel into a new column beside its photo). A span at a breakpoint needs its start restated there.
+ */
+function lostColumnStarts(classes: string[]): string[] {
+  const at = (token: string, utility: string) => BREAKPOINTS.findIndex((bp) => token.startsWith(`${bp}${utility}-`))
+  const starts = classes.map((c) => at(c, "col-start")).filter((i) => i >= 0)
+  return classes.filter((c) => {
+    const span = at(c, "col-span")
+    if (span <= 0 || /col-span-full$/.test(c)) return false
+    return starts.some((s) => s < span) && !starts.includes(span)
+  })
+}
 
 const importAllowed = (spec: string) =>
   spec.startsWith("./") || spec === "@/lib/utils" || spec.startsWith("@/components/") || isAllowedSiteImport(spec)
@@ -119,6 +136,21 @@ describe("the section library's folder", () => {
     expect(physicalClassProblems(code)).toEqual([])
     expect(bannedLookProblems(code)).toEqual([])
     for (const spec of importSpecifiers(code)) expect(importAllowed(spec), spec).toBe(true)
+  })
+
+  it("finds a grid span that drops the column start set below it", () => {
+    expect(lostColumnStarts("md:col-span-8 md:col-start-1 lg:col-span-7".split(" "))).toEqual(["lg:col-span-7"])
+    expect(lostColumnStarts("md:col-span-7 md:col-start-4 lg:col-span-6 lg:col-start-4".split(" "))).toEqual([])
+    expect(lostColumnStarts("col-start-2 md:col-span-full".split(" "))).toEqual([])
+    expect(lostColumnStarts("md:col-span-4 lg:col-span-3".split(" "))).toEqual([])
+    expect(lostColumnStarts("col-start-1 sm:col-span-2".split(" "))).toEqual(["sm:col-span-2"])
+  })
+
+  it.each(files)("%s restates a grid item's column start wherever it changes the span", (name) => {
+    const lost = jsxClassLists(read(name)).flatMap(({ line, classes }) =>
+      lostColumnStarts(classes).map((token) => `${line}: ${token}`),
+    )
+    expect(lost).toEqual([])
   })
 
   it.each(files)("%s sets resting text at full strength, where its contrast was checked", (name) => {

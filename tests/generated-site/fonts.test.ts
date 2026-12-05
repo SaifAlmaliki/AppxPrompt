@@ -4,7 +4,7 @@ import { parse } from "@babel/parser"
 import { describe, expect, it } from "vitest"
 
 import { ARABIC_FONTS, DESIGN_DIRECTIONS, DIRECTION_IDS } from "@/lib/generated-site/directions"
-import { siteFontsFile, siteFontsFor } from "@/lib/generated-site/generate/fonts"
+import { FONTS_WITHOUT_FALLBACK_METRICS, siteFontsFile, siteFontsFor } from "@/lib/generated-site/generate/fonts"
 import { SITE_LOCALES } from "@/lib/site-protocol"
 
 const require = createRequire(import.meta.url)
@@ -47,6 +47,35 @@ describe("siteFontsFile", () => {
           if (font.weights.length === 0) expect(data.weights, font.family).toContain("variable")
           for (const weight of font.weights) expect(data.weights).toContain(String(weight))
         }
+  })
+
+  it("turns off the fallback adjustment for exactly the faces next/font has no metrics for", () => {
+    // The template's own Next, the one that loads the fonts; it keys its metrics by camel-cased family.
+    const metrics = JSON.parse(readFileSync("site-template/node_modules/next/dist/server/capsize-font-metrics.json", "utf8"))
+    const key = (family: string) =>
+      family.replace(/(?:^\w|[A-Z]|\b\w)/g, (word, i) => (i === 0 ? word.toLowerCase() : word.toUpperCase())).replace(/\s+/g, "")
+    expect(key("IBM Plex Sans Arabic")).toBe("iBMPlexSansArabic")
+    const families = new Set(
+      DIRECTION_IDS.flatMap((id) => SITE_LOCALES.flatMap((locale) => Object.values(siteFontsFor(id, locale)).map((f) => f.family))),
+    )
+    expect([...FONTS_WITHOUT_FALLBACK_METRICS.keys()].sort()).toEqual(
+      [...families].filter((family) => !(key(family) in metrics)).sort(),
+    )
+    for (const id of DIRECTION_IDS)
+      for (const locale of SITE_LOCALES) {
+        const code = siteFontsFile(id, locale)
+        const loaders = code.split(/\nconst /).slice(1)
+        for (const font of Object.values(siteFontsFor(id, locale))) {
+          const loader = loaders.find((block) => block.includes(`= ${font.nextFontName}({`))!
+          const missing = FONTS_WITHOUT_FALLBACK_METRICS.has(font.family)
+          expect(loader.includes("adjustFontFallback: false"), font.family).toBe(missing)
+          expect(loader.includes("fallback: ["), font.family).toBe(missing)
+        }
+      }
+    // Turbopack skips the metrics lookup (and its warning) only when a fallback is given; webpack when the flag is off.
+    expect(siteFontsFile("calm-clinical", "en")).toMatch(
+      /const text = Atkinson_Hyperlegible_Next\(\{[^}]*adjustFontFallback: false,\n {2}fallback: \["sans-serif"\],/,
+    )
   })
 
   it("writes subsets and weights", () => {

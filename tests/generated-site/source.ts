@@ -95,6 +95,24 @@ export function jsxElements(path: string, names: string[]): { name: string; attr
   return found
 }
 
+/**
+ * The classes written on each JSX element's `className`: every string in it, through `cn(...)`, conditions and
+ * ternaries, as one list per element. Classes held in a constant elsewhere aren't followed.
+ */
+export function jsxClassLists(code: string): { line: number; classes: string[] }[] {
+  const found: { line: number; classes: string[] }[] = []
+  visit(program(code), (node) => {
+    if (node.type !== "JSXAttribute" || node.name.type !== "JSXIdentifier" || node.name.name !== "className") return
+    const classes: string[] = []
+    visit(node.value, (part) => {
+      if (part.type === "StringLiteral") classes.push(...String(part.value).split(/\s+/))
+      if (part.type === "TemplateElement") classes.push(...String(part.value.cooked ?? "").split(/\s+/))
+    })
+    found.push({ line: node.loc.start.line, classes: classes.filter(Boolean) })
+  })
+  return found
+}
+
 const TEXT_ATTRIBUTES = new Set(["placeholder", "title", "aria-label", "aria-description", "alt", "label"])
 
 /** Words written into JSX (text between tags, or a text attribute's string), which should come in through props. */

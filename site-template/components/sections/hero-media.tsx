@@ -41,7 +41,7 @@ function HeroMedia({ title, lede, primary, image }: HeroMediaProps) {
             />
           )}
         </div>
-        <div className="relative mx-3 -mt-12 flex min-w-0 flex-col items-start gap-5 rounded-lg bg-background p-6 shadow-card md:col-span-8 md:col-start-1 md:row-start-1 md:mx-0 md:mt-0 md:rounded-none md:rounded-se-lg md:p-10 md:ps-0 md:pb-0 md:shadow-none lg:col-span-7">
+        <div className="relative mx-3 -mt-12 flex min-w-0 flex-col items-start gap-5 rounded-lg bg-background p-6 shadow-card md:col-span-8 md:col-start-1 md:row-start-1 md:mx-0 md:mt-0 md:rounded-none md:rounded-se-lg md:p-10 md:ps-0 md:pb-0 md:shadow-none lg:col-span-7 lg:col-start-1">
           <h1 className="min-w-0 text-display">{title}</h1>
           <p className="max-w-prose text-lg text-muted-foreground">{lede}</p>
           <Button asChild size="lg">
