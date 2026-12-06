@@ -123,6 +123,18 @@ describe("openForBuild", () => {
     expect(t.created).toHaveLength(0)
   })
 
+  it("answers unavailable to someone SANDBOX_ALLOWED_USERS leaves out, as the preview route does", async () => {
+    const t = setup()
+    vi.stubEnv("SANDBOX_ALLOWED_USERS", "8, 9")
+    expect(await t.runner.openForBuild(build)).toBe("unavailable")
+    expect(t.created).toHaveLength(0)
+    expect(await t.buildUsage(A)).toBe(0)
+    expect((await t.state.get(A))?.startingUntil ?? null).toBeNull()
+
+    vi.stubEnv("SANDBOX_ALLOWED_USERS", "7")
+    expect(await t.runner.openForBuild(build)).toBe("starting")
+  })
+
   it("extends a running VM for a build charging only build usage", async () => {
     const t = setup()
     const handle = await buildRunning(t)

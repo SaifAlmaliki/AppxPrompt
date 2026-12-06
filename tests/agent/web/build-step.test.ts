@@ -561,6 +561,8 @@ describe("the foundation", () => {
       buildSteps: { foundation: true, shell: false },
     })
     expect(h.ofType("site-plan")).toHaveLength(1)
+    // The website's own words, not mobile's themes and sample data.
+    expect(h.events[0]).toEqual({ type: "status", key: "designingSiteFoundation" })
   })
 })
 

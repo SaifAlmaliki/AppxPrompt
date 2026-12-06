@@ -83,7 +83,7 @@ export const SITE_PREVIEW_LIMITS = {
 }
 
 /** Starts with exactly one `/`, with no backslash or control character, so it can only name a path on the VM's domain. */
-export function isSiteRequestPath(path: string): boolean {
+function isSiteRequestPath(path: string): boolean {
   return typeof path === "string" && /^\/(?!\/)/.test(path) && !/[\\\u0000-\u001f\u007f-\u009f]/.test(path)
 }
 

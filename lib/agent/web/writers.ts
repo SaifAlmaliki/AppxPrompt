@@ -18,6 +18,7 @@ import {
   siteReviewPrompt,
 } from "@/lib/agent/web/instructions"
 import { siteFileCheck, type SiteFileContext, type SiteFileKind } from "@/lib/agent/web/validate-site-file"
+import { isSafeSitePath } from "@/lib/generated-site/files"
 import { checkSiteCollections, RESERVED_TYPE_NAMES, SitePlanError } from "@/lib/generated-site/generate/data"
 import { SECTION_LIBRARY, SITE_TEMPLATE_EXPORTS, UI_KIT } from "@/lib/generated-site/sections"
 import { fillGeneratedImages, hasGeneratedImages } from "@/lib/imagekit"
@@ -117,6 +118,8 @@ function toComponents(components: unknown[], collections: DataCollection[]): Sit
     if (typeof purpose !== "string" || !purpose.trim()) continue
     const component = { name, feature, purpose: purpose.trim() }
     const path = siteComponentPath(component)
+    // A "ui" or "sections" feature would land in the template's own folders.
+    if (!isSafeSitePath(path)) continue
     if (kept.some((other) => other.name === name) || paths.has(path)) continue
     paths.add(path)
     kept.push(component)

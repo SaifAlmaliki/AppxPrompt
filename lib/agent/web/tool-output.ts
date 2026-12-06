@@ -8,7 +8,7 @@ import { siteInternalSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 /** Shorter values could match ordinary text. */
 const MIN_SECRET_LENGTH = 8
 
-export const REDACTED = "[redacted]"
+const REDACTED = "[redacted]"
 
 /**
  * Strips ANSI codes, replaces each of `secrets` (8 characters or more) with [redacted], removes API keys, and keeps the

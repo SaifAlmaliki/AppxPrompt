@@ -47,7 +47,7 @@ export type WebPlannerContext = WebPlannerState & {
 }
 
 /** Model-facing: the answer of a tool websites don't have yet. */
-export const WEB_NOT_YET = "This isn't available for websites yet. Tell the person it arrives in a coming update."
+const WEB_NOT_YET = "This isn't available for websites yet. Tell the person it arrives in a coming update."
 
 const UPGRADE_NOTE = "The person now sees a popup about upgrading to Pro, so mention it in one short sentence and don't repeat what it says."
 

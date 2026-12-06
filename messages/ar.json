@@ -733,6 +733,9 @@
         "building": "جارٍ بناء صفحاتك…",
         "plan": "اطلب تعديلات… مثال: أضف صفحة تعريفية"
       },
+      "preview": {
+        "awaitingBuild": "تُفتح معاينة موقعك بعد أن يُعِدّ البناء صفحاته."
+      },
       "previewLabel": "معاينة الموقع",
       "frameTitle": "معاينة مباشرة لـ {name}",
       "reload": "إعادة التحميل",
@@ -1791,6 +1794,7 @@
     "writingServerFunction": "جارٍ كتابة دالة الخادم: {name}…",
     "checkingServerFunction": "جارٍ فحص دالة الخادم…",
     "tryingServerFunction": "جارٍ تجربة دالة الخادم مرة واحدة…",
+    "designingSiteFoundation": "جارٍ تخطيط بيانات موقعك وأجزائه المشتركة…",
     "writingSiteShell": "جارٍ إعداد الترويسة والتذييل والتنقّل…",
     "writingSiteComponent": "جارٍ بناء {name}…",
     "designingPage": "جارٍ تصميم الصفحة {position, number, integer} من {total, number, integer}: {name}…",

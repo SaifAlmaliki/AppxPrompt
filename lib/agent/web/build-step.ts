@@ -274,7 +274,7 @@ function styleReferenceOf(c: Step, pageId: string): string | null {
 // ---- Whole-site steps ----
 
 async function foundationStep(c: Step) {
-  c.log.emit(statusEvent("designingFoundation"))
+  c.log.emit(statusEvent("designingSiteFoundation"))
   const foundation = await c.deps.writers.foundation(c.plan, { signal: c.time.signal })
   if (hasGeneratedImages(foundation.collections)) c.log.emit(statusEvent("generatingScreenImages", { name: c.plan.siteName }))
   const collections = await c.deps.fillImages(c.project.id, foundation.collections, c.time.timeLeftMs(), {

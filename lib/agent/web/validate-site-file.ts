@@ -5,7 +5,7 @@
 import { parse } from "@babel/parser"
 
 import { BANNED_PHRASES } from "@/lib/agent/web/content-rules"
-import { isSafeSitePath, type SiteFile, TEMPLATE_OWNED } from "@/lib/generated-site/files"
+import { isSafeSitePath, isTemplateOwned, type SiteFile } from "@/lib/generated-site/files"
 import { isAllowedSiteImport, SITE_ALLOWED_PACKAGES, SITE_TOOLING_PACKAGES } from "@/lib/generated-site/packages"
 import { SECTION_LIBRARY, SITE_SECTION_FILES, SITE_TEMPLATE_EXPORTS, SITE_UI_KIT_FILES, UI_KIT } from "@/lib/generated-site/sections"
 import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/site-files"
@@ -36,10 +36,6 @@ function walk(value: unknown, enter: (node: Node, parent: Node | null) => void, 
 const lineOf = (node: Node) => node.loc.start.line
 
 // ---- Paths ----
-
-function isTemplateOwned(path: string): boolean {
-  return TEMPLATE_OWNED.some((owned) => (owned.endsWith("/") ? path.startsWith(owned) : path === owned))
-}
 
 function filePathOf(page: PlannedPage): string | null {
   try {

@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto"
 import { Readable } from "node:stream"
 import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
 import { PLANS, type PlanId } from "@/lib/plans"
+import { sandboxAllowedFor } from "@/lib/sandbox/allowed"
 import type { SitePreviewStatus } from "@/lib/site-preview-protocol"
 import {
   checkSiteExec,
@@ -538,7 +539,8 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     },
 
     async openForBuild({ projectId, userId }) {
-      if (!webProjectsEnabled()) return "unavailable"
+      // The same cost control as the preview route: someone off the list gets no VM for a build either.
+      if (!webProjectsEnabled() || !sandboxAllowedFor(userId)) return "unavailable"
       let claim: Date | null = null
       let chargedOn: string | null = null
       try {

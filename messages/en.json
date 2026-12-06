@@ -733,6 +733,9 @@
         "building": "Building your pages…",
         "plan": "Ask for changes… e.g. Add an About page"
       },
+      "preview": {
+        "awaitingBuild": "Your site's preview opens once the build has set up its pages."
+      },
       "previewLabel": "Website preview",
       "frameTitle": "Live preview of {name}",
       "reload": "Reload",
@@ -1791,6 +1794,7 @@
     "writingServerFunction": "Writing the server function: {name}…",
     "checkingServerFunction": "Checking the server function…",
     "tryingServerFunction": "Trying the server function once…",
+    "designingSiteFoundation": "Planning your site's data and shared parts…",
     "writingSiteShell": "Setting up the header, footer and navigation…",
     "writingSiteComponent": "Building {name}…",
     "designingPage": "Designing page {position, number, integer} of {total, number, integer}: {name}…",

@@ -65,7 +65,9 @@ export function SiteWorkspace({
     readOnly
   )
   // The only call: the preview tab, the canvas and the build share one status and one VM.
-  const preview = useSitePreview(project.id, !readOnly)
+  // There's no site to run before the build has written its shell, so the interview starts no VM.
+  const shellBuilt = Boolean(agent.plan?.buildSteps?.shell)
+  const preview = useSitePreview(project.id, !readOnly && shellBuilt)
   const { user, refresh: refreshAccount } = useAuth()
 
   // A build is charged when it starts, and what it didn't finish comes back if it fails.
@@ -115,8 +117,9 @@ export function SiteWorkspace({
     />
   )
   const chat = <SiteChatPanel agent={agent} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} />
-  // The status is null on the server, so `window` is only read in the browser. A viewer has none, so sees wireframes.
-  const previewUrl = !readOnly && preview.status ? framedPreviewUrl(preview.status, window.location.origin) : null
+  // The status is null on the server, so `window` is only read in the browser. A viewer has none, and nor does a
+  // site whose shell isn't written yet, so both see wireframes.
+  const previewUrl = !readOnly && shellBuilt && preview.status ? framedPreviewUrl(preview.status, window.location.origin) : null
   const canvas = (
     <SiteCanvas plan={agent.plan} pages={agent.pages} previewUrl={previewUrl} activity={agent.activity} onOpenPage={openPage} />
   )
@@ -155,6 +158,15 @@ export function SiteWorkspace({
               </span>
               <h2 className="mt-4 text-base font-semibold">{tSite("readOnly.title")}</h2>
               <p className="mt-2 text-sm text-muted-foreground">{tSite("readOnly.body")}</p>
+            </div>
+          </div>
+        ) : !shellBuilt ? (
+          <div className="flex flex-1 items-center justify-center">
+            <div className="max-w-sm rounded-[2rem] border border-border/60 bg-white/80 p-8 text-center">
+              <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-linear-to-br from-indigo-100 to-fuchsia-100 text-violet-600">
+                <GlobeIcon aria-hidden className="size-5" />
+              </span>
+              <p className="mt-4 text-sm text-muted-foreground">{tSite("preview.awaitingBuild")}</p>
             </div>
           </div>
         ) : (

@@ -258,6 +258,20 @@ describe("generateSiteFoundation", () => {
     expect((await generateSiteFoundation(plan, {})).components).toEqual([{ name: "BookingForm", feature: "booking", purpose: "Books a visit" }])
   })
 
+  it("drops a component whose file would land in the template's own folders", async () => {
+    answers(
+      foundation(
+        [],
+        [
+          { name: "PriceBadge", feature: "ui", purpose: "in components/ui/" },
+          { name: "PriceStrip", feature: "sections", purpose: "in components/sections/" },
+          { name: "BookingForm", feature: "booking", purpose: "Books a visit" },
+        ],
+      ),
+    )
+    expect((await generateSiteFoundation(plan, {})).components).toEqual([{ name: "BookingForm", feature: "booking", purpose: "Books a visit" }])
+  })
+
   it("stops on an abort and never starts a second attempt", async () => {
     const controller = new AbortController()
     runMock.mockImplementationOnce(async () => {

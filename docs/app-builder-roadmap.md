@@ -222,6 +222,7 @@
   - **The canvas** (`lib/site-canvas.ts`). Each page is one 1280-px desktop frame, scaled into a fitted grid with the column count that gives the largest zoom. Labels keep their size on screen. A page shows its wireframe until it's done, and then the live page. Only frames in view load.
   - **Header buttons** that are still "coming soon": Connect Backend (Phase 5), Services & keys (Phase 7), Publish (Phase 6), and Export's Download ZIP and Push to GitHub (Phase 8). Share works now.
   - **Project cards** say Website or Mobile app.
+  - **The preview VM** starts only once the build has written the shell, so the interview starts none, and builds follow `SANDBOX_ALLOWED_USERS` like the preview does.
 - **Phase 3 limits.**
   - There's no editing by chat yet: after the build, the agent answers questions and can switch the theme or direction.
   - No server functions or backend for sites. Data stays in the browser through the local provider.
