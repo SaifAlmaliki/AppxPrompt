@@ -1,0 +1,41 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`mobile project rename > keeps renaming a mobile project with a plan 1`] = `
+[
+  {
+    "set": {
+      "plan": {
+        "params": [
+          "Habit Tracker",
+        ],
+        "sql": "jsonb_set("projects"."plan", '{appName}', to_jsonb($1::text))",
+      },
+      "title": "Habit Tracker",
+    },
+    "table": "projects",
+    "where": {
+      "params": [
+        "11111111-1111-4111-8111-111111111111",
+      ],
+      "sql": ""projects"."id" = $1",
+    },
+  },
+]
+`;
+
+exports[`mobile project rename > keeps renaming a mobile project without a plan 1`] = `
+[
+  {
+    "set": {
+      "title": "X",
+    },
+    "table": "projects",
+    "where": {
+      "params": [
+        "11111111-1111-4111-8111-111111111111",
+      ],
+      "sql": ""projects"."id" = $1",
+    },
+  },
+]
+`;

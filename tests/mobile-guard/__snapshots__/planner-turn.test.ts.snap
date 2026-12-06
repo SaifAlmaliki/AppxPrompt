@@ -1,0 +1,1243 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`mobile planner turn > keeps a leaked call the retry doesn't fix, in the chat's language 1`] = `
+{
+  "events": [
+    {
+      "key": "readingMessage",
+      "type": "status",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "delta": "سأجهّز الخطة.
+
+",
+      "type": "text-delta",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "delta": "
+
+",
+      "type": "text-delta",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "message": {
+        "content": "سأجهّز الخطة.
+
+عذرًا، لم أستطع صياغة رد. هل يمكنك قول ذلك مرة أخرى؟",
+        "id": "messages-id-1",
+        "plan": null,
+        "role": "assistant",
+      },
+      "type": "message",
+    },
+  ],
+  "model": [
+    {
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+        {
+          "content": "Who is it for?
+
+1. Just me
+2. My family",
+          "role": "assistant",
+        },
+        {
+          "content": "1. Just build it, you decide the rest.",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "stream": true,
+      "toolOutputs": [],
+    },
+    {
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+        {
+          "content": "Who is it for?
+
+1. Just me
+2. My family",
+          "role": "assistant",
+        },
+        {
+          "content": "1. Just build it, you decide the rest.",
+          "role": "user",
+        },
+        {
+          "content": "سأجهّز الخطة.",
+          "role": "assistant",
+        },
+        {
+          "content": "Your last reply wrote the propose_plan call out as text instead of calling the tool, so nothing happened and the person didn't see it. Call the tool now, through the tool interface, with the arguments you meant. Don't repeat what you already told them.",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "stream": true,
+      "toolOutputs": [],
+    },
+  ],
+  "result": {
+    "changes": null,
+    "confirmed": false,
+    "plan": null,
+  },
+  "saved": [
+    {
+      "op": "insert",
+      "table": "messages",
+      "values": {
+        "content": "سأجهّز الخطة.
+
+عذرًا، لم أستطع صياغة رد. هل يمكنك قول ذلك مرة أخرى؟",
+        "plan": null,
+        "projectId": "11111111-1111-4111-8111-111111111111",
+        "role": "assistant",
+      },
+    },
+  ],
+}
+`;
+
+exports[`mobile planner turn > keeps a text-only turn 1`] = `
+{
+  "events": [
+    {
+      "key": "readingRequest",
+      "type": "status",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "delta": "Who will use it most: ",
+      "type": "text-delta",
+    },
+    {
+      "delta": "you, or your whole family?",
+      "type": "text-delta",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "message": {
+        "content": "Who will use it most: you, or your whole family?",
+        "id": "messages-id-1",
+        "plan": null,
+        "role": "assistant",
+      },
+      "type": "message",
+    },
+  ],
+  "model": [
+    {
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "stream": true,
+      "toolOutputs": [],
+    },
+  ],
+  "result": {
+    "changes": null,
+    "confirmed": false,
+    "plan": null,
+  },
+  "saved": [
+    {
+      "op": "insert",
+      "table": "messages",
+      "values": {
+        "content": "Who will use it most: you, or your whole family?",
+        "plan": null,
+        "projectId": "11111111-1111-4111-8111-111111111111",
+        "role": "assistant",
+      },
+    },
+  ],
+}
+`;
+
+exports[`mobile planner turn > keeps the leaked-call retry 1`] = `
+{
+  "events": [
+    {
+      "key": "readingMessage",
+      "type": "status",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "delta": "Drafting the plan now.
+
+",
+      "type": "text-delta",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "key": "draftingPlan",
+      "type": "status",
+    },
+    {
+      "plan": {
+        "appName": "Habitly",
+        "design": {
+          "accentColor": "#f59e0b",
+          "backgroundColor": "#f8fafc",
+          "mode": "light",
+          "primaryColor": "#2563eb",
+          "style": "Calm and focused, with soft cards and generous spacing",
+        },
+        "navigation": "tabs",
+        "screens": [
+          {
+            "id": "home",
+            "keyElements": [
+              "Greeting with today's date",
+              "List of today's habits with check boxes",
+              "Add habit button",
+            ],
+            "layout": "home",
+            "name": "Today",
+            "navigatesTo": [
+              "habit-detail",
+            ],
+            "purpose": "Shows today's habits so the person can check them off.",
+            "tab": {
+              "icon": "today-outline",
+              "label": "Today",
+            },
+          },
+          {
+            "id": "habits",
+            "keyElements": [
+              "Search field",
+              "Habit rows with streak counts",
+              "Empty state with an add action",
+            ],
+            "layout": "list",
+            "name": "All Habits",
+            "navigatesTo": [
+              "habit-detail",
+            ],
+            "purpose": "Lists every habit with its current streak.",
+            "tab": {
+              "icon": "list-outline",
+              "label": "Habits",
+            },
+          },
+          {
+            "id": "habit-detail",
+            "keyElements": [
+              "Streak ring",
+              "Edit habit form",
+              "Delete button with confirmation",
+            ],
+            "layout": "detail",
+            "name": "Habit Detail",
+            "navigatesTo": [],
+            "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+            "tab": null,
+          },
+        ],
+        "serverRoutes": [],
+        "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+        "tagline": "Small habits, every day",
+        "targetUsers": "Busy adults who want to build a few steady daily routines",
+      },
+      "type": "plan",
+    },
+    {
+      "key": "summarizingPlan",
+      "type": "status",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "delta": "
+
+The plan is ready for you to check.",
+      "type": "text-delta",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "message": {
+        "content": "Drafting the plan now.
+
+The plan is ready for you to check.",
+        "id": "messages-id-2",
+        "plan": {
+          "appName": "Habitly",
+          "design": {
+            "accentColor": "#f59e0b",
+            "backgroundColor": "#f8fafc",
+            "mode": "light",
+            "primaryColor": "#2563eb",
+            "style": "Calm and focused, with soft cards and generous spacing",
+          },
+          "navigation": "tabs",
+          "screens": [
+            {
+              "id": "home",
+              "keyElements": [
+                "Greeting with today's date",
+                "List of today's habits with check boxes",
+                "Add habit button",
+              ],
+              "layout": "home",
+              "name": "Today",
+              "navigatesTo": [
+                "habit-detail",
+              ],
+              "purpose": "Shows today's habits so the person can check them off.",
+              "tab": {
+                "icon": "today-outline",
+                "label": "Today",
+              },
+            },
+            {
+              "id": "habits",
+              "keyElements": [
+                "Search field",
+                "Habit rows with streak counts",
+                "Empty state with an add action",
+              ],
+              "layout": "list",
+              "name": "All Habits",
+              "navigatesTo": [
+                "habit-detail",
+              ],
+              "purpose": "Lists every habit with its current streak.",
+              "tab": {
+                "icon": "list-outline",
+                "label": "Habits",
+              },
+            },
+            {
+              "id": "habit-detail",
+              "keyElements": [
+                "Streak ring",
+                "Edit habit form",
+                "Delete button with confirmation",
+              ],
+              "layout": "detail",
+              "name": "Habit Detail",
+              "navigatesTo": [],
+              "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+              "tab": null,
+            },
+          ],
+          "serverRoutes": [],
+          "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+          "tagline": "Small habits, every day",
+          "targetUsers": "Busy adults who want to build a few steady daily routines",
+        },
+        "role": "assistant",
+      },
+      "type": "message",
+    },
+  ],
+  "model": [
+    {
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+        {
+          "content": "Who is it for?
+
+1. Just me
+2. My family",
+          "role": "assistant",
+        },
+        {
+          "content": "1. Just build it, you decide the rest.",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "stream": true,
+      "toolOutputs": [],
+    },
+    {
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+        {
+          "content": "Who is it for?
+
+1. Just me
+2. My family",
+          "role": "assistant",
+        },
+        {
+          "content": "1. Just build it, you decide the rest.",
+          "role": "user",
+        },
+        {
+          "content": "Drafting the plan now.",
+          "role": "assistant",
+        },
+        {
+          "content": "Your last reply wrote the propose_plan call out as text instead of calling the tool, so nothing happened and the person didn't see it. Call the tool now, through the tool interface, with the arguments you meant. Don't repeat what you already told them.",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "stream": true,
+      "toolOutputs": [
+        {
+          "name": "propose_plan",
+          "output": "Plan saved. The person now sees it as a card listing all 3 screens, with a "Confirm & build" button.",
+        },
+      ],
+    },
+  ],
+  "result": {
+    "changes": null,
+    "confirmed": false,
+    "plan": {
+      "appName": "Habitly",
+      "design": {
+        "accentColor": "#f59e0b",
+        "backgroundColor": "#f8fafc",
+        "mode": "light",
+        "primaryColor": "#2563eb",
+        "style": "Calm and focused, with soft cards and generous spacing",
+      },
+      "navigation": "tabs",
+      "screens": [
+        {
+          "id": "home",
+          "keyElements": [
+            "Greeting with today's date",
+            "List of today's habits with check boxes",
+            "Add habit button",
+          ],
+          "layout": "home",
+          "name": "Today",
+          "navigatesTo": [
+            "habit-detail",
+          ],
+          "purpose": "Shows today's habits so the person can check them off.",
+          "tab": {
+            "icon": "today-outline",
+            "label": "Today",
+          },
+        },
+        {
+          "id": "habits",
+          "keyElements": [
+            "Search field",
+            "Habit rows with streak counts",
+            "Empty state with an add action",
+          ],
+          "layout": "list",
+          "name": "All Habits",
+          "navigatesTo": [
+            "habit-detail",
+          ],
+          "purpose": "Lists every habit with its current streak.",
+          "tab": {
+            "icon": "list-outline",
+            "label": "Habits",
+          },
+        },
+        {
+          "id": "habit-detail",
+          "keyElements": [
+            "Streak ring",
+            "Edit habit form",
+            "Delete button with confirmation",
+          ],
+          "layout": "detail",
+          "name": "Habit Detail",
+          "navigatesTo": [],
+          "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+          "tab": null,
+        },
+      ],
+      "serverRoutes": [],
+      "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+      "tagline": "Small habits, every day",
+      "targetUsers": "Busy adults who want to build a few steady daily routines",
+    },
+  },
+  "saved": [
+    {
+      "op": "update",
+      "set": {
+        "plan": {
+          "appName": "Habitly",
+          "design": {
+            "accentColor": "#f59e0b",
+            "backgroundColor": "#f8fafc",
+            "mode": "light",
+            "primaryColor": "#2563eb",
+            "style": "Calm and focused, with soft cards and generous spacing",
+          },
+          "navigation": "tabs",
+          "screens": [
+            {
+              "id": "home",
+              "keyElements": [
+                "Greeting with today's date",
+                "List of today's habits with check boxes",
+                "Add habit button",
+              ],
+              "layout": "home",
+              "name": "Today",
+              "navigatesTo": [
+                "habit-detail",
+              ],
+              "purpose": "Shows today's habits so the person can check them off.",
+              "tab": {
+                "icon": "today-outline",
+                "label": "Today",
+              },
+            },
+            {
+              "id": "habits",
+              "keyElements": [
+                "Search field",
+                "Habit rows with streak counts",
+                "Empty state with an add action",
+              ],
+              "layout": "list",
+              "name": "All Habits",
+              "navigatesTo": [
+                "habit-detail",
+              ],
+              "purpose": "Lists every habit with its current streak.",
+              "tab": {
+                "icon": "list-outline",
+                "label": "Habits",
+              },
+            },
+            {
+              "id": "habit-detail",
+              "keyElements": [
+                "Streak ring",
+                "Edit habit form",
+                "Delete button with confirmation",
+              ],
+              "layout": "detail",
+              "name": "Habit Detail",
+              "navigatesTo": [],
+              "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+              "tab": null,
+            },
+          ],
+          "serverRoutes": [],
+          "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+          "tagline": "Small habits, every day",
+          "targetUsers": "Busy adults who want to build a few steady daily routines",
+        },
+        "status": "planning",
+      },
+      "table": "projects",
+      "where": {
+        "params": [
+          "11111111-1111-4111-8111-111111111111",
+        ],
+        "sql": ""projects"."id" = $1",
+      },
+    },
+    {
+      "op": "insert",
+      "table": "messages",
+      "values": {
+        "content": "Drafting the plan now.
+
+The plan is ready for you to check.",
+        "plan": {
+          "appName": "Habitly",
+          "design": {
+            "accentColor": "#f59e0b",
+            "backgroundColor": "#f8fafc",
+            "mode": "light",
+            "primaryColor": "#2563eb",
+            "style": "Calm and focused, with soft cards and generous spacing",
+          },
+          "navigation": "tabs",
+          "screens": [
+            {
+              "id": "home",
+              "keyElements": [
+                "Greeting with today's date",
+                "List of today's habits with check boxes",
+                "Add habit button",
+              ],
+              "layout": "home",
+              "name": "Today",
+              "navigatesTo": [
+                "habit-detail",
+              ],
+              "purpose": "Shows today's habits so the person can check them off.",
+              "tab": {
+                "icon": "today-outline",
+                "label": "Today",
+              },
+            },
+            {
+              "id": "habits",
+              "keyElements": [
+                "Search field",
+                "Habit rows with streak counts",
+                "Empty state with an add action",
+              ],
+              "layout": "list",
+              "name": "All Habits",
+              "navigatesTo": [
+                "habit-detail",
+              ],
+              "purpose": "Lists every habit with its current streak.",
+              "tab": {
+                "icon": "list-outline",
+                "label": "Habits",
+              },
+            },
+            {
+              "id": "habit-detail",
+              "keyElements": [
+                "Streak ring",
+                "Edit habit form",
+                "Delete button with confirmation",
+              ],
+              "layout": "detail",
+              "name": "Habit Detail",
+              "navigatesTo": [],
+              "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+              "tab": null,
+            },
+          ],
+          "serverRoutes": [],
+          "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+          "tagline": "Small habits, every day",
+          "targetUsers": "Busy adults who want to build a few steady daily routines",
+        },
+        "projectId": "11111111-1111-4111-8111-111111111111",
+        "role": "assistant",
+      },
+    },
+  ],
+}
+`;
+
+exports[`mobile planner turn > keeps the mobile planner turn's events and saved messages 1`] = `
+[
+  "status",
+  "status",
+  "reasoning-delta",
+  "reasoning-delta",
+  "status",
+  "text-delta",
+  "text-delta",
+  "status",
+  "plan",
+  "status",
+  "status",
+  "text-delta",
+  "text-delta",
+  "status",
+  "message",
+]
+`;
+
+exports[`mobile planner turn > keeps the mobile planner turn's events and saved messages 2`] = `
+[
+  {
+    "key": "readingMessage",
+    "type": "status",
+  },
+  {
+    "key": "thinking",
+    "type": "status",
+  },
+  {
+    "delta": "They want a habit tracker ",
+    "type": "reasoning-delta",
+  },
+  {
+    "delta": "and skipped the questions.",
+    "type": "reasoning-delta",
+  },
+  {
+    "label": null,
+    "type": "status",
+  },
+  {
+    "delta": "I'll put together ",
+    "type": "text-delta",
+  },
+  {
+    "delta": "a plan for Habitly.",
+    "type": "text-delta",
+  },
+  {
+    "key": "draftingPlan",
+    "type": "status",
+  },
+  {
+    "plan": {
+      "appName": "Habitly",
+      "design": {
+        "accentColor": "#f59e0b",
+        "backgroundColor": "#f8fafc",
+        "mode": "light",
+        "primaryColor": "#2563eb",
+        "style": "Calm and focused, with soft cards and generous spacing",
+      },
+      "navigation": "tabs",
+      "screens": [
+        {
+          "id": "home",
+          "keyElements": [
+            "Greeting with today's date",
+            "List of today's habits with check boxes",
+            "Add habit button",
+          ],
+          "layout": "home",
+          "name": "Today",
+          "navigatesTo": [
+            "habit-detail",
+          ],
+          "purpose": "Shows today's habits so the person can check them off.",
+          "tab": {
+            "icon": "today-outline",
+            "label": "Today",
+          },
+        },
+        {
+          "id": "habits",
+          "keyElements": [
+            "Search field",
+            "Habit rows with streak counts",
+            "Empty state with an add action",
+          ],
+          "layout": "list",
+          "name": "All Habits",
+          "navigatesTo": [
+            "habit-detail",
+          ],
+          "purpose": "Lists every habit with its current streak.",
+          "tab": {
+            "icon": "list-outline",
+            "label": "Habits",
+          },
+        },
+        {
+          "id": "habit-detail",
+          "keyElements": [
+            "Streak ring",
+            "Edit habit form",
+            "Delete button with confirmation",
+          ],
+          "layout": "detail",
+          "name": "Habit Detail",
+          "navigatesTo": [],
+          "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+          "tab": null,
+        },
+      ],
+      "serverRoutes": [],
+      "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+      "tagline": "Small habits, every day",
+      "targetUsers": "Busy adults who want to build a few steady daily routines",
+    },
+    "type": "plan",
+  },
+  {
+    "key": "summarizingPlan",
+    "type": "status",
+  },
+  {
+    "label": null,
+    "type": "status",
+  },
+  {
+    "delta": "
+
+Here's the plan: three screens, ",
+    "type": "text-delta",
+  },
+  {
+    "delta": "with Today and Habits as tabs.",
+    "type": "text-delta",
+  },
+  {
+    "label": null,
+    "type": "status",
+  },
+  {
+    "message": {
+      "content": "I'll put together a plan for Habitly.
+
+Here's the plan: three screens, with Today and Habits as tabs.",
+      "id": "messages-id-2",
+      "plan": {
+        "appName": "Habitly",
+        "design": {
+          "accentColor": "#f59e0b",
+          "backgroundColor": "#f8fafc",
+          "mode": "light",
+          "primaryColor": "#2563eb",
+          "style": "Calm and focused, with soft cards and generous spacing",
+        },
+        "navigation": "tabs",
+        "screens": [
+          {
+            "id": "home",
+            "keyElements": [
+              "Greeting with today's date",
+              "List of today's habits with check boxes",
+              "Add habit button",
+            ],
+            "layout": "home",
+            "name": "Today",
+            "navigatesTo": [
+              "habit-detail",
+            ],
+            "purpose": "Shows today's habits so the person can check them off.",
+            "tab": {
+              "icon": "today-outline",
+              "label": "Today",
+            },
+          },
+          {
+            "id": "habits",
+            "keyElements": [
+              "Search field",
+              "Habit rows with streak counts",
+              "Empty state with an add action",
+            ],
+            "layout": "list",
+            "name": "All Habits",
+            "navigatesTo": [
+              "habit-detail",
+            ],
+            "purpose": "Lists every habit with its current streak.",
+            "tab": {
+              "icon": "list-outline",
+              "label": "Habits",
+            },
+          },
+          {
+            "id": "habit-detail",
+            "keyElements": [
+              "Streak ring",
+              "Edit habit form",
+              "Delete button with confirmation",
+            ],
+            "layout": "detail",
+            "name": "Habit Detail",
+            "navigatesTo": [],
+            "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+            "tab": null,
+          },
+        ],
+        "serverRoutes": [],
+        "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+        "tagline": "Small habits, every day",
+        "targetUsers": "Busy adults who want to build a few steady daily routines",
+      },
+      "role": "assistant",
+    },
+    "type": "message",
+  },
+]
+`;
+
+exports[`mobile planner turn > keeps the mobile planner turn's events and saved messages 3`] = `
+[
+  {
+    "op": "update",
+    "set": {
+      "plan": {
+        "appName": "Habitly",
+        "design": {
+          "accentColor": "#f59e0b",
+          "backgroundColor": "#f8fafc",
+          "mode": "light",
+          "primaryColor": "#2563eb",
+          "style": "Calm and focused, with soft cards and generous spacing",
+        },
+        "navigation": "tabs",
+        "screens": [
+          {
+            "id": "home",
+            "keyElements": [
+              "Greeting with today's date",
+              "List of today's habits with check boxes",
+              "Add habit button",
+            ],
+            "layout": "home",
+            "name": "Today",
+            "navigatesTo": [
+              "habit-detail",
+            ],
+            "purpose": "Shows today's habits so the person can check them off.",
+            "tab": {
+              "icon": "today-outline",
+              "label": "Today",
+            },
+          },
+          {
+            "id": "habits",
+            "keyElements": [
+              "Search field",
+              "Habit rows with streak counts",
+              "Empty state with an add action",
+            ],
+            "layout": "list",
+            "name": "All Habits",
+            "navigatesTo": [
+              "habit-detail",
+            ],
+            "purpose": "Lists every habit with its current streak.",
+            "tab": {
+              "icon": "list-outline",
+              "label": "Habits",
+            },
+          },
+          {
+            "id": "habit-detail",
+            "keyElements": [
+              "Streak ring",
+              "Edit habit form",
+              "Delete button with confirmation",
+            ],
+            "layout": "detail",
+            "name": "Habit Detail",
+            "navigatesTo": [],
+            "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+            "tab": null,
+          },
+        ],
+        "serverRoutes": [],
+        "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+        "tagline": "Small habits, every day",
+        "targetUsers": "Busy adults who want to build a few steady daily routines",
+      },
+      "status": "planning",
+    },
+    "table": "projects",
+    "where": {
+      "params": [
+        "11111111-1111-4111-8111-111111111111",
+      ],
+      "sql": ""projects"."id" = $1",
+    },
+  },
+  {
+    "op": "insert",
+    "table": "messages",
+    "values": {
+      "content": "I'll put together a plan for Habitly.
+
+Here's the plan: three screens, with Today and Habits as tabs.",
+      "plan": {
+        "appName": "Habitly",
+        "design": {
+          "accentColor": "#f59e0b",
+          "backgroundColor": "#f8fafc",
+          "mode": "light",
+          "primaryColor": "#2563eb",
+          "style": "Calm and focused, with soft cards and generous spacing",
+        },
+        "navigation": "tabs",
+        "screens": [
+          {
+            "id": "home",
+            "keyElements": [
+              "Greeting with today's date",
+              "List of today's habits with check boxes",
+              "Add habit button",
+            ],
+            "layout": "home",
+            "name": "Today",
+            "navigatesTo": [
+              "habit-detail",
+            ],
+            "purpose": "Shows today's habits so the person can check them off.",
+            "tab": {
+              "icon": "today-outline",
+              "label": "Today",
+            },
+          },
+          {
+            "id": "habits",
+            "keyElements": [
+              "Search field",
+              "Habit rows with streak counts",
+              "Empty state with an add action",
+            ],
+            "layout": "list",
+            "name": "All Habits",
+            "navigatesTo": [
+              "habit-detail",
+            ],
+            "purpose": "Lists every habit with its current streak.",
+            "tab": {
+              "icon": "list-outline",
+              "label": "Habits",
+            },
+          },
+          {
+            "id": "habit-detail",
+            "keyElements": [
+              "Streak ring",
+              "Edit habit form",
+              "Delete button with confirmation",
+            ],
+            "layout": "detail",
+            "name": "Habit Detail",
+            "navigatesTo": [],
+            "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+            "tab": null,
+          },
+        ],
+        "serverRoutes": [],
+        "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+        "tagline": "Small habits, every day",
+        "targetUsers": "Busy adults who want to build a few steady daily routines",
+      },
+      "projectId": "11111111-1111-4111-8111-111111111111",
+      "role": "assistant",
+    },
+  },
+]
+`;
+
+exports[`mobile planner turn > keeps the mobile planner turn's events and saved messages 4`] = `
+[
+  {
+    "agent": {
+      "model": "planner-model",
+      "name": "AppxPrompt Planner",
+      "tools": [
+        "propose_plan",
+        "confirm_plan",
+        "update_app",
+        "set_theme",
+        "setup_backend",
+        "request_backend",
+      ],
+    },
+    "input": [
+      {
+        "content": "I want an app to track my daily habits.",
+        "role": "user",
+      },
+      {
+        "content": "Who is it for?
+
+1. Just me
+2. My family",
+        "role": "assistant",
+      },
+      {
+        "content": "1. Just build it, you decide the rest.",
+        "role": "user",
+      },
+    ],
+    "maxTurns": 24,
+    "stream": true,
+    "toolOutputs": [
+      {
+        "name": "propose_plan",
+        "output": "Plan saved. The person now sees it as a card listing all 3 screens, with a "Confirm & build" button.",
+      },
+    ],
+  },
+]
+`;
+
+exports[`mobile planner turn > keeps the mobile planner turn's events and saved messages 5`] = `
+{
+  "changes": null,
+  "confirmed": false,
+  "plan": {
+    "appName": "Habitly",
+    "design": {
+      "accentColor": "#f59e0b",
+      "backgroundColor": "#f8fafc",
+      "mode": "light",
+      "primaryColor": "#2563eb",
+      "style": "Calm and focused, with soft cards and generous spacing",
+    },
+    "navigation": "tabs",
+    "screens": [
+      {
+        "id": "home",
+        "keyElements": [
+          "Greeting with today's date",
+          "List of today's habits with check boxes",
+          "Add habit button",
+        ],
+        "layout": "home",
+        "name": "Today",
+        "navigatesTo": [
+          "habit-detail",
+        ],
+        "purpose": "Shows today's habits so the person can check them off.",
+        "tab": {
+          "icon": "today-outline",
+          "label": "Today",
+        },
+      },
+      {
+        "id": "habits",
+        "keyElements": [
+          "Search field",
+          "Habit rows with streak counts",
+          "Empty state with an add action",
+        ],
+        "layout": "list",
+        "name": "All Habits",
+        "navigatesTo": [
+          "habit-detail",
+        ],
+        "purpose": "Lists every habit with its current streak.",
+        "tab": {
+          "icon": "list-outline",
+          "label": "Habits",
+        },
+      },
+      {
+        "id": "habit-detail",
+        "keyElements": [
+          "Streak ring",
+          "Edit habit form",
+          "Delete button with confirmation",
+        ],
+        "layout": "detail",
+        "name": "Habit Detail",
+        "navigatesTo": [],
+        "purpose": "Shows one habit's streak and lets the person edit or delete it.",
+        "tab": null,
+      },
+    ],
+    "serverRoutes": [],
+    "summary": "A habit tracker that lets people add daily habits, check them off, and see their streaks.",
+    "tagline": "Small habits, every day",
+    "targetUsers": "Busy adults who want to build a few steady daily routines",
+  },
+}
+`;
