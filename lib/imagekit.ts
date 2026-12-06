@@ -227,8 +227,14 @@ export function hasGeneratedImages(value: unknown) {
  * project's folder and ready to show. The file name comes from the prompt as well, so a
  * rewrite of a screen keeps its image, and one image is never mistaken for another. An image
  * that can't be made in `timeoutMs` gets a placeholder, so a build never fails or shows a broken image over it.
+ * `placeholder` gives that image's url from its prompt; an app's default is a stock photo.
  */
-export async function fillGeneratedImages<T>(projectId: string, value: T, timeoutMs = BUILD_AI_TIMEOUT_MS): Promise<T> {
+export async function fillGeneratedImages<T>(
+  projectId: string,
+  value: T,
+  timeoutMs = BUILD_AI_TIMEOUT_MS,
+  { placeholder = placeholderImage }: { placeholder?: (prompt: string) => string } = {}
+): Promise<T> {
   if (!hasGeneratedImages(value)) return value
   const written = new Map<string, { prompt: string; name: string }>()
   mapStrings(value, (text) =>
@@ -250,5 +256,5 @@ export async function fillGeneratedImages<T>(projectId: string, value: T, timeou
       }
     })
   )
-  return mapStrings(value, (text) => replaceWrittenUrls(text, ({ url, prompt }) => finished.get(url) ?? placeholderImage(decodedPrompt(prompt))))
+  return mapStrings(value, (text) => replaceWrittenUrls(text, ({ url, prompt }) => finished.get(url) ?? placeholder(decodedPrompt(prompt))))
 }

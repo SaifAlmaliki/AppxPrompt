@@ -192,7 +192,7 @@ describe("siteSchemaFiles", () => {
       expect(() => checkSiteCollections([{ ...bookings, typeName }])).toThrow(/already used by the site's code/)
     }
     expect(() => checkSiteCollections([{ ...bookings, typeName: "Document" }])).toThrow(
-      'Collection "bookings": the type name "Document" is already used by the site\'s code; call it something like "ClinicDocument"',
+      'Collection "bookings": the type name "Document" is already used by the site\'s code; call it something more specific, such as "SiteDocument"',
     )
     expect(() => checkSiteCollections([{ ...bookings, typeName: "Document2" }])).not.toThrow()
     // A lib/backend export.

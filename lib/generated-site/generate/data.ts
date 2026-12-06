@@ -115,7 +115,7 @@ export function checkSiteCollections(collections: DataCollection[]): void {
       if (RESERVED_TYPE_NAMES.includes(typeName))
         fail(
           collection,
-          `the type name ${JSON.stringify(typeName)} is already used by the site's code; call it something like ${JSON.stringify(`Clinic${collection.typeName}`)}`,
+          `the type name ${JSON.stringify(typeName)} is already used by the site's code; call it something more specific, such as ${JSON.stringify(`Site${collection.typeName}`)}`,
         )
       if (typeNames.has(typeName)) fail(collection, `the type name ${typeName} is already used by another collection`)
       typeNames.add(typeName)

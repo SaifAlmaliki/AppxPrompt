@@ -103,14 +103,16 @@ const TAKEN_COMPONENT_NAMES: ReadonlySet<string> = new Set([
 ])
 
 /** The usable components, in order: PascalCase, unique, a kebab-case feature ("shared" when none) and a purpose. Others are dropped. */
-function toComponents(components: unknown[]): SiteComponent[] {
+function toComponents(components: unknown[], collections: DataCollection[]): SiteComponent[] {
+  // A page imports a record type and a component alike, so neither may have the other's name.
+  const recordTypes = new Set(collections.flatMap((collection) => [collection.typeName, `New${collection.typeName}`]))
   const kept: SiteComponent[] = []
   const paths = new Set<string>()
   for (const candidate of components) {
     if (kept.length === MAX_COMPONENTS) break
     if (!candidate || typeof candidate !== "object") continue
     const { name, feature = "shared", purpose } = candidate as Record<string, unknown>
-    if (typeof name !== "string" || !COMPONENT_NAME.test(name) || TAKEN_COMPONENT_NAMES.has(name)) continue
+    if (typeof name !== "string" || !COMPONENT_NAME.test(name) || TAKEN_COMPONENT_NAMES.has(name) || recordTypes.has(name)) continue
     if (typeof feature !== "string" || !FEATURE.test(feature)) continue
     if (typeof purpose !== "string" || !purpose.trim()) continue
     const component = { name, feature, purpose: purpose.trim() }
@@ -151,7 +153,7 @@ export async function generateSiteFoundation(
       const answer = foundationSchema.parse(modelJson(text))
       const collections = toCollections(answer.collections)
       checkSiteCollections(collections)
-      return { collections, components: toComponents(answer.components) }
+      return { collections, components: toComponents(answer.components, collections) }
     } catch (error) {
       if (signal?.aborted) throw error
       console.error(`Generating the site foundation failed (attempt ${attempt})`, error)
@@ -181,19 +183,49 @@ export type WriteInput = {
   onRewrite?(): void
   /** How long generating the file's images may take, from what's left of the build step. */
   timeLeftMs?: () => number
+  /** Called before the file's generated images are made, only when it has some. */
+  onImages?(): void
 }
 
 /** A fix is written from the file, its path and the problem, so it takes no prompt of its own. */
 export type FixInput = Omit<WriteInput, "prompt"> & { code: string; problem: string }
 
-type Writing = Pick<WriteInput, "projectId" | "signal" | "onDelta" | "timeLeftMs">
+type Writing = Pick<WriteInput, "projectId" | "signal" | "onDelta" | "timeLeftMs" | "onImages">
+
+const PLACEHOLDER_SVG =
+  "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 300' preserveAspectRatio='xMidYMid slice'>" +
+  "<rect width='400' height='300' fill='#808080' fill-opacity='.16'/>" +
+  "<path d='M150 190l35-40 25 28 20-18 35 30z' fill='#808080' fill-opacity='.4'/>" +
+  "<circle cx='232' cy='128' r='12' fill='#808080' fill-opacity='.4'/></svg>"
+
+/**
+ * What a site shows for an image that couldn't be made: a translucent grey picture frame that sits on any theme.
+ * A data: url, so the site's Content-Security-Policy (img-src 'self' data:) allows it and next/image shows it as it
+ * is, unoptimized, with no remote host to configure. Encoded, so it holds no quote, space or "#".
+ */
+export const SITE_IMAGE_PLACEHOLDER = `data:image/svg+xml,${encodeURIComponent(PLACEHOLDER_SVG).replaceAll("'", "%27")}`
+
+/** The first fenced code block of an answer with words before it or more than one block; otherwise the visible code. */
+function finishedCode(raw: string): string {
+  const fences = raw.match(/(?:^|\n)[ \t]*```/g)?.length ?? 0
+  const startsFenced = /^\s*```/.test(raw)
+  if (fences >= 2 && (!startsFenced || fences > 2)) {
+    const block = /(?:^|\n)[ \t]*```[\w-]*[ \t]*\n([\s\S]*?)\n[ \t]*```/.exec(raw)
+    if (block) return block[1]
+  }
+  return visibleCode(raw)
+}
 
 /**
  * Streams one attempt at a file through `onDelta` and returns its finished code, with its generated images made and
  * moved to the project's folder, so the code never holds a url ImageKit hasn't finished. An image that couldn't be made
- * gets fillGeneratedImages' stand-in, which the image host check then reports. A stopped stream throws.
+ * gets SITE_IMAGE_PLACEHOLDER, and `fellBack` says so. A stopped stream throws.
  */
-async function writeOnce(agent: Agent, input: AgentInputItem[], { projectId, signal, onDelta, timeLeftMs }: Writing): Promise<string> {
+async function writeOnce(
+  agent: Agent,
+  input: AgentInputItem[],
+  { projectId, signal, onDelta, timeLeftMs, onImages }: Writing,
+): Promise<{ code: string; fellBack: boolean }> {
   const result = await run(agent, input, { stream: true, signal })
   let raw = ""
   let shown = ""
@@ -210,39 +242,52 @@ async function writeOnce(agent: Agent, input: AgentInputItem[], { projectId, sig
   signal.throwIfAborted()
   await result.completed
   signal.throwIfAborted()
-  const code = `${visibleCode(raw).trim()}\n`
-  if (!hasGeneratedImages(code)) return code
-  const filled = await fillGeneratedImages(projectId, code, timeLeftMs?.())
+  const code = `${finishedCode(raw).trim()}\n`
+  if (!hasGeneratedImages(code)) return { code, fellBack: false }
+  onImages?.()
+  let fellBack = false
+  const filled = await fillGeneratedImages(projectId, code, timeLeftMs?.(), {
+    placeholder: () => {
+      fellBack = true
+      return SITE_IMAGE_PLACEHOLDER
+    },
+  })
   signal.throwIfAborted()
-  return filled
+  return { code: filled, fellBack }
 }
 
-const rewriteRequest = (problems: string[]) =>
-  `This file has problems:\n${problems.map((problem) => `- ${problem}`).join("\n")}\nRewrite the complete file with these fixed and everything else kept. Reply with only the file.`
+/** Said in a rewrite when an image was a placeholder, so the model keeps it rather than asking for the image again. */
+const KEEP_PLACEHOLDERS = `Keep every image src exactly as it is: an image that couldn't be made shows a placeholder (a data:image/svg+xml url), so leave it, and don't write another image url for it.`
+
+const rewriteRequest = (problems: string[], fellBack: boolean) =>
+  `This file has problems:\n${problems.map((problem) => `- ${problem}`).join("\n")}\n${fellBack ? `${KEEP_PLACEHOLDERS}\n` : ""}Rewrite the complete file with these fixed and everything else kept. Reply with only the file.`
 
 /**
  * Writes one of the site's components or pages, streaming its code. A file with any problem gets one rewrite. Fatal
- * problems left after it fail the file; style problems left are returned with the code. An abort throws.
+ * problems left after it fail the file; style problems left are returned with the code. A first draft with only style
+ * problems is kept when the rewrite breaks it. An abort throws.
  */
 export async function writeSiteFile(kind: SiteFileKind, input: WriteInput): Promise<{ code: string; style: string[] } | { failed: string[] }> {
   const agent = kind === "page" ? pageAgent : componentAgent
   const check = (content: string) => siteFileCheck({ path: input.path, content }, input.ctx)
   const prompt = user(input.prompt)
 
-  let code = await writeOnce(agent, [prompt], input)
-  let { fatal, style } = check(code)
-  if (fatal.length + style.length > 0) {
-    input.signal.throwIfAborted()
-    input.onRewrite?.()
-    code = await writeOnce(agent, [prompt, assistant(code), user(rewriteRequest([...fatal, ...style]))], input)
-    ;({ fatal, style } = check(code))
-  }
-  return fatal.length > 0 ? { failed: fatal } : { code, style }
+  const first = await writeOnce(agent, [prompt], input)
+  const draft = { code: first.code, ...check(first.code) }
+  if (draft.fatal.length + draft.style.length === 0) return { code: draft.code, style: [] }
+
+  input.signal.throwIfAborted()
+  input.onRewrite?.()
+  const rewrite = await writeOnce(agent, [prompt, assistant(draft.code), user(rewriteRequest([...draft.fatal, ...draft.style], first.fellBack))], input)
+  const { fatal, style } = check(rewrite.code)
+  if (fatal.length === 0) return { code: rewrite.code, style }
+  if (draft.fatal.length === 0) return { code: draft.code, style: draft.style }
+  return { failed: fatal }
 }
 
 /** One attempt at fixing a file that failed a check, streaming its code. Null when the fix still has fatal problems. An abort throws. */
 export async function fixSiteFile(input: FixInput): Promise<string | null> {
-  const code = await writeOnce(fixAgent, [user(siteFixPrompt({ path: input.path, code: input.code, problem: input.problem }))], input)
+  const { code } = await writeOnce(fixAgent, [user(siteFixPrompt({ path: input.path, code: input.code, problem: input.problem }))], input)
   return siteFileCheck({ path: input.path, content: code }, input.ctx).fatal.length > 0 ? null : code
 }
 

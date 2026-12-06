@@ -24,11 +24,13 @@ import {
   SITE_PAGE_INSTRUCTIONS,
   SITE_REVIEW_INSTRUCTIONS,
 } from "@/lib/agent/web/instructions"
+import { siteFileCheck } from "@/lib/agent/web/validate-site-file"
 import {
   fixSiteFile,
   generateSiteFoundation,
   MAX_STYLE_REFERENCE,
   reviewSitePage,
+  SITE_IMAGE_PLACEHOLDER,
   trimStyleReference,
   type WriteInput,
   writeSiteFile,
@@ -242,6 +244,20 @@ describe("generateSiteFoundation", () => {
     expect(runMock).toHaveBeenCalledTimes(1)
   })
 
+  it("drops a component named after one of the answer's record types", async () => {
+    answers(
+      foundation(
+        [bookings, services],
+        [
+          { name: "Booking", feature: "booking", purpose: "the record type's name" },
+          { name: "NewBooking", feature: "booking", purpose: "the New type's name" },
+          { name: "BookingForm", feature: "booking", purpose: "Books a visit" },
+        ],
+      ),
+    )
+    expect((await generateSiteFoundation(plan, {})).components).toEqual([{ name: "BookingForm", feature: "booking", purpose: "Books a visit" }])
+  })
+
   it("stops on an abort and never starts a second attempt", async () => {
     const controller = new AbortController()
     runMock.mockImplementationOnce(async () => {
@@ -307,6 +323,29 @@ describe("writeSiteFile", () => {
     expect(result).toEqual({ failed: [expect.stringMatching(/left-pad/)] })
   })
 
+  it("keeps a first draft with only style problems when the rewrite breaks it", async () => {
+    const draft = homePage(`<p className="ml-4">Near the shore</p>`)
+    answers(draft, homePage("", `import leftPad from "left-pad";`))
+    const result = await writeSiteFile("page", input())
+    expect(runMock).toHaveBeenCalledTimes(2)
+    expect(result).toEqual({ code: draft, style: [expect.stringMatching(/ml-4 names a physical side/)] })
+  })
+
+  it("fails when both the draft and its rewrite have fatal problems, with the rewrite's", async () => {
+    answers(homePage("", `import leftPad from "left-pad";`), homePage("", `import isOdd from "is-odd";`))
+    expect(await writeSiteFile("page", input())).toEqual({ failed: [expect.stringMatching(/is-odd/)] })
+  })
+
+  it("takes the first fenced block of an answer with words before it", async () => {
+    answers(`Here is the page:\n\n\`\`\`tsx\n${homePage()}\`\`\`\n\nIt uses HeroStatement.`)
+    expect(await writeSiteFile("page", input())).toEqual({ code: homePage(), style: [] })
+  })
+
+  it("takes the first of several fenced blocks", async () => {
+    answers(`\`\`\`tsx\n${homePage()}\`\`\`\n\nOr, shorter:\n\n\`\`\`tsx\nexport default function X() {}\n\`\`\``)
+    expect(await writeSiteFile("page", input())).toEqual({ code: homePage(), style: [] })
+  })
+
   it("streams only visible code, without the markdown fence", async () => {
     const code = homePage()
     const chunks = ["``", "`tsx\n", code.slice(0, 40), code.slice(40, 200), code.slice(200), "\n`", "``"]
@@ -347,33 +386,80 @@ describe("writeSiteFile", () => {
       vi.stubEnv("IMAGEKIT_URL_ENDPOINT", ENDPOINT)
     })
 
+    const IMAGE_IMPORT = `import Image from "next/image";`
+
+    /** The real fillGeneratedImages, with ImageKit unreachable, so every image falls back. */
+    async function failingFills() {
+      const actual = await vi.importActual<typeof import("@/lib/imagekit")>("@/lib/imagekit")
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("ImageKit is unreachable")))
+      fillMock.mockImplementation(actual.fillGeneratedImages)
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
     it("returns the code with its generated images filled in, and checks that code", async () => {
       fillMock.mockImplementation(async (_projectId, value) => (value as string).replaceAll(written, finished) as never)
-      answers(homePage(image(written), `import Image from "next/image";`))
+      answers(homePage(image(written), IMAGE_IMPORT))
+      const order: string[] = []
+      fillMock.mockImplementationOnce(async (_projectId, value) => {
+        order.push("fill")
+        return (value as string).replaceAll(written, finished) as never
+      })
       const timeLeftMs = () => 30_000
-      const result = await writeSiteFile("page", input({ timeLeftMs }))
-      expect(fillMock).toHaveBeenCalledWith("p1", expect.stringContaining(written), 30_000)
-      expect(result).toEqual({ code: homePage(image(finished), `import Image from "next/image";`), style: [] })
+      const result = await writeSiteFile("page", input({ timeLeftMs, onImages: () => order.push("images") }))
+      expect(fillMock).toHaveBeenCalledWith("p1", expect.stringContaining(written), 30_000, { placeholder: expect.any(Function) })
+      expect(order).toEqual(["images", "fill"])
+      expect(result).toEqual({ code: homePage(image(finished), IMAGE_IMPORT), style: [] })
       expect("code" in result && result.code).not.toContain("/knee-stretch.jpg")
       expect(runMock).toHaveBeenCalledTimes(1)
     })
 
-    it("rewrites when an image couldn't be made, since the stand-in isn't on the site's image host", async () => {
-      const placeholder = "https://picsum.photos/seed/physiotherapist/800/600"
-      fillMock.mockImplementationOnce(async (_projectId, value) => (value as string).replaceAll(written, placeholder) as never)
-      fillMock.mockImplementationOnce(async (_projectId, value) => (value as string).replaceAll(written, finished) as never)
-      answers(homePage(image(written), `import Image from "next/image";`), homePage(image(written), `import Image from "next/image";`))
+    it("puts the site's placeholder in for an image that couldn't be made, with no rewrite for it", async () => {
+      await failingFills()
+      answers(homePage(image(written), IMAGE_IMPORT))
+      const result = await writeSiteFile("page", input())
+      expect(runMock).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ code: homePage(image(SITE_IMAGE_PLACEHOLDER), IMAGE_IMPORT), style: [] })
+      const code = "code" in result ? result.code : ""
+      expect(code).not.toContain("picsum.photos")
+      expect(code).not.toContain("ik-genimg-prompt-")
+      expect(siteFileCheck({ path: "app/(marketing)/page.tsx", content: code }, { plan, existing: [] })).toEqual({ fatal: [], style: [] })
+    })
+
+    it("keeps the placeholder through a rewrite when both fills fail, and doesn't ask for another image", async () => {
+      await failingFills()
+      answers(homePage(`${image(written)}\n<p className="ml-4">x</p>`, IMAGE_IMPORT), homePage(image(written), IMAGE_IMPORT))
       const result = await writeSiteFile("page", input())
       expect(runMock).toHaveBeenCalledTimes(2)
-      expect((inputOf(1) as Item[])[1].content).toContain(placeholder)
-      expect((inputOf(1) as Item[])[2].content).toMatch(/picsum\.photos.*isn't on ik\.imagekit\.io/)
-      expect(result).toEqual({ code: homePage(image(finished), `import Image from "next/image";`), style: [] })
+      const request = (inputOf(1) as Item[])[2].content
+      expect(request).toMatch(/ml-4 names a physical side/)
+      expect(request).toContain("Keep every image src exactly as it is")
+      expect(request).not.toMatch(/use an image from there|isn't on/)
+      expect((inputOf(1) as Item[])[1].content).toContain(SITE_IMAGE_PLACEHOLDER)
+      const code = "code" in result ? result.code : ""
+      expect(code).toContain(SITE_IMAGE_PLACEHOLDER)
+      expect(code).not.toContain("picsum.photos")
+      expect(siteFileCheck({ path: "app/(marketing)/page.tsx", content: code }, { plan, existing: [] })).toEqual({ fatal: [], style: [] })
     })
 
     it("doesn't fill a file without generated images", async () => {
       answers(homePage())
-      await writeSiteFile("page", input())
+      const onImages = vi.fn()
+      await writeSiteFile("page", input({ onImages }))
       expect(fillMock).not.toHaveBeenCalled()
+      expect(onImages).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("SITE_IMAGE_PLACEHOLDER", () => {
+    it("is an SVG data: url with nothing a JSX string, the site CSP or the token check would trip on", () => {
+      expect(SITE_IMAGE_PLACEHOLDER.startsWith("data:image/svg+xml,")).toBe(true)
+      expect(SITE_IMAGE_PLACEHOLDER).not.toMatch(/["'`#\s<>]/)
+      const svg = decodeURIComponent(SITE_IMAGE_PLACEHOLDER.slice("data:image/svg+xml,".length))
+      expect(svg).toMatch(/^<svg xmlns='http:\/\/www\.w3\.org\/2000\/svg'[^>]*>.*<\/svg>$/)
+      expect(svg).not.toMatch(/<script|on\w+=/i)
     })
   })
 })
