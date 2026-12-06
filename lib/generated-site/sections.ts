@@ -221,7 +221,7 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     name: "SiteFooter",
     file: section("site-footer"),
     purpose:
-      'The site\'s footer; the layouts already render it. "columns" sets the name and tagline beside a column of links (fuller sites); "minimal" keeps it to one quiet line (portfolios, luxury, bold brands). Either shows a contact block (address, phone, email, hours) only when contact is passed, which the generated layouts don\'t do yet.',
+      'The site\'s footer; the layouts already render it. "columns" sets the name and tagline beside a column of links (fuller sites); "minimal" keeps it to one quiet line (portfolios, luxury, bold brands). Either shows a contact block (address, phone, email, hours) only when contact is passed, which the generated layouts do whenever the plan has contact details.',
     props:
       '{ siteName: string; tagline?: string; links: NavLink[]; contact?: { address?: string; phone?: string; email?: string; hours?: string[] }; variant?: "columns" | "minimal"; labels: { footerNav: string } }',
   },

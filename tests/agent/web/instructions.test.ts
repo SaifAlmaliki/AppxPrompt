@@ -21,11 +21,14 @@ import {
   siteFixPrompt,
   siteFoundationPrompt,
   sitePagePrompt,
+  SITE_LINE_WIDTH,
   siteReviewPrompt,
   webPlannerInstructions,
   type WebPlannerState,
 } from "@/lib/agent/web/instructions"
-import { headerLinkLimit } from "@/lib/agent/web/site-plan"
+import { CONTACT_LIMITS, headerLinkLimit } from "@/lib/agent/web/site-plan"
+import { MAX_FIXED_WIDTH } from "@/lib/generated-site/token-check"
+import siteBiome from "@/site-template/biome.json"
 import { DESIGN_DIRECTIONS, DIRECTION_IDS, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
 import { FOOTER_VARIANTS, HEADER_VARIANTS } from "@/lib/generated-site/generate/shell"
 import { SAMPLE_COPY } from "@/lib/generated-site/sample-copy"
@@ -134,6 +137,17 @@ describe("web planner instructions", () => {
     expect(text).toContain("`signIn` false")
   })
 
+  it("is honest about what an admin page shows before owner sign-in", () => {
+    expect(text).toMatch(/Until owner sign-in arrives, it shows the sample records and what was sent from this browser/)
+  })
+
+  it("keeps contact details within what the plan keeps", () => {
+    expect(text).toContain(`at most ${CONTACT_LIMITS.address} characters`)
+    expect(text).toContain(`at most ${CONTACT_LIMITS.phone}`)
+    expect(text).toContain(`at most ${CONTACT_LIMITS.hoursLines} lines of hours of up to ${CONTACT_LIMITS.hoursLine} characters`)
+    expect(text).toContain("dropped, not cut")
+  })
+
   it("keeps the paths the site reserves", () => {
     for (const path of ['"/api"', '"/_next"', '"/opengraph-image"', '"/appx"']) expect(text).toContain(path)
   })
@@ -158,20 +172,54 @@ describe("site builder instructions", () => {
     for (const must of ['"use client"', "next/link", "next/image", "lib/site-config.ts", "lib/env.ts", "components/ui", "biome check", "focus-visible"]) {
       expect(s).toContain(must)
     }
-    expect(s).toContain(SITE_ARCHITECTURE)
     expect(s).toContain("`preload`")
     expect(s).toContain("`priority` is deprecated")
+  })
+
+  it("gives the component builder and the fixer the whole architecture, and pages a shorter form widget", () => {
+    expect(SITE_COMPONENT_INSTRUCTIONS).toContain(SITE_ARCHITECTURE)
+    expect(SITE_FIX_INSTRUCTIONS).toContain(SITE_ARCHITECTURE)
+    const widget = SECTION_LIBRARY.find((entry) => entry.name === "BookingWidget")!
+    expect(SITE_ARCHITECTURE).toContain(widget.purpose)
+    expect(SITE_PAGE_INSTRUCTIONS).not.toContain(widget.purpose)
+    expect(SITE_PAGE_INSTRUCTIONS).toContain(widget.props)
+    expect(SITE_PAGE_INSTRUCTIONS).toMatch(/through the site's wrapper component \(such as BookingForm\)/)
   })
 
   it("lists every section with its props, and every kit component", () => {
     for (const entry of SECTION_LIBRARY) {
       expect(SITE_ARCHITECTURE).toContain(entry.name)
-      expect(SITE_ARCHITECTURE).toContain(entry.props)
+      if (entry.name === "SiteHeader" || entry.name === "SiteFooter") expect(SITE_ARCHITECTURE).not.toContain(entry.props)
+      else expect(SITE_ARCHITECTURE).toContain(entry.props)
     }
+    expect(SITE_ARCHITECTURE).toMatch(/SiteFooter \(`components\/sections\/site-footer.tsx`\): the layouts render them; a page never does/)
     for (const entry of UI_KIT) expect(SITE_ARCHITECTURE).toContain(entry.name)
+    for (const name of ["SkipLink", "ThemeProvider", "ThemeToggle", "CalendarDayButton"]) {
+      expect(SITE_ARCHITECTURE).not.toContain(UI_KIT.find((entry) => entry.name === name)!.purpose)
+    }
+    expect(SITE_ARCHITECTURE).not.toMatch(/don't do yet/)
     for (const group of ["app/(marketing)", "app/(app)", "app/(admin)", "components/sections", "lib/utils.ts", "lib/fonts.ts", "lib/schemas", "lib/backend", "server/"]) {
       expect(SITE_ARCHITECTURE).toContain(group)
     }
+  })
+
+  it("keeps the type, width and formatting rules true to the template", () => {
+    for (const s of Object.values(BUILDER_STRINGS)) {
+      // text-2xl is the floor of text-title, the h2 size, and larger than it on narrower screens in some directions.
+      expect(s).toContain("`text-xl` or `text-lg` for an h3")
+      expect(s).not.toContain("text-2xl")
+      expect(s).toContain(
+        `no fixed width over ${MAX_FIXED_WIDTH} px unless the class has an \`sm:\` or wider prefix; prefer \`max-w-*\`, fractions or fluid widths`,
+      )
+      expect(s).toContain(`lines of at most ${siteBiome.formatter.lineWidth} characters`)
+    }
+    expect(SITE_LINE_WIDTH).toBe(80)
+  })
+
+  it("titles the home page without the suffix, and lets an owner page open without a hero", () => {
+    expect(SITE_PAGE_INSTRUCTIONS).toMatch(/home page leaves `title` out/)
+    expect(SITE_PAGE_INSTRUCTIONS).toContain("title: { absolute:")
+    expect(SITE_PAGE_INSTRUCTIONS).toContain("<SectionHeading level={1}")
   })
 
   it("names every colour token", () => {

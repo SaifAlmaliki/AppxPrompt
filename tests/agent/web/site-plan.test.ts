@@ -28,8 +28,10 @@ import {
   MAX_HEADER_LINKS,
   mergeSitePlan,
   normalizeSitePlan,
+  SITE_VISITOR_ACCOUNTS,
   sitePlanSchema,
   type SitePlanInput,
+  VISITOR_SIGN_IN_COMING,
 } from "@/lib/agent/web/site-plan"
 import { DESIGN_DIRECTIONS, DIRECTION_SHELL } from "@/lib/generated-site/directions"
 import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, siteShellFiles } from "@/lib/generated-site/generate/shell"
@@ -230,11 +232,24 @@ describe("normalizeSitePlan", () => {
     expect(normalizeSitePlan(administrator, opts)).toMatch(/\/admin/)
     const appOwner = input()
     appOwner.pages.push(inputPage("account", "/account", { kind: "app", access: "owner" }))
-    expect(normalizeSitePlan(appOwner, opts)).toMatch(/public or signed-in/)
+    expect(normalizeSitePlan(appOwner, opts)).toMatch(/access must be public\. The owner's pages are admin pages/)
     const ok = input()
-    ok.pages.push(inputPage("account", "/account", { kind: "app", access: "signed-in" }))
+    ok.pages.push(inputPage("booking", "/booking", { kind: "app", access: "public" }))
     ok.pages.push(inputPage("bookings", "/admin/bookings", { kind: "admin", access: "owner" }))
     expect(typeof normalizeSitePlan(ok, opts)).toBe("object")
+  })
+
+  it("refuses signed-in pages until sites have visitor accounts", () => {
+    expect(SITE_VISITOR_ACCOUNTS).toBe(false)
+    const account = input()
+    account.pages.push(inputPage("account", "/account", { kind: "app", access: "signed-in" }))
+    expect(normalizeSitePlan(account, opts)).toBe(`"/account": ${VISITOR_SIGN_IN_COMING}`)
+    expect(VISITOR_SIGN_IN_COMING).toMatch(/make this page public or leave it out/)
+    // "signed-in" stays a valid value, so turning accounts on is the only change Phase 5 needs.
+    expect(sitePlanSchema.shape.pages.element.shape.access.options).toContain("signed-in")
+    const { kind, access } = sitePlanSchema.shape.pages.element.shape
+    expect(kind.description).not.toMatch(/account/)
+    expect(access.description).not.toMatch(/public or signed-in/)
   })
 
   it("keeps navigation to planned, non-owner pages", () => {

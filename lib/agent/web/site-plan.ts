@@ -22,6 +22,15 @@ import {
   type SitePlan,
 } from "@/lib/site-protocol"
 
+/**
+ * Whether a site's visitors can sign in. Until they can, a plan may not have signed-in pages. Phase 5 (data and
+ * sign-in) flips this to true; `"signed-in"` stays in PAGE_ACCESS meanwhile so that's the only change it needs.
+ */
+export const SITE_VISITOR_ACCOUNTS: boolean = false
+
+/** The refusal of a signed-in page while sites have no visitor accounts. */
+export const VISITOR_SIGN_IN_COMING = "Visitor sign-in is coming in a later update, so make this page public or leave it out."
+
 export const MAX_HEADER_LINKS = 6
 export const MAX_FOOTER_LINKS = 12
 
@@ -35,11 +44,10 @@ const TIGHTER_HEADERS = HEADER_VARIANTS.filter((variant) => headerLinkLimit(vari
   .map((variant) => `${headerLinkLimit(variant)} with the ${variant} header`)
   .join(", ")
 
-const MAX_ADDRESS = 200
-const MAX_PHONE = 40
-const MAX_EMAIL = 254
-const MAX_HOURS_LINES = 7
-const MAX_HOURS_LINE = 80
+/** The longest contact details a plan keeps. A longer one is dropped, not cut. */
+export const CONTACT_LIMITS = { address: 200, phone: 40, email: 254, hoursLines: 7, hoursLine: 80 } as const
+const { address: MAX_ADDRESS, phone: MAX_PHONE, email: MAX_EMAIL, hoursLines: MAX_HOURS_LINES, hoursLine: MAX_HOURS_LINE } =
+  CONTACT_LIMITS
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 const navLinkSchema = z.object({
@@ -59,10 +67,16 @@ const pageSchema = z.object({
   keyElements: z.array(z.string()).describe("3 to 6 concrete sections or elements with real content"),
   kind: z
     .enum(PAGE_KINDS)
-    .describe("marketing (public pages about the business), app (pages people use, like booking or an account) or admin (the owner's pages)"),
+    .describe(
+      `marketing (public pages about the business), app (pages people use, like booking${SITE_VISITOR_ACCOUNTS ? " or an account" : ""}) or admin (the owner's pages)`,
+    ),
   access: z
     .enum(PAGE_ACCESS)
-    .describe("Who can open it: marketing pages are public, app pages public or signed-in, admin pages owner (with a path starting /admin)"),
+    .describe(
+      SITE_VISITOR_ACCOUNTS
+        ? "Who can open it: marketing pages are public, app pages public or signed-in, admin pages owner (with a path starting /admin)"
+        : "Who can open it: marketing and app pages are public, admin pages owner (with a path starting /admin). Sites have no visitor sign-in yet, so never signed-in.",
+    ),
 })
 
 // No min/max/regex constraints: not every model behind CloudHike accepts them
@@ -133,8 +147,9 @@ function accessProblem(page: InputPage): string | null {
     return `"${page.path}" is an admin page, so its path must be "/admin" or start with "/admin/".`
   }
   if (page.kind === "app" && page.access === "owner") {
-    return `"${page.path}" is an app page, so its access must be public or signed-in. The owner's pages are admin pages.`
+    return `"${page.path}" is an app page, so its access must be ${SITE_VISITOR_ACCOUNTS ? "public or signed-in" : "public"}. The owner's pages are admin pages.`
   }
+  if (page.access === "signed-in" && !SITE_VISITOR_ACCOUNTS) return `"${page.path}": ${VISITOR_SIGN_IN_COMING}`
   return null
 }
 

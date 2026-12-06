@@ -5,9 +5,10 @@
 import { DATA_FIELD_TYPES, type DataCollection } from "@/lib/agent-protocol"
 import { MAX_INTERVIEW_REPLIES, MIN_CONFIDENCE, MIN_INTERVIEW_REPLIES } from "@/lib/agent/first-plan-gate"
 import { BANNED_LOOKS, bannedPhraseList, REVIEW_RUBRIC, SITE_STAND_IN_NOTE } from "@/lib/agent/web/content-rules"
-import { headerLinkLimit, MAX_FOOTER_LINKS, MAX_HEADER_LINKS } from "@/lib/agent/web/site-plan"
+import { CONTACT_LIMITS, headerLinkLimit, MAX_FOOTER_LINKS, MAX_HEADER_LINKS } from "@/lib/agent/web/site-plan"
 import { ARABIC_FONTS, DESIGN_DIRECTIONS, DIRECTION_IDS, DIRECTION_SHELL, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
 import { type SiteFile, TEMPLATE_OWNED } from "@/lib/generated-site/files"
+import siteBiome from "@/site-template/biome.json"
 import { FOOTER_VARIANTS, HEADER_VARIANTS } from "@/lib/generated-site/generate/shell"
 import { SITE_ALLOWED_PACKAGES } from "@/lib/generated-site/packages"
 import { SECTION_LIBRARY, type SiteLibraryEntry, UI_KIT } from "@/lib/generated-site/sections"
@@ -39,6 +40,10 @@ export type WebPlannerState = {
 }
 
 const LANGUAGES: Record<SiteLocale, string> = { en: "English", ar: "Arabic" }
+
+/** How the site's Biome formats the files the agent writes. */
+export const SITE_LINE_WIDTH: number = siteBiome.formatter.lineWidth
+const SITE_INDENT_WIDTH: number = siteBiome.formatter.indentWidth
 
 const quoted = (values: readonly string[]) => values.map((value) => `"${value}"`).join(", ")
 const coded = (values: readonly string[]) => values.map((value) => `\`${value}\``).join(", ")
@@ -137,7 +142,7 @@ Do this only while the current plan is "none yet". Once a plan is on screen, sto
 - Each page has a kind and an access:
   - "marketing", access "public": pages about the business (home, services, about, pricing, contact). They're rendered on the server with their own title, description and share preview, so search engines and link previews read them.
   - "app", access "public": pages a visitor uses to do something, such as booking an appointment or placing an order.
-  - "admin", access "owner": the owner's own pages, such as their bookings or enquiries, at "/admin" or a path starting "/admin/". Plan one only when the owner asks for it or the site collects something they'll manage. It's never in the header or footer.
+  - "admin", access "owner": the owner's own pages, such as their bookings or enquiries, at "/admin" or a path starting "/admin/". Plan one only when the owner asks for it or the site collects something they'll manage. It's never in the header or footer. Until owner sign-in arrives, it shows the sample records and what was sent from this browser, not every visitor's, so say so if you plan one.
 - A path is "/" or up to 3 lowercase kebab-case segments, in words a visitor would search for ("/treatments", "/book", "/about/team"), never "/page-2". No [params]. Never start a path with ${RESERVED_PATHS} or "/appx": the site keeps those for itself.
 - Ids are short kebab-case slugs, unique in the plan. Keep a page's id when you revise the plan.
 - Each page gets a short, clear name ("Treatments", not "Page 2"), a one-sentence purpose saying what a visitor does there, and 3 to 6 key elements: real sections with real content, e.g. "Price list of the five treatments, each with its length and price".
@@ -167,7 +172,7 @@ ${directionList(state.locale)}
 
 # Real content
 - Write for this business, from what they told you: its name, services, prices, location and tone. Ask for what's missing in the interview, and infer only what's safe to infer, such as the tone from how they describe the place.
-- \`contact\`: the address, phone, email and opening hours go there only as the owner gave them, never invented. Leave a detail null (or the hours empty) when they haven't given it, and the site leaves it out.
+- \`contact\`: the address, phone, email and opening hours go there only as the owner gave them, never invented. Leave a detail null (or the hours empty) when they haven't given it, and the site leaves it out. Keep each one short: an address of at most ${CONTACT_LIMITS.address} characters, a phone number of at most ${CONTACT_LIMITS.phone}, one valid email, and at most ${CONTACT_LIMITS.hoursLines} lines of hours of up to ${CONTACT_LIMITS.hoursLine} characters each. A detail that's too long is dropped, not cut.
 - Testimonials and team members come only from the owner: real quotes as they gave them, real people with their roles. Without them, plan no testimonials or team section, and never a placeholder for one.
 - Never filler such as ${bannedPhraseList()}. No made-up statistics, awards or review counts, and no emoji used as icons.
 - Never these looks: ${BANNED_LOOKS.join("; ")}. The design directions already avoid them, so don't plan pages that ask for them.
@@ -189,9 +194,24 @@ ${directionList(state.locale)}
 
 // ---- What every builder knows ----
 
+/** The layouts render these; no file the agent writes does. */
+const SHELL_SECTIONS: ReadonlySet<string> = new Set(["SiteHeader", "SiteFooter"])
+
+/** Kit parts the layouts already use or that only special cases need: named, not described. */
+const NAME_ONLY_KIT: ReadonlySet<string> = new Set(["SkipLink", "ThemeProvider", "ThemeToggle", "CalendarDayButton"])
+
+/** What a page needs to know of the widgets it only renders through the site's own wrapper components. */
+const WRAPPED_WIDGETS: Readonly<Record<string, string>> = {
+  BookingWidget:
+    "The booking form: services, a calendar, the day's times, then the visitor's details. A page renders it through the site's wrapper component (such as BookingForm), with these props except onSubmit, labels and taken.",
+  ContactSection:
+    "The contact section: the business's details in an <address> beside a message form. A page renders it through the site's wrapper component (such as ContactForm), with these props except onSubmit and labels, and details from siteConfig.contact.",
+}
+
 function kitLine(entries: SiteLibraryEntry[]): string {
   return entries
     .map((entry) => {
+      if (NAME_ONLY_KIT.has(entry.name)) return `${entry.name}.`
       // "the <div> props" says nothing a model doesn't assume.
       const props = /^the <\w+> props$/.test(entry.props) ? "" : ` Props: ${entry.props}.`
       return `${entry.name}${entry.client ? " (client)" : ""}: ${entry.purpose}${props}`
@@ -205,15 +225,21 @@ function kitList(): string {
   return [...byFile].map(([file, entries]) => `- \`${file}\`: ${kitLine(entries)}`).join("\n")
 }
 
-function sectionList(): string {
-  return SECTION_LIBRARY.map(
-    (entry) => `- ${entry.name} (\`${entry.file}\`${entry.client ? ", client" : ""}): ${entry.purpose}\n  Props: \`${entry.props}\``,
-  ).join("\n")
+function sectionList(purposes: Readonly<Record<string, string>>): string {
+  const shell = SECTION_LIBRARY.filter((entry) => SHELL_SECTIONS.has(entry.name))
+  return [
+    `- ${shell.map((entry) => `${entry.name} (\`${entry.file}\`)`).join(" and ")}: the layouts render them; a page never does.`,
+    ...SECTION_LIBRARY.filter((entry) => !SHELL_SECTIONS.has(entry.name)).map(
+      (entry) =>
+        `- ${entry.name} (\`${entry.file}\`${entry.client ? ", client" : ""}): ${purposes[entry.name] ?? entry.purpose}\n  Props: \`${entry.props}\``,
+    ),
+  ].join("\n")
 }
 
 const NOT_EDITABLE = coded([...GENERATED_SITE_FORMAT_IGNORES, ...TEMPLATE_OWNED.filter((path) => !path.startsWith("node_modules") && !path.startsWith(".next"))])
 
-export const SITE_ARCHITECTURE = `# The site's architecture
+function architecture(purposes: Readonly<Record<string, string>> = {}): string {
+  return `# The site's architecture
 The site is a Next.js 16 App Router project (React 19, strict TypeScript, Tailwind CSS 4) made from AppxPrompt's site template. Its structure is fixed:
 - \`app/(marketing)/<path>/page.tsx\` holds the public marketing pages, \`app/(app)/<path>/page.tsx\` the pages visitors use (such as booking), and \`app/(admin)/admin/...\` the owner's pages. A folder in parentheses is a route group: it isn't part of the URL, so \`app/(marketing)/about/page.tsx\` is "/about", and two groups never hold the same path.
 - The layout shell is generated: \`app/layout.tsx\` (the fonts, theme, default metadata with the title template "%s | <site name>", and the skip link) and each group's \`layout.tsx\`, which render the library's \`SiteHeader\` and \`SiteFooter\` from \`siteConfig\` around a \`<main>\` (the admin group has its own small header). Pages never render a header, footer, \`<main>\`, \`<html>\` or \`<body>\`. Each group also has generated \`loading.tsx\`, \`error.tsx\` and \`not-found.tsx\`.
@@ -233,8 +259,13 @@ The site is a Next.js 16 App Router project (React 19, strict TypeScript, Tailwi
 ${kitList()}
 
 ## The section library (components/sections), all named exports
-The layouts already render SiteHeader and SiteFooter; a page never does.
-${sectionList()}`
+${sectionList(purposes)}`
+}
+
+export const SITE_ARCHITECTURE = architecture()
+
+/** The architecture as a page sees it: the form widgets it renders through wrappers, described briefly. */
+const PAGE_ARCHITECTURE = architecture(WRAPPED_WIDGETS)
 
 const GENERATED_IMAGE_URL = isImageKitEnabled() ? `${generatedImageUrlStart()}<what the picture shows>/<short-file-name>.jpg` : ""
 const GENERATED_IMAGE_EXAMPLE = isImageKitEnabled()
@@ -256,15 +287,15 @@ ${IMAGE_RULE}
 # Code
 - Strict TypeScript: no \`any\`, no \`@ts-ignore\` or \`@ts-expect-error\`, and no \`!\` on a value that can be missing. Type every prop.
 - Import only from these packages and their subpaths (such as "next/link"): ${quoted(SITE_ALLOWED_PACKAGES)}; and from the site's own existing modules: the kit, the sections, the site's components you're given, "@/lib/utils", "@/lib/site-config", "@/lib/types" and "@/lib/backend" (client components only). Never import \`lib/env.ts\` or anything in \`server/\` from a client component, and never import a file that doesn't exist. Icons are lucide-react components (\`import { CalendarIcon } from "lucide-react"\`), with \`aria-hidden\` when decorative.
-- Write it as Biome formats it: 2 spaces, double quotes, semicolons, trailing commas, and imports sorted (packages first, then "@/"). The code must pass \`biome check\` and \`tsc --noEmit\` as it is: no unused imports or variables, no placeholder comments like "// TODO", no \`console.log\`, no dead code, and comments only where something isn't obvious.
+- Write it as Biome formats it: lines of at most ${SITE_LINE_WIDTH} characters, ${SITE_INDENT_WIDTH} spaces, double quotes, semicolons, trailing commas, and imports sorted (packages first, then "@/"). The code must pass \`biome check\` and \`tsc --noEmit\` as it is: no unused imports or variables, no placeholder comments like "// TODO", no \`console.log\`, no dead code, and comments only where something isn't obvious.
 - Small pieces with one job and descriptive names. Show loading, empty and error states for any data you read, and handle a failed save where it happens.
 
 # Styling with the site's tokens
 - Colours only through the token classes, such as \`bg-background\`, \`text-foreground\`, \`bg-primary\`, \`text-primary-foreground\`, \`border-border\`, \`bg-surface\` and \`text-muted-foreground\`. The tokens: ${coded(SITE_COLOR_TOKENS)}. Never a palette colour (\`bg-blue-500\`, \`text-white\`), a hex, rgb or oklch value, an arbitrary colour (\`bg-[#…]\`), or an opacity on text (\`text-foreground/80\`), which falls below the contrast the themes were checked at. Put \`text-primary-foreground\` on \`bg-primary\` and \`text-accent-foreground\` on \`bg-accent\`.
 - Fonts only through \`font-display\` (headings already use it) and \`font-sans\`, never \`font-[…]\` or a font name.
-- Type sizes come from the direction's scale: \`text-display\` for a page's hero headline, \`text-title\` for a section's h2, \`text-2xl\` or \`text-xl\` for an h3, \`text-lg\` for a lede, and \`text-base\` or \`text-sm\` for body text and details. The \`eyebrow\` class sets a small label above a heading.
+- Type sizes come from the direction's scale: \`text-display\` for a page's hero headline, \`text-title\` for a section's h2, \`text-xl\` or \`text-lg\` for an h3, \`text-lg\` for a lede, and \`text-base\` or \`text-sm\` for body text and details. The \`eyebrow\` class sets a small label above a heading.
 - Spacing comes from the 4 px scale (\`gap-6\`, \`py-16\`). The \`container\` class sets the page's width and side padding. Use \`rounded-lg\` for the direction's radius, \`shadow-card\` for its elevation, and \`transition-colors ease-standard\` for its motion.
-- Mobile-first: plain classes are the phone layout, and \`sm:\`, \`md:\` and \`lg:\` add to it as the screen grows. No fixed width over ${MAX_FIXED_WIDTH} px below \`sm:\` (\`w-[720px]\` breaks a phone; \`md:w-[720px]\` is fine). Prefer \`max-w-*\` and fluid widths.
+- Mobile-first: plain classes are the phone layout, and \`sm:\`, \`md:\` and \`lg:\` add to it as the screen grows. Keep to this rule: no fixed width over ${MAX_FIXED_WIDTH} px unless the class has an \`sm:\` or wider prefix; prefer \`max-w-*\`, fractions or fluid widths. (\`w-[720px]\` breaks a phone; \`md:w-[720px]\` is fine.)
 - Logical sides only, so an Arabic site mirrors: \`ms-\`, \`me-\`, \`ps-\`, \`pe-\`, \`start-\`, \`end-\`, \`text-start\`, \`text-end\`, \`border-s\`, \`border-e\`, \`rounded-s-\`, \`rounded-e-\`; never \`ml-\`, \`pr-\`, \`left-\`, \`text-left\` or \`space-x-\`.
 - Never \`backdrop-blur\`, gradients (\`bg-linear-*\`, \`bg-gradient-to-*\`) or gradient text (\`bg-clip-text\`).
 
@@ -403,11 +434,11 @@ export const SITE_PAGE_INSTRUCTIONS = `You are the AppxPrompt page builder, a se
 - Start with the first import.
 
 # How a page is written
-- A page is a Server Component: never "use client". It's the file's default export: \`export default function TreatmentsPage()\`. It returns a fragment of sections, starting with one hero, which holds the page's only \`h1\`.
+- A page is a Server Component: never "use client". It's the file's default export: \`export default function TreatmentsPage()\`. It returns a fragment of sections, starting with one hero, which holds the page's only \`h1\`. An owner page may open with \`<SectionHeading level={1} … />\` in a \`container\` instead of a hero.
 - Interactive parts come from the site's own components you're given, imported from their files. Never write a form or a handler in the page.
 - Put the copy where it's shown, as JSX text or literal string props (\`<HeroSplit title="Physiotherapy in Leith" … />\`), not in a separate object, so the owner can later click any text to change it.
-- A marketing page exports \`metadata\` with \`title\`, \`description\` and \`openGraph\`. The title is the page's own name: the root layout adds " | <site name>". Metadata merges shallowly, so the page's \`openGraph\` replaces the layout's whole: give it \`title\` and \`description\`, \`siteName: siteConfig.name\`, \`type: "website"\`, the site's \`locale\` ("en_US" or "ar_AR"), and \`images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: siteConfig.name }]\`.
-- A \`signed-in\` page exports \`metadata\` with \`robots: { index: false, follow: false }\`. An owner page needs only a \`title\`: the \`(admin)\` layout already keeps it out of search. Owner pages are plain and functional.
+- A marketing page exports \`metadata\` with \`title\`, \`description\` and \`openGraph\`. A page's \`title\` is its own name, and the root layout adds " | <site name>". The home page leaves \`title\` out, so it gets the layout's default (the site name), or sets \`title: { absolute: "…" }\` for a full title that skips the suffix. Metadata merges shallowly, so the page's \`openGraph\` replaces the layout's whole: give it \`title\` and \`description\`, \`siteName: siteConfig.name\`, \`type: "website"\`, the site's \`locale\` ("en_US" or "ar_AR"), and \`images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: siteConfig.name }]\`.
+- A \`signed-in\` page (once visitor sign-in exists) exports \`metadata\` with \`robots: { index: false, follow: false }\`. An owner page needs only a \`title\`: the \`(admin)\` layout already keeps it out of search. Owner pages are plain and functional.
 - Link only to the site's planned pages.
 
 # Content: only this business's
@@ -418,7 +449,7 @@ export const SITE_PAGE_INSTRUCTIONS = `You are the AppxPrompt page builder, a se
 ${SITE_STAND_IN_NOTE}
   Keep the note while any stand-in content remains; remove it once every quote, person and detail is the owner's.
 
-${SITE_ARCHITECTURE}
+${PAGE_ARCHITECTURE}
 
 ${SITE_CODE_RULES}
 
