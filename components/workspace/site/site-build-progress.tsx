@@ -3,12 +3,26 @@
 import { useTranslations } from "next-intl"
 import { CheckIcon, CircleIcon, XIcon } from "lucide-react"
 
+import type { SiteAgentState } from "@/lib/site-agent-state"
 import type { ProjectPage } from "@/lib/site-protocol"
 import { cn } from "@/lib/utils"
 import { Spinner } from "@/components/ui/spinner"
 
-/** Live progress of a website's build: each page's status. A finished page opens in the preview. */
-export function SiteBuildProgress({ pages, onOpenPage }: { pages: ProjectPage[]; onOpenPage: (page: ProjectPage) => void }) {
+/**
+ * Live progress of a website's build: each page's status, then the file being written with the tail of its code.
+ * A finished page opens in the preview, and the file being written in the Code tab.
+ */
+export function SiteBuildProgress({
+  pages,
+  writing,
+  onOpenPage,
+  onOpenFile,
+}: {
+  pages: ProjectPage[]
+  writing: SiteAgentState["writing"]
+  onOpenPage: (page: ProjectPage) => void
+  onOpenFile: (path: string) => void
+}) {
   const t = useTranslations("buildProgress")
   const tSite = useTranslations("workspace.site")
   const finished = pages.filter((p) => p.status === "done" || p.status === "failed").length
@@ -65,6 +79,36 @@ export function SiteBuildProgress({ pages, onOpenPage }: { pages: ProjectPage[];
           </li>
         ))}
       </ol>
+
+      {/* Components are written too, though they aren't rows. */}
+      {writing && (
+        <>
+          <div className="flex items-center gap-2 border-t border-violet-100 px-4 py-2.5 text-xs">
+            <Spinner className="size-3.5 shrink-0 text-violet-600" />
+            <span className="shrink-0 text-muted-foreground">{tSite("progress.writing")}</span>
+            <button
+              type="button"
+              dir="ltr"
+              onClick={() => onOpenFile(writing.path)}
+              aria-label={tSite("progress.openFile", { path: writing.path })}
+              className="min-w-0 flex-1 truncate rounded text-start font-mono text-[11px] text-violet-700 hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              {writing.path}
+            </button>
+          </div>
+          {writing.code && (
+            // The row above names the file and opens all of it, so this glimpse is left out for screen readers.
+            <pre
+              aria-hidden
+              dir="ltr"
+              className="max-h-28 overflow-hidden border-t border-neutral-800 bg-neutral-950 px-4 py-2.5 font-mono text-[10.5px] leading-relaxed text-neutral-300"
+            >
+              {writing.code.split("\n").slice(-6).join("\n")}
+              <span className="ms-0.5 inline-block h-3 w-1.5 animate-pulse bg-violet-400 align-middle" />
+            </pre>
+          )}
+        </>
+      )}
     </section>
   )
 }

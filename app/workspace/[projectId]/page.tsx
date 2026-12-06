@@ -9,7 +9,8 @@ import { toProjectScreen, toProjectServerRoute } from "@/lib/agent-protocol"
 import { listSitePages, toProjectPage } from "@/lib/agent/web/pages-store"
 import { BACKEND_CONNECT_RESULTS, type BackendConnectResult } from "@/lib/backend-protocol"
 import { getBackendStatus } from "@/lib/cloudhike/backend"
-import { readSiteFiles } from "@/lib/generated-site/store"
+import { siteFilesForRole } from "@/lib/generated-site/roles"
+import { listSiteFiles } from "@/lib/generated-site/store"
 import { GITHUB_CONNECT_RESULTS, type GitHubConnectResult } from "@/lib/github-protocol"
 import { serverT } from "@/lib/i18n/server"
 import { getProjectAccess } from "@/lib/project-access"
@@ -69,8 +70,9 @@ export default async function WorkspacePage({
       .orderBy(asc(messages.createdAt))
     // Pages aren't server code, so whoever can open the project sees theirs, as a viewer sees an app's screens.
     const pageRows = await listSitePages(project.id)
-    const pageFiles = await readSiteFiles(project.id, pageRows.map((row) => pageFilePath(row)))
-    const codeByPath = new Map(pageFiles.map((file) => [file.path, file.content]))
+    // The Code tab's files: a viewer never gets the server code, and never the agent stream, so this is all they see.
+    const files = siteFilesForRole(await listSiteFiles(project.id), role)
+    const codeByPath = new Map(files.map((file) => [file.path, file.content]))
     return (
       <div className="relative flex h-dvh flex-col overflow-hidden bg-background">
         <SiteWorkspace
@@ -83,6 +85,7 @@ export default async function WorkspacePage({
           credits={user.credits}
           messages={siteThread.map((message) => ({ ...message, plan: isSitePlan(message.plan) ? message.plan : null }))}
           pages={pageRows.map((row) => toProjectPage(row, codeByPath.get(pageFilePath(row)) ?? null))}
+          files={files}
           readOnly={role !== "owner"}
         />
       </div>

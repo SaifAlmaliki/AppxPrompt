@@ -709,7 +709,13 @@
         "empty": "Your pages appear here once there's a plan."
       },
       "code": {
-        "awaitingPlan": "Once you confirm the plan, each page's code streams in here as the agent writes it."
+        "awaitingPlan": "Once you confirm the plan, each page's code streams in here as the agent writes it.",
+        "writing": "Writing…",
+        "jumpToLatest": "Jump to latest"
+      },
+      "progress": {
+        "writing": "Writing",
+        "openFile": "Open {path} in the Code tab"
       },
       "empty": "Describe your business and the site you want.",
       "openPage": "Open {name}",

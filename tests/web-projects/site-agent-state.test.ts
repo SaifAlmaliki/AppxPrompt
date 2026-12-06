@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { AgentEvent } from "@/lib/agent-protocol"
 import { siteAgentReducer, type SiteAgentState } from "@/lib/site-agent-state"
-import type { ProjectPage } from "@/lib/site-protocol"
+import { siteComponentStreamId, type ProjectPage } from "@/lib/site-protocol"
 import { sitePlanFixture } from "../agent/web/fixtures"
 
 const plan = sitePlanFixture()
@@ -18,6 +18,8 @@ const initial: SiteAgentState = {
   streamingText: "",
   reasoning: "",
   error: null,
+  files: [],
+  writing: null,
 }
 
 function p(id: string): ProjectPage {
@@ -96,5 +98,100 @@ describe("siteAgentReducer", () => {
     expect(failed).toMatchObject({ error: "Lost", messages: [] })
     expect(siteAgentReducer({ ...begun, streamingText: "a" }, { type: "reconnect" }).streamingText).toBe("")
     expect(siteAgentReducer(failed, { type: "end" })).toMatchObject({ busy: false, activity: null })
+  })
+})
+
+describe("siteAgentReducer, the file being written", () => {
+  const ev = event
+  const withPages: SiteAgentState = {
+    ...initial,
+    status: "building",
+    pages: [p("home"), p("book")],
+    files: [{ path: "lib/site-config.ts", content: "config" }],
+  }
+  const form = {
+    path: "components/booking/booking-form.tsx",
+    streamId: siteComponentStreamId("BookingForm"),
+    name: "BookingForm",
+    kind: "component" as const,
+  }
+  const homeFile = { path: "app/(marketing)/page.tsx", streamId: "home", name: "Home", kind: "page" as const }
+
+  it("streams a component without touching the pages, and saves it", () => {
+    const w = siteAgentReducer(withPages, ev({ type: "site-writing", file: form }))
+    expect(w.writing).toEqual({ ...form, code: "" })
+    const d = siteAgentReducer(w, ev({ type: "code-delta", screenId: form.streamId, delta: "export const" }))
+    expect(d.writing!.code).toBe("export const")
+    expect(d.pages).toEqual(withPages.pages)
+    const saved = siteAgentReducer(
+      d,
+      ev({ type: "site-files", put: [{ path: form.path, content: "export const BookingForm = () => null\n" }], removed: [] }),
+    )
+    expect(saved.writing).toBeNull()
+    expect(saved.files.find((f) => f.path === form.path)!.content).toContain("BookingForm")
+    expect(siteAgentReducer(saved, ev({ type: "site-files", put: [], removed: [form.path] })).files.some((f) => f.path === form.path)).toBe(
+      false,
+    )
+    expect(siteAgentReducer(saved, ev({ type: "code-delta", screenId: "component:Nope", delta: "x" }))).toBe(saved)
+  })
+
+  it("starts a page's code again and streams it to both", () => {
+    const pageWrite = siteAgentReducer(
+      { ...withPages, pages: [{ ...p("home"), code: "old" }, p("book")] },
+      ev({ type: "site-writing", file: homeFile }),
+    )
+    expect(pageWrite.pages[0].code).toBe("")
+    const both = siteAgentReducer(pageWrite, ev({ type: "code-delta", screenId: "home", delta: "x" }))
+    expect([both.writing!.code, both.pages[0].code]).toEqual(["x", "x"])
+  })
+
+  it("keeps the files and the other pages as they were on each delta", () => {
+    const w = siteAgentReducer(withPages, ev({ type: "site-writing", file: homeFile }))
+    const d = siteAgentReducer(w, ev({ type: "code-delta", screenId: "home", delta: "x" }))
+    expect(d.files).toBe(w.files)
+    expect(d.pages[1]).toBe(w.pages[1])
+    const c = siteAgentReducer(siteAgentReducer(withPages, ev({ type: "site-writing", file: form })), ev({ type: "code-delta", screenId: form.streamId, delta: "x" }))
+    expect(c.files).toBe(withPages.files)
+    expect(c.pages).toBe(withPages.pages)
+  })
+
+  it("replaces and adds saved files, and sets a saved page's code", () => {
+    const saved = siteAgentReducer(
+      withPages,
+      ev({
+        type: "site-files",
+        put: [
+          { path: "lib/site-config.ts", content: "new config" },
+          { path: "app/(marketing)/book/page.tsx", content: "book page" },
+        ],
+        removed: [],
+      }),
+    )
+    expect(saved.files).toEqual([
+      { path: "lib/site-config.ts", content: "new config" },
+      { path: "app/(marketing)/book/page.tsx", content: "book page" },
+    ])
+    expect(saved.pages[1].code).toBe("book page")
+    expect(saved.pages[0].code).toBeNull()
+  })
+
+  it("clears the file being written when the write ends", () => {
+    const w = siteAgentReducer(withPages, ev({ type: "site-writing", file: form }))
+    expect(siteAgentReducer(w, ev({ type: "site-writing", file: null })).writing).toBeNull()
+    // Saving another file leaves it.
+    expect(siteAgentReducer(w, ev({ type: "site-files", put: [{ path: "lib/x.ts", content: "" }], removed: [] })).writing).not.toBeNull()
+  })
+
+  it("clears the file being written on any project status, as a failed delivery may lose its end", () => {
+    const w = siteAgentReducer(withPages, ev({ type: "site-writing", file: form }))
+    for (const status of ["building", "ready", "failed"] as const) {
+      expect(siteAgentReducer(w, ev({ type: "project-status", status })).writing).toBeNull()
+    }
+  })
+
+  it("clears the file being written when the stream ends", () => {
+    const w = siteAgentReducer(withPages, ev({ type: "site-writing", file: form }))
+    expect(siteAgentReducer(w, { type: "end" }).writing).toBeNull()
+    expect(siteAgentReducer(w, ev({ type: "done" })).writing).toBeNull()
   })
 })

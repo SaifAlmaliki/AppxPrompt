@@ -413,7 +413,7 @@ function ServerTestBadge({ test }: { test: ServerTests[string] | undefined }) {
   )
 }
 
-function FileTree({
+export function FileTree({
   nodes,
   depth,
   activePath,

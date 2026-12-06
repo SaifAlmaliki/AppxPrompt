@@ -7,13 +7,16 @@ import { ActivityIcon, Code2Icon, EyeIcon, GlobeIcon, LayoutGridIcon, MessageSqu
 import { useSiteAgent } from "@/hooks/use-site-agent"
 import { useSitePreview } from "@/hooks/use-site-preview"
 import { useAuth } from "@/lib/auth-client"
+import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
+import { selectCodeFile } from "@/lib/site-code-follow"
 import type { ProjectPage, SiteChatMessage, SitePlan } from "@/lib/site-protocol"
 import { cn } from "@/lib/utils"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ActivityPanel } from "@/components/workspace/activity-panel"
 import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
+import { SiteCodeView } from "@/components/workspace/site/site-code-view"
 import { SitePreview } from "@/components/workspace/site/site-preview"
 import { SiteWorkspaceHeader } from "@/components/workspace/site/site-workspace-header"
 
@@ -40,21 +43,23 @@ export function SiteWorkspace({
   credits,
   messages,
   pages,
+  files,
   readOnly,
 }: {
   project: { id: string; title: string; status: ProjectStatus; plan: SitePlan | null }
   credits: number
   messages: SiteChatMessage[]
   pages: ProjectPage[]
+  /** Every stored file this person may see: a viewer gets none of the server code. */
+  files: SiteFile[]
   /** Someone the project was shared with, who can look but not change it. */
   readOnly: boolean
 }) {
   const t = useTranslations("workspace")
   const tSite = useTranslations("workspace.site")
-  const tCode = useTranslations("preview.code")
   const agent = useSiteAgent(
     project.id,
-    { messages, status: project.status, plan: project.plan, pages, title: project.title },
+    { messages, status: project.status, plan: project.plan, pages, title: project.title, files },
     readOnly
   )
   // The only call: the preview tab, the canvas and the build share one status and one VM.
@@ -86,6 +91,18 @@ export function SiteWorkspace({
     [isDesktop]
   )
 
+  // The file the person picked in the Code tab; null follows the file being written.
+  const [codeSelection, setCodeSelection] = React.useState<string | null>(null)
+  const { status: agentStatus, writing } = agent
+  const openFile = React.useCallback(
+    (filePath: string) => {
+      setRightTab("code")
+      setCodeSelection(selectCodeFile(filePath, { status: agentStatus, writing }))
+      if (!isDesktop) setMobileView("preview")
+    },
+    [agentStatus, writing, isDesktop]
+  )
+
   const header = (
     <SiteWorkspaceHeader
       projectId={project.id}
@@ -95,7 +112,7 @@ export function SiteWorkspace({
       readOnly={readOnly}
     />
   )
-  const chat = <SiteChatPanel agent={agent} readOnly={readOnly} onOpenPage={openPage} />
+  const chat = <SiteChatPanel agent={agent} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} />
   const canvas = (
     <div
       className="flex h-full min-h-0 items-center justify-center bg-neutral-50 p-6"
@@ -151,13 +168,7 @@ export function SiteWorkspace({
         )}
       </TabsContent>
       <TabsContent value="code" className="min-h-0">
-        <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <span className="flex size-12 items-center justify-center rounded-2xl bg-linear-to-br from-indigo-100 to-fuchsia-100 text-violet-600">
-            <Code2Icon className="size-5" />
-          </span>
-          <p className="text-sm font-medium">{tCode("emptyTitle")}</p>
-          <p className="max-w-xs text-xs text-muted-foreground">{tSite("code.awaitingPlan")}</p>
-        </div>
+        <SiteCodeView files={agent.files} state={agent} selection={codeSelection} onSelect={setCodeSelection} />
       </TabsContent>
       {!readOnly && (
         <TabsContent value="activity" className="min-h-0">

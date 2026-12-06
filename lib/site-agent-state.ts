@@ -1,8 +1,9 @@
 // What a website project's workspace knows of its agent, kept from the streamed events. Client-safe.
 
 import { activityOf, type Activity, type AgentEvent, type ChatMessage } from "@/lib/agent-protocol"
+import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
-import { isSitePlan, type ProjectPage, type SiteChatMessage, type SitePlan } from "@/lib/site-protocol"
+import { isSitePlan, type ProjectPage, type SiteChatMessage, type SitePlan, type SiteWritingFile } from "@/lib/site-protocol"
 
 export type SiteAgentState = {
   messages: SiteChatMessage[]
@@ -19,6 +20,10 @@ export type SiteAgentState = {
   streamingText: string
   reasoning: string
   error: string | null
+  /** Every stored file the person may see. */
+  files: SiteFile[]
+  /** The file a build step is writing, with its code streamed so far. */
+  writing: (SiteWritingFile & { code: string }) | null
 }
 
 export type SiteAgentAction =
@@ -50,7 +55,8 @@ export function siteAgentReducer(state: SiteAgentState, action: SiteAgentAction)
         messages: action.removeId ? state.messages.filter((m) => m.id !== action.removeId) : state.messages,
       }
     case "end":
-      return { ...state, busy: false, activity: null }
+      // A delivery that ended in an error may never have said the write was over.
+      return { ...state, busy: false, activity: null, writing: null }
     case "event":
       return applyEvent(state, action.event)
   }
@@ -71,6 +77,34 @@ function withMessage(state: SiteAgentState, message: SiteChatMessage): SiteAgent
   }
 }
 
+/** The pages with one page's code changed; the same array when no page matches. */
+function withPageCode(pages: ProjectPage[], id: string, code: (current: string | null) => string): ProjectPage[] {
+  if (!pages.some((p) => p.id === id)) return pages
+  return pages.map((p) => (p.id === id ? { ...p, code: code(p.code) } : p))
+}
+
+/** Deltas come often, so only the file being written and its page change; the stored files stay as they are. */
+function withDelta(state: SiteAgentState, streamId: string, delta: string): SiteAgentState {
+  const writing = state.writing?.streamId === streamId ? state.writing : null
+  const pages = withPageCode(state.pages, streamId, (code) => (code ?? "") + delta)
+  if (!writing && pages === state.pages) return state
+  return { ...state, pages, writing: writing ? { ...writing, code: writing.code + delta } : state.writing }
+}
+
+function withFiles(state: SiteAgentState, put: SiteFile[], removed: string[]): SiteAgentState {
+  if (put.length === 0 && removed.length === 0) return state
+  const saved = new Map(put.map((file) => [file.path, file]))
+  const gone = new Set(removed)
+  const files = state.files.filter((file) => !gone.has(file.path)).map((file) => saved.get(file.path) ?? file)
+  const kept = new Set(files.map((file) => file.path))
+  for (const file of saved.values()) if (!kept.has(file.path)) files.push(file)
+  const pages = state.pages.some((p) => saved.has(p.filePath))
+    ? state.pages.map((p) => (saved.has(p.filePath) ? { ...p, code: saved.get(p.filePath)!.content } : p))
+    : state.pages
+  const writing = state.writing && (saved.has(state.writing.path) || gone.has(state.writing.path)) ? null : state.writing
+  return { ...state, files, pages, writing }
+}
+
 function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
   switch (event.type) {
     case "status":
@@ -86,19 +120,28 @@ function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
     case "site-plan":
       return { ...state, plan: event.plan }
     case "project-status":
-      return { ...state, status: event.status }
+      // Whatever the status, no write is still going: a failed delivery may lose the write's end.
+      return { ...state, status: event.status, writing: null }
     case "project-title":
       return { ...state, title: event.title }
     case "pages":
       return { ...state, pages: event.pages }
     case "page":
       return { ...state, pages: state.pages.map((p) => (p.id === event.page.id ? event.page : p)) }
-    case "code-delta":
-      if (!state.pages.some((p) => p.id === event.screenId)) return state
+    case "site-writing":
+      if (!event.file) return state.writing ? { ...state, writing: null } : state
       return {
         ...state,
-        pages: state.pages.map((p) => (p.id === event.screenId ? { ...p, code: (p.code ?? "") + event.delta } : p)),
+        writing: { ...event.file, code: "" },
+        // A page's code starts again, as a rewrite starts it over.
+        pages: event.file.kind === "page" ? withPageCode(state.pages, event.file.streamId, () => "") : state.pages,
       }
+    case "code-delta":
+      return withDelta(state, event.screenId, event.delta)
+    case "site-files":
+      return withFiles(state, event.put, event.removed)
+    case "done":
+      return state.writing ? { ...state, writing: null } : state
     case "error":
       return { ...state, error: event.message, activity: null, streamingText: "", reasoning: "" }
     default:

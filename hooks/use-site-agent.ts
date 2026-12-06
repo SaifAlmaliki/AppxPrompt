@@ -13,12 +13,12 @@ const MAX_RECONNECTS = 5
 
 /**
  * Talks to a website project's agent, as `useProjectAgent` does for an app: sends requests, reads the
- * streamed events, and keeps the chat, plan and pages up to date. On mount it picks up any work that's
+ * streamed events, and keeps the chat, plan, pages and files up to date. On mount it picks up any work that's
  * waiting, like a fresh prompt from the home page or an unfinished build.
  */
 export function useSiteAgent(
   projectId: string,
-  initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages" | "title">,
+  initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages" | "title" | "files">,
   readOnly: boolean
 ): SiteAgentState & { send(request: AgentRequest): Promise<boolean> } {
   const [state, dispatch] = React.useReducer(siteAgentReducer, {
@@ -28,6 +28,7 @@ export function useSiteAgent(
     streamingText: "",
     reasoning: "",
     error: null,
+    writing: null,
   })
   const busyRef = React.useRef(false)
   const openUpgrade = useUpgradeDialog()

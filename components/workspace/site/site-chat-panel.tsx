@@ -29,11 +29,13 @@ export function SiteChatPanel({
   agent,
   readOnly,
   onOpenPage,
+  onOpenFile,
 }: {
   agent: SiteAgent
   /** Someone the project was shared with, who reads the chat but can't write in it. */
   readOnly: boolean
   onOpenPage: (page: ProjectPage) => void
+  onOpenFile: (path: string) => void
 }) {
   const t = useTranslations("chat")
   const tSite = useTranslations("workspace.site")
@@ -43,7 +45,7 @@ export function SiteChatPanel({
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
   const following = React.useRef(true)
-  const { messages, status, busy, activity, streamingText, reasoning, error, pages, send } = agent
+  const { messages, status, busy, activity, streamingText, reasoning, error, pages, writing, send } = agent
 
   const latestPlanId = messages.findLast((m) => m.plan)?.id
   // A message that held the plan's card can be archived while the plan still waits for confirmation.
@@ -80,7 +82,7 @@ export function SiteChatPanel({
   React.useEffect(() => {
     const el = scrollRef.current
     if (el && following.current) el.scrollTop = el.scrollHeight
-  }, [messages, streamingText, reasoning, activity, pages, error])
+  }, [messages, streamingText, reasoning, activity, pages, writing, error])
 
   function planState(message: SiteChatMessage): PlanCardState {
     if (message.id !== latestPlanId) return "superseded"
@@ -171,7 +173,9 @@ export function SiteChatPanel({
               <div className="min-w-0 flex-1 space-y-3 pt-1">
                 {reasoning && <Reasoning text={reasoning} active={busy && !streamingText} />}
                 {streamingText && <MessageText text={streamingText} streaming={busy} />}
-                {showBuild && <SiteBuildProgress pages={pages} onOpenPage={onOpenPage} />}
+                {showBuild && (
+                  <SiteBuildProgress pages={pages} writing={writing} onOpenPage={onOpenPage} onOpenFile={onOpenFile} />
+                )}
                 {busy && (activity || !streamingText) && (
                   <ActivityLine label={activity ? activityText(activity) : t("activity")} />
                 )}
