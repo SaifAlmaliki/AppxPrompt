@@ -3,10 +3,12 @@
 
 import type { Screen, ServerRoute } from "@/db/schema"
 import type { AppBackend, BackendStatus } from "@/lib/backend-protocol"
+import type { SiteFile } from "@/lib/generated-site/files"
 import type { UpgradeReason } from "@/lib/plans"
 import { sanitizeDiagnostic, type CallDiagnostic } from "@/lib/sandbox/diagnostic"
 import type { ProjectStatus } from "@/lib/projects"
 import type { ServiceSummary } from "@/lib/services/protocol"
+import type { ProjectPage, SiteChatMessage, SitePlan, SiteWritingFile } from "@/lib/site-protocol"
 import type { ThemePackage } from "@/lib/themes"
 
 export const SCREEN_LAYOUTS = ["home", "list", "detail", "profile"] as const
@@ -322,6 +324,17 @@ export type AgentEvent =
   | { type: "error"; message: string }
   /** The person hit a plan limit, so they're shown what upgrading gets them. */
   | { type: "upgrade"; reason: UpgradeReason }
+  // A website project's events. Only the owner reads agent and build streams, so these may carry file contents.
+  | { type: "site-plan"; plan: SitePlan }
+  /** The finished assistant reply of a website project, as saved. Ends the streamed text. */
+  | { type: "site-message"; message: SiteChatMessage }
+  | { type: "pages"; pages: ProjectPage[] }
+  | { type: "page"; page: ProjectPage }
+  /** The file a model write starts on, or null when it ends. */
+  | { type: "site-writing"; file: SiteWritingFile | null }
+  /** What a build step saved or deleted. */
+  | { type: "site-files"; put: SiteFile[]; removed: string[] }
+  | { type: "project-title"; title: string }
   | { type: "done" }
 
 /**

@@ -12,7 +12,7 @@ import { assertCanUseAgent, chargeForBuild, PlanLimitError, planLimitResponse, r
 import { requestLocale } from "@/i18n/request"
 import { detectChatLanguage } from "@/lib/i18n/chat-language"
 import { chatLocale, errorResponse, serverT, translatorFor, type ErrorKey, type ErrorValues, type Translator } from "@/lib/i18n/server"
-import { MAX_PROMPT_LENGTH } from "@/lib/projects"
+import { MAX_PROMPT_LENGTH, mobilePlanOf } from "@/lib/projects"
 import { redactKeys } from "@/lib/services/key-patterns"
 import { listServiceSummaries } from "@/lib/services/store"
 import { getCurrentUser, type SessionUser } from "@/lib/session"
@@ -85,7 +85,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
   }
 
   if (body.action === "confirm") {
-    const plan = project.plan
+    const plan = mobilePlanOf(project)
     if (!plan || (project.status !== "planning" && project.status !== "failed")) {
       return error("noPlanWaiting", 409)
     }
@@ -111,8 +111,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
   }
 
   // "start": pick up wherever the project is.
-  if (project.status === "building" && project.plan) {
-    const started = await startBuild(project, project.plan)
+  const plan = mobilePlanOf(project)
+  if (project.status === "building" && plan) {
+    const started = await startBuild(project, plan)
     return streamBuild(started.id, request)
   }
   const [last] = await db

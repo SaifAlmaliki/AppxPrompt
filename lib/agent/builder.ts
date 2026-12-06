@@ -29,6 +29,7 @@ import { getBackendStatus, isBackendLinked, setUpBackend } from "@/lib/cloudhike
 import { isolate } from "@/lib/i18n/activity"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { fillGeneratedImages, hasGeneratedImages } from "@/lib/imagekit"
+import { mobilePlanOf } from "@/lib/projects"
 import { serverAllowedHosts } from "@/lib/sandbox/bundle"
 import { getSandboxRunner } from "@/lib/sandbox/runner"
 import { ifIntegrations } from "@/lib/server-routes/gate"
@@ -237,7 +238,7 @@ async function buildServerRouteStep(
 export async function runBuildStep(log: BuildLog, project: Project): Promise<boolean> {
   configureAgents()
 
-  const plan = project.plan
+  const plan = mobilePlanOf(project)
   if (!plan) throw new Error(`Project ${project.id} has no plan to build.`)
   // Runs from CloudHike Jobs, with no request, so the chat language of the project words what's said.
   const locale = chatLocale(project)

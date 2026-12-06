@@ -203,6 +203,7 @@ const PROJECT: Project = {
   chatLanguage: "en",
   status: "planning",
   plan: null,
+  titleByOwner: false,
   isPublic: false,
   createdAt: new Date("2026-12-01T09:00:00.000Z"),
   updatedAt: new Date("2026-12-01T09:00:00.000Z"),

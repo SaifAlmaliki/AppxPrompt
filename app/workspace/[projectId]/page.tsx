@@ -11,7 +11,7 @@ import { getBackendStatus } from "@/lib/cloudhike/backend"
 import { GITHUB_CONNECT_RESULTS, type GitHubConnectResult } from "@/lib/github-protocol"
 import { serverT } from "@/lib/i18n/server"
 import { getProjectAccess } from "@/lib/project-access"
-import { isMobilePlatform, isWebPlatform } from "@/lib/projects"
+import { isMobilePlatform, isWebPlatform, mobilePlanOf } from "@/lib/projects"
 import { sandboxAllowedFor } from "@/lib/sandbox/allowed"
 import { createSandboxToken } from "@/lib/sandbox/token"
 import { ifIntegrations } from "@/lib/server-routes/gate"
@@ -122,7 +122,7 @@ export default async function WorkspacePage({
           title: project.title,
           platform: project.platform,
           status: project.status,
-          plan: project.plan,
+          plan: mobilePlanOf(project),
         }}
         credits={user.credits}
         imageTools={isImageKitEnabled()}

@@ -7,6 +7,7 @@ import type { AppPlan } from "@/lib/agent-protocol"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { listServerRoutes } from "@/lib/server-routes/store"
 import { translatorFor, type Translator } from "@/lib/i18n/server"
+import { mobilePlanOf } from "@/lib/projects"
 import { EDIT_CREDITS, PLANS, PRO_MONTHLY_CREDITS, buildCostParts, buildCost, type CreditReason, type PlanId, type UpgradeReason } from "@/lib/plans"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -148,11 +149,12 @@ export async function refundUnfinishedBuild(buildId: string) {
     .from(builds)
     .innerJoin(projects, eq(projects.id, builds.projectId))
     .where(eq(builds.id, buildId))
-  if (!build?.charged || !build.project.plan) return 0
+  const plan = build && mobilePlanOf(build.project)
+  if (!build?.charged || !plan) return 0
 
   const rows = await db.select({ slug: screens.slug, code: screens.code }).from(screens).where(eq(screens.projectId, build.project.id))
   const serverRows = await ifIntegrations(() => listServerRoutes(build.project.id))
-  const amount = Math.min(build.charged, buildCost(build.project.plan, rows, serverRows))
+  const amount = Math.min(build.charged, buildCost(plan, rows, serverRows))
   const refunded = await refundCredits(build.project.userId, amount, { projectId: build.project.id, reference: `refund:${buildId}` })
   return refunded ? amount : 0
 }

@@ -5,6 +5,7 @@ import type { PgColumn, PgTable } from "drizzle-orm/pg-core"
 import { db, projectCredentials, projectServices, projects, serverRoutes } from "@/db"
 import { API_ROUTE_FILE, type AppPlan, type ServerRouteKind } from "@/lib/agent-protocol"
 import { generatedServerFiles } from "@/lib/generated-app/server-files"
+import { mobilePlanOf } from "@/lib/projects"
 import { compileServerFile } from "@/lib/sandbox/routes"
 import { listServerRoutes } from "@/lib/server-routes/store"
 import { SERVER_KEY_NAME, type ServiceSummary } from "@/lib/services/protocol"
@@ -91,9 +92,9 @@ export function assembleBundle(input: {
 }
 
 async function projectPlan(projectId: string): Promise<AppPlan | null> {
-  const [row] = await db.select({ plan: projects.plan }).from(projects).where(eq(projects.id, projectId))
+  const [row] = await db.select({ platform: projects.platform, plan: projects.plan }).from(projects).where(eq(projects.id, projectId))
   if (!row) throw new Error("The project doesn't exist.")
-  return row.plan
+  return mobilePlanOf(row)
 }
 
 export async function serverSourceFiles(projectId: string): Promise<ServerFile[]> {

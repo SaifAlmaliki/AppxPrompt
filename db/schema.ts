@@ -26,6 +26,7 @@ import type { Locale } from "@/i18n/config";
 import { BACKEND_STATES, type BackendServiceStatus } from "@/lib/backend-protocol";
 import { CREDIT_REASONS, FREE_SIGNUP_CREDITS, PLAN_IDS } from "@/lib/plans";
 import { PROJECT_PLATFORMS, PROJECT_STATUSES } from "@/lib/projects";
+import type { GateFailure, GateStep, PageAccess, PageKind, PageStage, SitePlan } from "@/lib/site-protocol";
 import type { CallDiagnostic } from "@/lib/sandbox/diagnostic";
 import type { ServerCallErrorCode } from "@/lib/server-routes/activity-protocol";
 import type { ServiceDefinition } from "@/lib/services/protocol";
@@ -94,8 +95,10 @@ export const projects = pgTable(
     /** The language of the person's latest message, which the agent's fixed chat messages are written in. Null on projects from before it was kept. */
     chatLanguage: text("chat_language").$type<Locale>(),
     status: projectStatus("status").default("planning").notNull(),
-    /** The latest screen plan from the agent; null until it proposes one. */
-    plan: jsonb("plan").$type<AppPlan>(),
+    /** The latest plan from the agent; null until it proposes one. An app's `AppPlan` (read it with `mobilePlanOf`) or a website's `SitePlan` (`isSitePlan`). */
+    plan: jsonb("plan").$type<AppPlan | SitePlan>(),
+    /** A website the owner renamed by hand, so its plan no longer names it. Mobile code never reads or writes it. */
+    titleByOwner: boolean("title_by_owner").default(false).notNull(),
     /** Listed on the home page, where anyone can run it on sample data. Only its owner can change this. */
     isPublic: boolean("is_public").default(false).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -138,6 +141,8 @@ export const messages = pgTable(
     content: text("content").notNull(),
     /** The plan this assistant message proposed, so revisions stay in the chat history. */
     plan: jsonb("plan").$type<AppPlan>(),
+    /** The site plan this assistant message of a website project proposed. */
+    sitePlan: jsonb("site_plan").$type<SitePlan>(),
     /** Finished with by a completed build: still shown in the chat, but the agent no longer reads it. */
     handled: boolean("handled").default(false).notNull(),
     /** From before the person started a new session: neither shown nor read by the agent. */
@@ -288,6 +293,12 @@ export const siteSandboxes = pgTable(
     /** Starts that failed in a row since the last one that worked, and when the latest did. */
     failureCount: integer("failure_count").default(0).notNull(),
     lastFailedAt: timestamp("last_failed_at"),
+    /** The UTC day `buildUsageMs` counts, as YYYY-MM-DD. */
+    buildUsageDay: text("build_usage_day"),
+    /** How long builds have kept this sandbox running on `buildUsageDay`. */
+    buildUsageMs: integer("build_usage_ms").default(0).notNull(),
+    /** Which allowance paid for the current session, so unused time goes back to it. */
+    chargedTo: text("charged_to").$type<"preview" | "build">().default("preview").notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
       .notNull()
@@ -307,6 +318,33 @@ export const sitePreviewUsage = pgTable(
     usageMs: integer("usage_ms").default(0).notNull(),
   },
   (table) => [primaryKey({ columns: [table.userId, table.day] })]
+);
+
+/** One planned page of a website project and where its build is. The code lives in site_files. */
+export const sitePages = pgTable(
+  "site_pages",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    pageId: text("page_id").notNull(),
+    name: text("name").notNull(),
+    path: text("path").notNull(),
+    position: integer("position").notNull(),
+    kind: text("kind").$type<PageKind>().notNull(),
+    access: text("access").$type<PageAccess>().notNull(),
+    status: screenStatus("status").default("pending").notNull(),
+    stage: text("stage").$type<PageStage>().default("write").notNull(),
+    /** Fixes made after a failed check in this build. */
+    fixRounds: integer("fix_rounds").default(0).notNull(),
+    /** What the design review fixed, one per line. */
+    reviewNotes: text("review_notes"),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .notNull()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [primaryKey({ columns: [table.projectId, table.pageId] })]
 );
 
 export const buildStatus = pgEnum("build_status", ["active", "finished"]);
@@ -354,6 +392,21 @@ export const buildEvents = pgTable(
   },
   (table) => [primaryKey({ columns: [table.buildId, table.seq] })]
 );
+
+/** Where a website build's quality gate is. Its pages' progress is in site_pages. */
+export const siteBuilds = pgTable("site_builds", {
+  buildId: uuid("build_id")
+    .primaryKey()
+    .references(() => builds.id, { onDelete: "cascade" }),
+  gateRounds: integer("gate_rounds").default(0).notNull(),
+  gatePassed: boolean("gate_passed").default(false).notNull(),
+  /** The gate command running now, one per Jobs delivery. Null before the gate starts. */
+  gateStep: text("gate_step").$type<GateStep>(),
+  gateFailure: jsonb("gate_failure").$type<GateFailure>(),
+  /** Deliveries spent waiting for the preview sandbox to start. */
+  vmWaits: integer("vm_waits").default(0).notNull(),
+  vmUnavailable: boolean("vm_unavailable").default(false).notNull(),
+});
 
 /** A person's link to their CloudHike workspace. One token per person: connecting again replaces it. */
 export const cloudhikeConnections = pgTable("cloudhike_connections", {
@@ -597,6 +650,8 @@ export type ServerRoute = typeof serverRoutes.$inferSelect;
 export type ServerRouteCall = typeof serverRouteCalls.$inferSelect;
 export type ProjectSandbox = typeof projectSandboxes.$inferSelect;
 export type SiteSandbox = typeof siteSandboxes.$inferSelect;
+export type SitePage = typeof sitePages.$inferSelect;
+export type SiteBuild = typeof siteBuilds.$inferSelect;
 export type ProjectBackend = typeof projectBackends.$inferSelect;
 export type ProjectService = typeof projectServices.$inferSelect;
 export type ProjectPublishing = typeof projectPublishing.$inferSelect;

@@ -1,5 +1,8 @@
 // Project rules shared by the composer (client) and the projects API (server).
 
+import type { AppPlan } from "@/lib/agent-protocol"
+import type { SitePlan } from "@/lib/site-protocol"
+
 export const MOBILE_PLATFORMS = ["ios-android", "ios", "android"] as const
 export type MobilePlatform = (typeof MOBILE_PLATFORMS)[number]
 
@@ -19,6 +22,11 @@ export function isMobilePlatform(value: unknown): value is MobilePlatform {
 
 export function isWebPlatform(value: unknown): value is "web" {
   return value === "web"
+}
+
+/** A project's plan as mobile code reads it: the app plan of a mobile project, otherwise null. */
+export function mobilePlanOf(project: { platform: ProjectPlatform; plan: AppPlan | SitePlan | null }): AppPlan | null {
+  return isMobilePlatform(project.platform) ? (project.plan as AppPlan | null) : null
 }
 
 /** The platform a new project may have, or null. Websites only while they're turned on. */

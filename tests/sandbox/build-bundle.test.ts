@@ -26,7 +26,7 @@ vi.mock("@/db", () => ({
       from: () => ({
         where: async () => {
           calls.order.push("plan")
-          return [{ plan: mocks.plan }]
+          return [{ platform: "ios-android", plan: mocks.plan }]
         },
       }),
     }),

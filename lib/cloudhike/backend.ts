@@ -18,6 +18,7 @@ import {
 import { seal, unseal } from "@/lib/cloudhike/crypto"
 import { closeAppConnection, prepareAppDatabase } from "@/lib/cloudhike/gateway"
 import { chatLocale, translatorFor, type Translator } from "@/lib/i18n/server"
+import { mobilePlanOf } from "@/lib/projects"
 import { rotateServerKey } from "@/lib/services/server-key"
 
 const DEPLOY_WAIT_MS = 3 * 60_000
@@ -131,7 +132,7 @@ function toAppBackend(projectId: string, services: BackendServiceStatus[], env: 
 
 /** A CloudHike project's name: readable, and always the same for this app, so a retry finds it again. */
 function cloudhikeProjectName(project: Project) {
-  const title = (project.plan?.appName || project.title).replace(/\s+/g, " ").trim().slice(0, 30)
+  const title = (mobilePlanOf(project)?.appName || project.title).replace(/\s+/g, " ").trim().slice(0, 30)
   return `${title} ${project.id.slice(0, 8)}`
 }
 

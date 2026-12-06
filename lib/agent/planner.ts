@@ -18,7 +18,7 @@ import { screenLimitMessage } from "@/lib/billing/credits"
 import { getBackendStatus, setUpBackend } from "@/lib/cloudhike/backend"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { buildCost, PLANS } from "@/lib/plans"
-import { isMobilePlatform } from "@/lib/projects"
+import { isMobilePlatform, mobilePlanOf } from "@/lib/projects"
 import { expandNumberReply } from "@/lib/interview-choices"
 import { normalizeService, serviceDefinitionSchema } from "@/lib/services/definition"
 import { integrationsEnabled } from "@/lib/services/flags"
@@ -575,6 +575,7 @@ export async function runPlannerTurn(
   const serverRows = await ifIntegrations(() => listServerRoutes(project.id))
 
   const integrations = integrationsEnabled()
+  const plan = mobilePlanOf(project)
   const context: PlannerContext = {
     project,
     backend: await getBackendStatus(project.id, project.userId),
@@ -582,10 +583,10 @@ export async function runPlannerTurn(
     run: projectRun,
     rows,
     serverRows,
-    serverRoutes: project.plan?.serverRoutes ?? [],
+    serverRoutes: plan?.serverRoutes ?? [],
     status: project.status,
     platform,
-    plan: project.plan,
+    plan,
     builtScreens: rows.filter((row) => row.code).length,
     assetNames,
     account,

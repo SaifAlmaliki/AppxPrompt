@@ -3,6 +3,7 @@ import { and, eq, sql } from "drizzle-orm"
 
 import { db, projects } from "@/db"
 import { errorResponse, type ErrorKey } from "@/lib/i18n/server"
+import { mobilePlanOf } from "@/lib/projects"
 import { getCurrentUser } from "@/lib/session"
 import { mobileOnly } from "@/lib/web-projects/guard"
 
@@ -30,7 +31,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ pr
   if (!project) return error("projectNotFound", 404)
   const refused = await mobileOnly(project)
   if (refused) return refused
-  if (!project.plan?.themePackage?.themes.some((theme) => theme.id === themeId)) return error("themeNotFound", 404)
+  if (!mobilePlanOf(project)?.themePackage?.themes.some((theme) => theme.id === themeId)) return error("themeNotFound", 404)
 
   await db
     .update(projects)

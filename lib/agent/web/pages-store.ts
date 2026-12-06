@@ -1,0 +1,130 @@
+// A website project's planned pages and where each one's build is. Server only, and the only
+// module that reads or writes the `site_pages` table.
+
+import { and, asc, eq, inArray, ne } from "drizzle-orm"
+
+import { db, sitePages } from "@/db"
+import { readSiteFiles } from "@/lib/generated-site/store"
+import { pageFilePath, type PlannedPage, type ProjectPage, type SitePlan } from "@/lib/site-protocol"
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+export type SitePageRow = typeof sitePages.$inferSelect
+type NewSitePageRow = typeof sitePages.$inferInsert
+
+/** A new row for each planned page, waiting to be written. `position` is its index in the plan. */
+export function pageRowsFor(projectId: string, plan: SitePlan): NewSitePageRow[] {
+  return plan.pages.map((page, position) => ({
+    projectId,
+    pageId: page.id,
+    name: page.name,
+    path: page.path,
+    position,
+    kind: page.kind,
+    access: page.access,
+    status: "pending",
+    stage: "write",
+    fixRounds: 0,
+    reviewNotes: null,
+  }))
+}
+
+function samePage(row: Pick<SitePageRow, "pageId" | "name" | "path" | "kind" | "access">, page: PlannedPage) {
+  return row.pageId === page.id && row.name === page.name && row.path === page.path && row.kind === page.kind && row.access === page.access
+}
+
+/** Whether the rows are the plan's pages: the same ids, names, paths, kinds and access, in order. */
+export function pagesMatchPlan(rows: SitePageRow[], plan: SitePlan): boolean {
+  const ordered = [...rows].sort((a, b) => a.position - b.position)
+  return ordered.length === plan.pages.length && ordered.every((row, i) => samePage(row, plan.pages[i]))
+}
+
+/**
+ * The rows the plan's pages should have before a build runs. A done page the plan didn't change
+ * keeps its row; every other page starts again from writing.
+ */
+export function preparedPageRows(projectId: string, rows: SitePageRow[], plan: SitePlan): NewSitePageRow[] {
+  const byId = new Map(rows.map((row) => [row.pageId, row]))
+  return pageRowsFor(projectId, plan).map((fresh, position) => {
+    const kept = byId.get(fresh.pageId)
+    if (!kept || !samePage(kept, plan.pages[position]) || kept.status !== "done") return fresh
+    return { ...fresh, status: kept.status, stage: kept.stage, fixRounds: kept.fixRounds, reviewNotes: kept.reviewNotes }
+  })
+}
+
+function rowsOf(projectId: string, tx: Transaction | typeof db = db) {
+  return tx.select().from(sitePages).where(eq(sitePages.projectId, projectId)).orderBy(asc(sitePages.position))
+}
+
+export async function listSitePages(projectId: string): Promise<SitePageRow[]> {
+  return rowsOf(projectId)
+}
+
+/** Makes the stored pages the plan's, ready for a build: see `preparedPageRows`. */
+export async function prepareSitePages(projectId: string, plan: SitePlan): Promise<SitePageRow[]> {
+  return db.transaction(async (tx) => {
+    const rows = await rowsOf(projectId, tx)
+    if (pagesMatchPlan(rows, plan)) {
+      await tx
+        .update(sitePages)
+        .set({ status: "pending", stage: "write", fixRounds: 0 })
+        .where(and(eq(sitePages.projectId, projectId), ne(sitePages.status, "done")))
+    } else {
+      await tx.delete(sitePages).where(eq(sitePages.projectId, projectId))
+      const next = preparedPageRows(projectId, rows, plan)
+      if (next.length > 0) await tx.insert(sitePages).values(next)
+    }
+    return rowsOf(projectId, tx)
+  })
+}
+
+export async function setSitePage(
+  projectId: string,
+  pageId: string,
+  changes: Partial<Pick<SitePageRow, "status" | "stage" | "fixRounds" | "reviewNotes">>,
+  tx?: Transaction,
+): Promise<SitePageRow> {
+  const [row] = await (tx ?? db)
+    .update(sitePages)
+    .set({ ...changes, updatedAt: new Date() })
+    .where(and(eq(sitePages.projectId, projectId), eq(sitePages.pageId, pageId)))
+    .returning()
+  if (!row) throw new Error(`No page ${JSON.stringify(pageId)} in project ${projectId}`)
+  return row
+}
+
+/** Fails every page still waiting to be written or being written, as a build ends early. */
+export async function failWaitingSitePages(projectId: string): Promise<SitePageRow[]> {
+  const rows = await db
+    .update(sitePages)
+    .set({ status: "failed", updatedAt: new Date() })
+    .where(and(eq(sitePages.projectId, projectId), inArray(sitePages.status, ["pending", "generating"])))
+    .returning()
+  return rows.sort((a, b) => a.position - b.position)
+}
+
+export function toProjectPage(row: SitePageRow, code: string | null): ProjectPage {
+  return {
+    id: row.pageId,
+    name: row.name,
+    path: row.path,
+    position: row.position,
+    kind: row.kind,
+    access: row.access,
+    status: row.status,
+    filePath: pageFilePath(row),
+    code,
+  }
+}
+
+/** Each page for the credits ledger: its code only once it's done, so an unfinished page counts as not built. */
+export async function sitePageCostRows(projectId: string): Promise<{ slug: string; code: string | null }[]> {
+  const rows = await listSitePages(projectId)
+  const done = rows.filter((row) => row.status === "done")
+  const files = await readSiteFiles(projectId, done.map((row) => pageFilePath(row)))
+  const contentByPath = new Map(files.map((file) => [file.path, file.content]))
+  return rows.map((row) => ({
+    slug: row.pageId,
+    code: row.status === "done" ? (contentByPath.get(pageFilePath(row)) ?? null) : null,
+  }))
+}

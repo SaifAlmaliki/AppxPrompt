@@ -7,7 +7,7 @@ import { assertProjectSlot, claimProjectSlot, hasProjectSlot, PlanLimitError, pl
 import { getRun } from "@/lib/agent/runs"
 import { errorResponse, serverT, type ErrorKey } from "@/lib/i18n/server"
 import { getProjectAccess } from "@/lib/project-access"
-import { MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
+import { MAX_PROJECT_NAME_LENGTH, mobilePlanOf } from "@/lib/projects"
 import { copyServerRoutes } from "@/lib/server-routes/store"
 import { integrationsEnabled } from "@/lib/services/flags"
 import { copyServiceDefinitions } from "@/lib/services/store"
@@ -47,7 +47,8 @@ export async function POST(_request: Request, { params }: { params: Promise<{ pr
   }
 
   const newId = crypto.randomUUID()
-  const name = `${(project.plan?.appName || project.title).slice(0, MAX_PROJECT_NAME_LENGTH - 5)} copy`
+  const plan = mobilePlanOf(project)
+  const name = `${(plan?.appName || project.title).slice(0, MAX_PROJECT_NAME_LENGTH - 5)} copy`
 
   const [assetRows, messageRows, screenRows] = await Promise.all([
     db.select().from(projectAssets).where(eq(projectAssets.projectId, project.id)),
@@ -82,7 +83,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ pr
         platform: project.platform,
         chatLanguage: project.chatLanguage,
         status: project.status,
-        plan: project.plan && { ...project.plan, appName: name, backend: null, pendingChanges: null },
+        plan: plan && { ...plan, appName: name, backend: null, pendingChanges: null },
       })
       if (integrationsEnabled()) {
         await copyServiceDefinitions(tx, project.id, newId)

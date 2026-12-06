@@ -169,6 +169,13 @@
       "when": 1796480937487,
       "tag": "0023_lame_power_man",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796545646655,
+      "tag": "0024_eager_ares",
+      "breakpoints": true
     }
   ]
 }

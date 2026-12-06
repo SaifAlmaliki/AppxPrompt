@@ -8,6 +8,7 @@ import { activeBuild } from "@/lib/agent/builds"
 import { getRun } from "@/lib/agent/runs"
 import { exportedProjectFiles, filesForRole, projectSlug, type ExportedFile } from "@/lib/generated-app/export-project"
 import { LocalizedError } from "@/lib/i18n/server"
+import { mobilePlanOf } from "@/lib/projects"
 
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -47,14 +48,15 @@ export async function loadProjectExport(project: Project, options: { includeServ
   if (!projectScreens.some((screen) => screen.code !== null)) {
     throw new ExportUnavailableError("exportEmpty")
   }
-  const name = project.plan?.appName || project.title
+  const app = { ...project, plan: mobilePlanOf(project) }
+  const name = app.plan?.appName || project.title
   const [publishing] = await db.select().from(projectPublishing).where(eq(projectPublishing.projectId, project.id))
   return {
     name,
     slug: projectSlug(name),
     files: options.includeServer
-      ? exportedProjectFiles(project, projectScreens, publishing)
-      : filesForRole(exportedProjectFiles(project, projectScreens, publishing), "viewer"),
+      ? exportedProjectFiles(app, projectScreens, publishing)
+      : filesForRole(exportedProjectFiles(app, projectScreens, publishing), "viewer"),
     screenNames: Object.fromEntries(projectScreens.map((screen) => [screen.filePath, screen.name])),
   }
 }

@@ -8,6 +8,7 @@ import { mergePlan } from "@/lib/agent/changes"
 import { getRun } from "@/lib/agent/runs"
 import { componentImportProblem, fatalScreenProblem, screenImportProblem } from "@/lib/agent/validate-screen"
 import { errorResponse, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
+import { mobilePlanOf } from "@/lib/projects"
 import { getCurrentUser } from "@/lib/session"
 import { mobileOnly } from "@/lib/web-projects/guard"
 
@@ -50,6 +51,8 @@ async function saveFile(request: Request, { params }: { params: Promise<{ projec
   if (!project?.plan) return error("projectNotFound", 404)
   const refused = await mobileOnly(project)
   if (refused) return refused
+  const plan = mobilePlanOf(project)
+  if (!plan) return error("projectNotFound", 404)
   if (project.status === "building" || getRun(project.id) || (await activeBuild(project.id))) {
     return error("agentBusyEdit", 409)
   }
@@ -57,7 +60,7 @@ async function saveFile(request: Request, { params }: { params: Promise<{ projec
   const problem = fatalScreenProblem(code)
   if (problem) return error("editRejected", 422, { problem })
 
-  const library = project.plan.components ?? []
+  const library = plan.components ?? []
   const component = library.find((other) => componentFilePath(other.name) === path)
   // Only what this edit adds counts. An import the file already had shouldn't stop every edit to it.
   const newProblem = (check: (code: string) => string | null) => {
@@ -75,7 +78,7 @@ async function saveFile(request: Request, { params }: { params: Promise<{ projec
   }
 
   const names = library.map((other) => other.name)
-  const routePaths = project.plan.serverRoutes?.length ? project.plan.serverRoutes.map((route) => route.path) : null
+  const routePaths = plan.serverRoutes?.length ? plan.serverRoutes.map((route) => route.path) : null
   const unknown = newProblem((file) => screenImportProblem(file, names, routePaths))
   if (unknown) return error("editRejected", 422, { problem: unknown })
   const saved = await db

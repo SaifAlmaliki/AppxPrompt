@@ -6,6 +6,7 @@ import { toProjectScreen } from "@/lib/agent-protocol"
 import { previewProject } from "@/lib/generated-app/project-files"
 import { errorResponse } from "@/lib/i18n/server"
 import { UUID_PATTERN, getProjectAccess } from "@/lib/project-access"
+import { mobilePlanOf } from "@/lib/projects"
 import { getCurrentUser } from "@/lib/session"
 import { activeTheme } from "@/lib/themes"
 import { mobileOnly } from "@/lib/web-projects/guard"
@@ -34,7 +35,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ pro
   if (refused) return refused
 
   const rows = await db.select().from(screens).where(eq(screens.projectId, project.id)).orderBy(asc(screens.position))
-  const plan = project.plan && { ...project.plan, backend: null }
+  const appPlan = mobilePlanOf(project)
+  const plan = appPlan && { ...appPlan, backend: null }
 
   return NextResponse.json(
     {

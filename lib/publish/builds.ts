@@ -30,6 +30,7 @@ import {
   type PublishStatus,
 } from "@/lib/publish-protocol"
 import { ExportUnavailableError, loadProjectExport } from "@/lib/project-access"
+import { mobilePlanOf } from "@/lib/projects"
 
 /** However many browsers are polling, a build is only asked about this often. */
 export const CHECK_EVERY_MS = 15 * 1000
@@ -189,7 +190,7 @@ export async function getPublishStatus(project: Project, userId: number, t: Tran
  */
 export async function ensureIdentity(project: Project, easOwner: string, version: string) {
   const suffix = createHash("sha256").update(project.id).digest("hex").slice(0, 8)
-  const slug = `${projectSlug(project.plan?.appName || project.title)}-${suffix}`
+  const slug = `${projectSlug(mobilePlanOf(project)?.appName || project.title)}-${suffix}`
   const identifier = storeIdentifier(slug.slice(0, -suffix.length - 1), suffix)
   const [identity] = await db
     .insert(projectPublishing)

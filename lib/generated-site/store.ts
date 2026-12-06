@@ -1,7 +1,7 @@
 // A website project's own files. Server only, and the only module that reads or writes the
 // `site_files` table.
 
-import { asc, eq, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, sql } from "drizzle-orm"
 
 import { db, siteFiles } from "@/db"
 import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
@@ -21,6 +21,22 @@ export async function listSiteFiles(projectId: string): Promise<SiteFile[]> {
     .from(siteFiles)
     .where(eq(siteFiles.projectId, projectId))
     .orderBy(asc(siteFiles.path))
+}
+
+/** The stored files among `paths`. A path with no file is left out. */
+export async function readSiteFiles(projectId: string, paths: string[]): Promise<SiteFile[]> {
+  if (paths.length === 0) return []
+  return db
+    .select({ path: siteFiles.path, content: siteFiles.content })
+    .from(siteFiles)
+    .where(and(eq(siteFiles.projectId, projectId), inArray(siteFiles.path, paths)))
+    .orderBy(asc(siteFiles.path))
+}
+
+/** Removes each file. A path with no file is ignored. */
+export async function deleteSiteFiles(projectId: string, paths: string[], tx?: Transaction): Promise<void> {
+  if (paths.length === 0) return
+  await (tx ?? db).delete(siteFiles).where(and(eq(siteFiles.projectId, projectId), inArray(siteFiles.path, [...new Set(paths)])))
 }
 
 /** Adds or replaces each file. Every path is checked first, so an unsafe one means nothing is written. */

@@ -30,6 +30,7 @@ export class ProjectRun {
         this.text += event.delta
         break
       case "message":
+      case "site-message":
         this.text = ""
         this.reasoning = ""
         break

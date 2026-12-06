@@ -17,6 +17,7 @@ import {
   type PlannedScreen,
   type PlannedServerRoute,
 } from "@/lib/agent-protocol"
+import { mobilePlanOf } from "@/lib/projects"
 import { matchApiRoute } from "@/lib/sandbox/routes"
 import { removeServerRoutes } from "@/lib/server-routes/store"
 import { findKeys } from "@/lib/services/key-patterns"
@@ -414,8 +415,9 @@ export async function mergePlan(projectId: string, changes: Partial<AppPlan>) {
     .update(projects)
     .set({ plan: sql`${projects.plan} || ${JSON.stringify(changes)}::jsonb` })
     .where(eq(projects.id, projectId))
-    .returning({ plan: projects.plan })
-  return project.plan!
+    .returning({ platform: projects.platform, plan: projects.plan })
+  // Only apps' plans are merged, so a mobile project's plan is what comes back.
+  return mobilePlanOf(project)!
 }
 
 /**
@@ -477,8 +479,8 @@ export async function applyAppChanges(projectId: string, { plan, removed, remove
       .update(projects)
       .set({ plan: sql`${projects.plan} || ${JSON.stringify(changes)}::jsonb` })
       .where(eq(projects.id, projectId))
-      .returning({ plan: projects.plan })
-    return project.plan!
+      .returning({ platform: projects.platform, plan: projects.plan })
+    return mobilePlanOf(project)!
   })
   // The changes are saved, so a service that can't be removed must not fail them: it stays registered.
   for (const slug of removedServices) {

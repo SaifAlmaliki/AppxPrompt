@@ -1,7 +1,7 @@
 // Types shared by the website agent (server) and the website workspace (client).
 // Client-safe: the only runtime import is DIRECTION_IDS.
 
-import type { DataCollection, PlannedServerRoute } from "@/lib/agent-protocol"
+import type { ChatMessage, DataCollection, PlannedServerRoute, ScreenStatus } from "@/lib/agent-protocol"
 import type { AppBackend } from "@/lib/backend-protocol"
 import { DIRECTION_IDS, type DirectionId } from "@/lib/generated-site/directions"
 
@@ -46,7 +46,7 @@ export type SiteComponent = {
   name: string
   purpose: string
   code?: string
-  /** The feature folder it belongs to (Phase 3). */
+  /** The kebab-case feature folder it belongs to, e.g. "booking". Absent means "shared". */
   feature?: string
 }
 
@@ -59,8 +59,8 @@ export type SiteServerRoute = PlannedServerRoute
 /** Placeholder until Phase 4 defines the shape. */
 export type SitePendingChanges = Record<string, unknown>
 
-/** Placeholder until Phase 3 defines the build's finished steps. */
-export type SiteBuildSteps = Record<string, boolean>
+/** The build's whole-site steps that have finished: the generated foundation files and the site's shell. */
+export type SiteBuildSteps = { foundation: boolean; shell: boolean }
 
 export type SitePlan = {
   siteName: string
@@ -77,6 +77,49 @@ export type SitePlan = {
   backend?: SiteBackend
   buildSteps?: SiteBuildSteps
   locale: SiteLocale
+}
+
+/** Where a page is in its build: written, checked against the running site, design-reviewed, finished. */
+export const PAGE_STAGES = ["write", "check", "review", "done"] as const
+export type PageStage = (typeof PAGE_STAGES)[number]
+
+/** One page of a website project, as the workspace shows it. `id` is the page id. */
+export type ProjectPage = {
+  id: string
+  name: string
+  path: string
+  position: number
+  kind: PageKind
+  access: PageAccess
+  status: ScreenStatus
+  filePath: string
+  code: string | null
+}
+
+export type SiteChatMessage = Omit<ChatMessage, "plan"> & { plan?: SitePlan | null }
+
+/** The quality gate's commands, in the order they run. */
+export type GateStep = "format" | "lint" | "types" | "tests" | "build"
+export type GateFailure = { step: GateStep; output: string }
+
+/** The file a build step is writing right now. `streamId` is what its `code-delta` events carry. */
+export type SiteWritingFile = { path: string; streamId: string; name: string; kind: "page" | "component" }
+
+function kebabName(name: string): string {
+  return name
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .toLowerCase()
+}
+
+/** A shared component's file: "BookingForm" in "booking" is "components/booking/booking-form.tsx". */
+export function siteComponentPath(component: Pick<SiteComponent, "name" | "feature">): string {
+  return `components/${component.feature ?? "shared"}/${kebabName(component.name)}.tsx`
+}
+
+/** What a component's streamed code is filed under. Page ids are kebab slugs, so this never matches one. */
+export function siteComponentStreamId(name: string): string {
+  return `component:${name}`
 }
 
 export const ROUTE_GROUPS: Record<PageKind, "(marketing)" | "(app)" | "(admin)"> = {
