@@ -4,7 +4,8 @@
 import { and, asc, eq, inArray, ne } from "drizzle-orm"
 
 import { db, sitePages } from "@/db"
-import { readSiteFiles } from "@/lib/generated-site/store"
+import type { SiteFile } from "@/lib/generated-site/files"
+import { deleteSiteFiles, putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
 import { pageFilePath, type PlannedPage, type ProjectPage, type SitePlan } from "@/lib/site-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -91,6 +92,20 @@ export async function setSitePage(
     .returning()
   if (!row) throw new Error(`No page ${JSON.stringify(pageId)} in project ${projectId}`)
   return row
+}
+
+/** Changes a page's row and stores or deletes its files in one transaction, so its code and its stage never disagree. */
+export async function saveSitePage(
+  projectId: string,
+  pageId: string,
+  changes: Partial<Pick<SitePageRow, "status" | "stage" | "fixRounds" | "reviewNotes">>,
+  files: { put?: SiteFile[]; remove?: string[] } = {},
+): Promise<SitePageRow> {
+  return db.transaction(async (tx) => {
+    if (files.put?.length) await putSiteFiles(projectId, files.put, tx)
+    if (files.remove?.length) await deleteSiteFiles(projectId, files.remove, tx)
+    return setSitePage(projectId, pageId, changes, tx)
+  })
 }
 
 /** Fails every page still waiting to be written or being written, as a build ends early. */

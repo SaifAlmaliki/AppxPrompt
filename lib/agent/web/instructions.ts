@@ -590,6 +590,8 @@ Key elements: ${page.keyElements.join("; ")}
 
 # Problems the site's checks found
 ${problems.length > 0 ? problems.map((problem) => `- ${problem}`).join("\n") : "None."}
+
+An \`Image\` whose src starts with \`data:image/svg+xml\` is a placeholder for an image that couldn't be made: keep it, and fix only its alt, which should describe the intended image generically, or swap it for \`ImagePlaceholder\`.
 ${styleReference ? `\n# Style reference\nAnother page of this site:\n\n${styleReference}\n` : ""}
 # The page's code
 ${code}

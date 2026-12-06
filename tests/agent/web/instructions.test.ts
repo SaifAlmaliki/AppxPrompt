@@ -336,6 +336,12 @@ describe("site builder prompts", () => {
     for (const must of [plan.pages[1].path, "<main />", "<HeroSplit />", "3: bg-blue-500"]) expect(prompt).toContain(must)
   })
 
+  it("tells the reviewer what a placeholder image is", () => {
+    const prompt = siteReviewPrompt({ plan, page: plan.pages[0], code: "x", styleReference: null, problems: [] })
+    expect(prompt).toContain("An `Image` whose src starts with `data:image/svg+xml` is a placeholder for an image that couldn't be made")
+    expect(prompt).toContain("ImagePlaceholder")
+  })
+
   it("keeps React Native and Expo out of every prompt", () => {
     const prompts = [
       webPlannerInstructions(state({ plan, status: "ready", builtPages: 3 })),

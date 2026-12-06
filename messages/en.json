@@ -1732,7 +1732,18 @@
     "generatingScreenImages": "Generating images for {name}…",
     "writingServerFunction": "Writing the server function: {name}…",
     "checkingServerFunction": "Checking the server function…",
-    "tryingServerFunction": "Trying the server function once…"
+    "tryingServerFunction": "Trying the server function once…",
+    "writingSiteShell": "Setting up the header, footer and navigation…",
+    "writingSiteComponent": "Building {name}…",
+    "designingPage": "Designing page {position, number, integer} of {total, number, integer}: {name}…",
+    "writingPage": "Writing {name}…",
+    "polishingPage": "Polishing {name}…",
+    "checkingPage": "Opening {name} in the preview…",
+    "fixingPage": "Fixing an error on {name}…",
+    "reviewingPage": "Reviewing the design of {name}…",
+    "checkingSiteQuality": "Checking the site's code…",
+    "fixingSiteQuality": "Fixing what the check found…",
+    "startingSiteForBuild": "Starting the site to check it…"
   },
   "agentMessages": {
     "confirm": "Looks good, build it!",
@@ -1762,6 +1773,11 @@
     "changesMissed": "I couldn't change {names}, so {count, plural, one {it's} other {they're}} still as before. Ask me again if you'd still like that.",
     "changesSummary": "All done! {what}{missed} Have a look in the preview, and tell me if you'd like anything else changed.",
     "buildStopped": "The build stopped before it finished. Say \"try again\" and I'll pick up where it left off.",
-    "buildStartFailed": "Couldn't start the build. Please try again."
+    "buildStartFailed": "Couldn't start the build. Please try again.",
+    "siteReady": "{siteName} is ready! {count, plural, one {I built {names}. Open it in the preview and try it at phone, tablet and desktop widths.} other {I built all # pages: {names}. Open each one in the preview and try it at phone, tablet and desktop widths.}}",
+    "siteFailedSome": "I built {built, number, integer} of {total, number, integer} pages. {names} didn't come out right.{refundNote} Say \"try again\" and I'll retry {count, plural, one {it} other {them}}, keeping the finished pages.",
+    "siteFailedNone": "I couldn't build the pages this time.{refundNote} Say \"try again\" and I'll have another go.",
+    "siteGateFailed": "The pages are written, but the site's code check still fails.{refundNote} Say \"try again\" and I'll fix it.",
+    "siteBuildUnavailable": "I couldn't start your site to check its pages today.{refundNote} Try again later."
   }
 }
