@@ -1,0 +1,260 @@
+import { describe, expect, it, vi } from "vitest"
+
+import {
+  agentWrittenPaths,
+  createGateStep,
+  filesInOutput,
+  GATE_COMMANDS,
+  GATE_STEPS,
+  type GateResult,
+  nextGateStep,
+} from "@/lib/agent/web/quality-gate"
+import type { SiteFile } from "@/lib/generated-site/files"
+import { generatedSiteFiles } from "@/lib/generated-site/site-files"
+import type { GateStep } from "@/lib/site-protocol"
+import { checkSiteExec, type SiteExecResult, SiteNotRunningError } from "@/lib/site-sandbox/runner"
+
+import { sitePlanFixture } from "./fixtures"
+
+const f = (path: string, content = ""): SiteFile => ({ path, content })
+const PAGE = "app/(marketing)/page.tsx"
+const FORM = "components/booking/booking-form.tsx"
+const ok = (stdout = ""): SiteExecResult => ({ exitCode: 0, stdout, stderr: "" })
+
+type Handler = (cmd: string, args: string[]) => SiteExecResult | undefined
+
+function setup(opts: { files?: SiteFile[]; handler?: Handler; sync?: boolean; secrets?: string[] } = {}) {
+  const files = opts.files ?? [f(PAGE, "old page"), f(FORM, "old form"), f("app/globals.css", ":root{}"), f("lib/site-config.ts", "x")]
+  const exec = vi.fn(async (_projectId: string, cmd: string, args: string[], _timeoutMs: number): Promise<SiteExecResult> => {
+    checkSiteExec(cmd, args)
+    const handled = opts.handler?.(cmd, args)
+    if (handled) return handled
+    if (cmd === "node" && args[0] === "appx/read-files.mjs") {
+      return ok(JSON.stringify(Object.fromEntries(files.filter((file) => args.includes(file.path)).map((file) => [file.path, file.content]))))
+    }
+    if (cmd === "node" && args[0] === "-e" && args[1].includes("readFileSync")) return ok(JSON.stringify("/// <reference types=\"next\" />\n"))
+    return ok()
+  })
+  const sync = vi.fn(async () => opts.sync ?? true)
+  const save = vi.fn(async () => {})
+  const step = createGateStep({ runner: { exec, sync }, files: async () => files, save, secrets: () => opts.secrets ?? [] })
+  async function runAll(build: boolean): Promise<GateResult> {
+    let current = nextGateStep(null, { build })
+    while (current) {
+      const result = await step("p1", current, { build })
+      if (!result.ok) return result
+      current = nextGateStep(current, { build })
+    }
+    return { ok: true }
+  }
+  const commands = () => exec.mock.calls.map((call) => [call[1], ...call[2]].join(" "))
+  return { exec, sync, save, step, runAll, commands, files }
+}
+
+describe("gate steps", () => {
+  it("run in order, with build only when asked", () => {
+    expect(GATE_STEPS).toEqual(["format", "lint", "types", "tests", "build"])
+    expect(nextGateStep(null, { build: false })).toBe("format")
+    expect(nextGateStep("format", { build: false })).toBe("lint")
+    expect(nextGateStep("lint", { build: false })).toBe("types")
+    expect(nextGateStep("types", { build: false })).toBe("tests")
+    expect(nextGateStep("tests", { build: false })).toBeNull()
+    expect(nextGateStep("tests", { build: true })).toBe("build")
+    expect(nextGateStep("build", { build: true })).toBeNull()
+  })
+
+  it("keep every step under the worker's 300 s, with build's cleanup", () => {
+    for (const step of GATE_STEPS) expect(GATE_COMMANDS[step].timeoutMs).toBeLessThanOrEqual(240_000)
+    expect(GATE_COMMANDS.build.timeoutMs).toBe(220_000)
+  })
+})
+
+describe("the quality gate", () => {
+  it("runs format, lint, types, tests in order and passes", async () => {
+    const gate = setup()
+    expect(await gate.runAll(false)).toEqual({ ok: true })
+    expect(gate.commands()).toEqual([
+      `node_modules/.bin/biome check --write ${PAGE} ${FORM}`,
+      `node appx/read-files.mjs ${PAGE} ${FORM}`,
+      `node_modules/.bin/biome check ${PAGE} ${FORM}`,
+      "node_modules/.bin/tsc --noEmit -p tsconfig.json",
+      "node_modules/.bin/vitest run --passWithNoTests",
+    ])
+    expect(gate.sync).toHaveBeenCalledTimes(1)
+    expect(gate.sync).toHaveBeenCalledWith("p1", gate.files)
+    expect(gate.sync.mock.invocationCallOrder[0]).toBeLessThan(gate.exec.mock.invocationCallOrder[0])
+    expect(gate.save).not.toHaveBeenCalled()
+  })
+
+  it("runs next build only when asked, then removes .next-build and restores next-env.d.ts", async () => {
+    const gate = setup()
+    expect(await gate.runAll(true)).toEqual({ ok: true })
+    const calls = gate.exec.mock.calls.slice(5)
+    expect(calls.map((call) => call[1])).toEqual(["node", "env", "rm", "node"])
+    expect(calls[0][2][0]).toBe("-e")
+    expect(calls[1][2]).toEqual(["APPX_DIST_DIR=.next-build", "node_modules/.bin/next", "build"])
+    expect(calls[1][3]).toBe(220_000)
+    expect(calls[2][2]).toEqual(["-rf", ".next-build"])
+    expect(calls[3][2][0]).toBe("-e")
+    expect(calls[3][2]).toContain('/// <reference types="next" />\n')
+    expect(calls.reduce((sum, call) => sum + call[3], 0)).toBeLessThanOrEqual(240_000)
+  })
+
+  it("cleans up after a failed build too, and deletes a next-env.d.ts that wasn't there", async () => {
+    const gate = setup({
+      handler: (cmd, args) => {
+        if (cmd === "env") return { exitCode: 1, stdout: "", stderr: "Failed to compile app/(marketing)/page.tsx" }
+        if (cmd === "node" && args[0] === "-e" && args[1].includes("readFileSync")) return ok("null")
+      },
+    })
+    const result = await gate.step("p1", "build", { build: true })
+    expect(result).toEqual({ ok: false, step: "build", output: expect.stringContaining("Failed to compile") })
+    const calls = gate.exec.mock.calls
+    expect(calls.map((call) => call[1])).toEqual(["node", "env", "rm", "node"])
+    expect(calls[3][2][1]).toMatch(/rmSync/)
+  })
+
+  it("doesn't build when next-env.d.ts can't be read first", async () => {
+    const gate = setup({
+      handler: (cmd, args) => {
+        if (cmd === "node" && args[0] === "-e") return { exitCode: 1, stdout: "", stderr: "EACCES" }
+      },
+    })
+    const result = await gate.step("p1", "build", { build: true })
+    expect(result).toMatchObject({ ok: false, step: "build", retry: true })
+    expect(gate.exec.mock.calls.map((call) => call[1])).toEqual(["node"])
+  })
+
+  it("saves files Biome rewrote, and only those", async () => {
+    const gate = setup({
+      handler: (cmd, args) => {
+        if (cmd === "node" && args[0] === "appx/read-files.mjs") return ok(JSON.stringify({ [PAGE]: "new page", [FORM]: "old form" }))
+      },
+    })
+    expect(await gate.step("p1", "format", { build: false })).toEqual({ ok: true })
+    expect(gate.save).toHaveBeenCalledTimes(1)
+    expect(gate.save).toHaveBeenCalledWith("p1", [f(PAGE, "new page")])
+  })
+
+  it("reads back in batches, following the paths read-files.mjs left out", async () => {
+    const big = "x".repeat(40_000)
+    const files = [f(PAGE, big), f(FORM, big), f("components/booking/slot.tsx", "a")]
+    const gate = setup({
+      files,
+      handler: (cmd, args) => {
+        if (cmd !== "node" || args[0] !== "appx/read-files.mjs") return
+        const asked = args.slice(1)
+        // Pretend the script's cap left the last path out of the first call.
+        if (asked.length > 1) {
+          const [first, ...rest] = asked
+          return { exitCode: 0, stdout: JSON.stringify({ [first]: `${first}!` }), stderr: `${rest.join("\n")}\n` }
+        }
+        return ok(JSON.stringify({ [asked[0]]: `${asked[0]}!` }))
+      },
+    })
+    expect(await gate.step("p1", "format", { build: false })).toEqual({ ok: true })
+    const reads = gate.exec.mock.calls.filter((call) => call[2][0] === "appx/read-files.mjs").map((call) => call[2].slice(1))
+    for (const batch of reads) {
+      const size = batch.reduce((sum, path) => sum + (files.find((file) => file.path === path)?.content.length ?? 0), 0)
+      expect(size).toBeLessThan(60_000)
+    }
+    expect(new Set(reads.flat())).toEqual(new Set(files.map((file) => file.path)))
+    expect(gate.save).toHaveBeenCalledWith("p1", expect.arrayContaining(files.map((file) => f(file.path, `${file.path}!`))))
+    expect((gate.save.mock.calls as unknown as [string, SiteFile[]][]).flatMap((call) => call[1])).toHaveLength(3)
+  })
+
+  it("passes format and lint without running Biome when no file is the agent's", async () => {
+    const gate = setup({ files: [f("app/globals.css", ":root{}"), f("lib/site-config.ts", "x")] })
+    expect(await gate.step("p1", "format", { build: false })).toEqual({ ok: true })
+    expect(await gate.step("p1", "lint", { build: false })).toEqual({ ok: true })
+    expect(gate.exec).not.toHaveBeenCalled()
+    expect(gate.sync).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops at the first failing step with cleaned output", async () => {
+    const gate = setup({
+      secrets: ["very-secret-internal-value"],
+      handler: (cmd, args) => {
+        if (cmd === "node_modules/.bin/biome" && args[0] === "check" && args[1] !== "--write") {
+          return { exitCode: 1, stdout: `\u001b[31m${PAGE}:3:1 lint/a11y\u001b[0m`, stderr: "very-secret-internal-value" }
+        }
+      },
+    })
+    const result = await gate.runAll(false)
+    expect(result).toEqual({ ok: false, step: "lint", output: expect.stringContaining(`${PAGE}:3:1`) })
+    if (result.ok) return
+    expect(result.output).not.toMatch(/\u001b|very-secret/)
+    expect(gate.commands().some((command) => command.includes("tsc"))).toBe(false)
+  })
+
+  it("treats a timeout as a failure of that step", async () => {
+    const gate = setup({
+      handler: (cmd) => (cmd === "node_modules/.bin/tsc" ? { exitCode: 124, stdout: "", stderr: "timed out after 120s" } : undefined),
+    })
+    const result = await gate.runAll(false)
+    expect(result).toEqual({ ok: false, step: "types", output: expect.stringMatching(/timed out/i) })
+  })
+
+  it("says so when a command is missing", async () => {
+    const gate = setup({
+      handler: (cmd) => (cmd === "node_modules/.bin/vitest" ? { exitCode: 127, stdout: "", stderr: "not found" } : undefined),
+    })
+    const result = await gate.step("p1", "tests", { build: false })
+    expect(result).toEqual({ ok: false, step: "tests", output: expect.stringMatching(/wasn't found[\s\S]*not found/) })
+  })
+
+  it("reports a failed sync as one to retry, without running anything", async () => {
+    const gate = setup({ sync: false })
+    const result = await gate.step("p1", "format", { build: false })
+    expect(result).toMatchObject({ ok: false, step: "format", retry: true })
+    expect(gate.exec).not.toHaveBeenCalled()
+  })
+
+  it("reports a VM that stopped as one to retry", async () => {
+    const gate = setup()
+    gate.exec.mockRejectedValueOnce(new SiteNotRunningError())
+    const result = await gate.step("p1", "types" as GateStep, { build: false })
+    expect(result).toMatchObject({ ok: false, step: "types", retry: true })
+  })
+})
+
+describe("agentWrittenPaths", () => {
+  it("leaves out generated, template, public and non-code files", () => {
+    expect(
+      agentWrittenPaths([
+        f("app/(marketing)/page.tsx"),
+        f("app/globals.css"),
+        f("lib/site-config.ts"),
+        f("app/(marketing)/layout.tsx"),
+        f("components/booking/booking-form.tsx"),
+      ]),
+    ).toEqual(["app/(marketing)/page.tsx", "components/booking/booking-form.tsx"])
+    expect(agentWrittenPaths([f("public/logo.svg"), f("data/notes.md"), f("components/ui/button.tsx"), f("lib/backend/x.ts")])).toEqual([])
+  })
+
+  it("also leaves out every file the plan generates", () => {
+    const plan = sitePlanFixture()
+    const generated = generatedSiteFiles(plan)
+    expect(agentWrittenPaths([...generated, f(PAGE)], plan)).toEqual([PAGE])
+  })
+})
+
+describe("filesInOutput", () => {
+  it("finds the paths the output names", () => {
+    expect(filesInOutput("app/(marketing)/page.tsx:3:1 error", ["app/(marketing)/page.tsx", "components/x.tsx"])).toEqual([
+      "app/(marketing)/page.tsx",
+    ])
+  })
+
+  it("reads ./, absolute and Turbopack forms", () => {
+    const paths = [PAGE, FORM, "lib/x.ts"]
+    expect(filesInOutput(`./${PAGE}\nat /vercel/sandbox/site/${FORM}:2:3`, paths)).toEqual([PAGE, FORM])
+    expect(filesInOutput(`[project]/${FORM} [app-ssr]`, paths)).toEqual([FORM])
+  })
+
+  it("doesn't match a longer path", () => {
+    expect(filesInOutput("lib/x.tsx(1,1): error", ["lib/x.ts"])).toEqual([])
+    expect(filesInOutput("app/(marketing)/about/page.tsx", [PAGE])).toEqual([])
+    expect(filesInOutput("myapp/(marketing)/page.tsx", [PAGE])).toEqual([])
+  })
+})

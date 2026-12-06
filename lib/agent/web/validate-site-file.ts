@@ -140,6 +140,23 @@ function resolveAlias(source: string, files: Map<string, string | null>): string
   return [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`].find((path) => files.has(path)) ?? null
 }
 
+/** The files among `files` that the code's value `@/` imports resolve to, each once. Empty when the code doesn't parse. */
+export function siteImportsOf(code: string, files: Map<string, string | null>): string[] {
+  let program: Node
+  try {
+    program = parseModule(code)
+  } catch {
+    return []
+  }
+  const found = new Set<string>()
+  for (const { source, typeOnly } of importsOf(program)) {
+    if (typeOnly || !source.startsWith("@/")) continue
+    const resolved = resolveAlias(source, files)
+    if (resolved) found.add(resolved)
+  }
+  return [...found]
+}
+
 function isServerOnly(source: string, resolved: string | null): boolean {
   return source === "server-only" || source.startsWith("@/server/") || resolved === "lib/env.ts" || Boolean(resolved?.startsWith("server/"))
 }

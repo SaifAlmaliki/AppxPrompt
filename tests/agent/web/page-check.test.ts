@@ -1,0 +1,176 @@
+import { describe, expect, it, vi } from "vitest"
+
+import { createPageChecker, DEV_ERROR_LINE, pageCheckProblem, pageRelevantFiles } from "@/lib/agent/web/page-check"
+import { cleanSiteOutput, cleanToolOutput } from "@/lib/agent/web/tool-output"
+import type { SiteFile } from "@/lib/generated-site/files"
+import { type SiteExecResult, SiteNotRunningError, type SiteResponse } from "@/lib/site-sandbox/runner"
+import { DEV_LOG_PATH } from "@/site-template/appx/launch-config.mjs"
+
+const PAGE = "app/(marketing)/page.tsx"
+const ok = (stdout: string): SiteExecResult => ({ exitCode: 0, stdout, stderr: "" })
+const response = (status: number, body = "<html>"): SiteResponse => ({ status, headers: {}, body })
+
+describe("cleanToolOutput", () => {
+  it("strips ANSI codes and keys", () => {
+    expect(cleanToolOutput("\u001b[31mError\u001b[0m sk-live-abcdefghijklmnopqrstuvwx")).not.toMatch(/\u001b|sk-live-abc/)
+  })
+
+  it("keeps the last 4000 characters", () => {
+    expect(cleanToolOutput("x".repeat(5000))).toHaveLength(4000)
+    expect(cleanToolOutput(`${"a".repeat(10)}${"b".repeat(4000)}`)).toBe("b".repeat(4000))
+  })
+
+  it("never keeps half of a surrogate pair", () => {
+    const out = cleanToolOutput(`x${"😀".repeat(5)}`, 5)
+    expect(out).toBe("😀😀")
+    expect(out).not.toMatch(/^[\udc00-\udfff]/)
+  })
+
+  it("redacts each listed secret of 8 or more characters", () => {
+    const secret = "Zq8-internal_secret_value"
+    const out = cleanToolOutput(`APPX_INTERNAL_SECRET: '${secret}', short: 'abc', again ${secret}`, 4000, [secret, "abc"])
+    expect(out).not.toContain(secret)
+    expect(out.match(/\[redacted\]/g)).toHaveLength(2)
+    expect(out).toContain("'abc'")
+  })
+
+  it("redacts a secret before trimming, so no tail of it survives", () => {
+    const secret = "0123456789abcdef"
+    expect(cleanToolOutput(`${secret}tail`, 8, [secret])).toBe("ted]tail")
+  })
+
+  it("cleanSiteOutput also redacts the project's preview tokens", () => {
+    const token = `p1.7.1765000000.${"A".repeat(43)}`
+    const out = cleanSiteOutput(`cookie: appx_preview=${token}; other p2.7.1.${"B".repeat(43)}`, "p1", [])
+    expect(out).not.toContain(token)
+    expect(out).toContain("[redacted]")
+    expect(out).toContain(`p2.7.1.${"B".repeat(43)}`)
+  })
+})
+
+describe("pageCheckProblem", () => {
+  it("passes a 200 with a quiet dev log", () => {
+    expect(pageCheckProblem({ status: 200, body: "<html>" }, "", [PAGE])).toBeNull()
+  })
+
+  it("fails a non-200 status", () => {
+    expect(pageCheckProblem({ status: 500, body: "" }, "", [PAGE])).toMatch(/500/)
+  })
+
+  it("fails Next's error document", () => {
+    expect(pageCheckProblem({ status: 200, body: '<html id="__next_error__">' }, "", [PAGE])).toMatch(/error/)
+  })
+
+  it("fails a dev error that names one of the page's files", () => {
+    expect(pageCheckProblem({ status: 200, body: "<html>" }, " ⨯ ./app/(marketing)/page.tsx\nModule not found", [PAGE])).toMatch(
+      /Module not found/,
+    )
+    expect(
+      pageCheckProblem(
+        { status: 200, body: "<html>" },
+        "Error: boom\n    at /vercel/sandbox/site/components/booking/booking-form.tsx:4:9",
+        [PAGE, "components/booking/booking-form.tsx"],
+      ),
+    ).toMatch(/boom/)
+  })
+
+  it("ignores a dev error that names only another page's files", () => {
+    expect(pageCheckProblem({ status: 200, body: "<html>" }, " ⨯ ./app/(marketing)/about/page.tsx\nModule not found", [PAGE])).toBeNull()
+    expect(pageCheckProblem({ status: 200, body: "<html>" }, "Error: something unrelated", [PAGE])).toBeNull()
+  })
+
+  it("only counts error lines, not a file named in a normal line", () => {
+    expect(pageCheckProblem({ status: 200, body: "<html>" }, " ✓ Compiled ./app/(marketing)/page.tsx in 300ms", [PAGE])).toBeNull()
+    expect(DEV_ERROR_LINE.test("Type error: x")).toBe(true)
+  })
+})
+
+describe("pageRelevantFiles", () => {
+  const f = (path: string, content = ""): SiteFile => ({ path, content })
+
+  it("follows the page's @/ imports through the stored files", () => {
+    const files = [
+      f(PAGE, 'import { BookingForm } from "@/components/booking/booking-form"\nimport { Button } from "@/components/ui/button"\nexport default function P() { return null }'),
+      f("components/booking/booking-form.tsx", 'import { siteConfig } from "@/lib/site-config"\nimport type { X } from "@/lib/types"\nexport function BookingForm() { return null }'),
+      f("lib/site-config.ts", 'import { a } from "@/lib/site-config"\nexport const siteConfig = {}'),
+      f("lib/types.ts", "export type X = 1"),
+      f("app/(marketing)/about/page.tsx", "export default function A() { return null }"),
+    ]
+    expect(pageRelevantFiles(PAGE, files)).toEqual([PAGE, "components/booking/booking-form.tsx", "lib/site-config.ts"])
+  })
+
+  it("keeps the page alone when its code doesn't parse", () => {
+    expect(pageRelevantFiles(PAGE, [f(PAGE, "export default function (")])).toEqual([PAGE])
+  })
+})
+
+describe("createPageChecker", () => {
+  function fakeRunner(opts: { sizes: string[]; tail: string; response?: SiteResponse | Error }) {
+    const sizes = [...opts.sizes]
+    const exec = vi.fn(async (_projectId: string, cmd: string, _args: string[]): Promise<SiteExecResult> => {
+      if (cmd === "wc") return ok(`${sizes.shift()} ${DEV_LOG_PATH}`)
+      if (cmd === "tail") return ok(opts.tail)
+      throw new Error(`unexpected ${cmd}`)
+    })
+    const request = vi.fn(async () => {
+      if (opts.response instanceof Error) throw opts.response
+      return opts.response ?? response(200)
+    })
+    return { exec, request }
+  }
+
+  it("reads only the dev output written after the request", async () => {
+    const runner = fakeRunner({ sizes: ["120", "180"], tail: "" })
+    const check = createPageChecker(runner, () => [])
+    expect(await check("p1", "/", [PAGE])).toEqual({ ok: true })
+    expect(runner.exec.mock.calls.map((call) => [call[1], call[2]])).toEqual([
+      ["wc", ["-c", DEV_LOG_PATH]],
+      ["wc", ["-c", DEV_LOG_PATH]],
+      ["tail", ["-c", "+121", DEV_LOG_PATH]],
+    ])
+    expect(runner.request).toHaveBeenCalledWith("p1", "/")
+    expect(runner.request.mock.invocationCallOrder[0]).toBeGreaterThan(runner.exec.mock.invocationCallOrder[0])
+    expect(runner.request.mock.invocationCallOrder[0]).toBeLessThan(runner.exec.mock.invocationCallOrder[1])
+  })
+
+  it("reads the whole log when it was emptied during the request", async () => {
+    const runner = fakeRunner({ sizes: ["4000000", "90"], tail: "" })
+    await createPageChecker(runner, () => [])("p1", "/", [PAGE])
+    expect(runner.exec.mock.calls[2][2]).toEqual(["-c", "+1", DEV_LOG_PATH])
+  })
+
+  it("returns the dev error with secrets removed", async () => {
+    const secret = "internal-secret-123456"
+    const runner = fakeRunner({ sizes: ["0", "50"], tail: `\u001b[31m ⨯ ./app/(marketing)/page.tsx\u001b[0m\nError: ${secret}` })
+    const result = await createPageChecker(runner, () => [secret])("p1", "/", [PAGE])
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.problem).toContain("./app/(marketing)/page.tsx")
+    expect(result.problem).not.toContain(secret)
+    expect(result.problem).not.toContain("\u001b")
+  })
+
+  it("fails a 500 even with a quiet log", async () => {
+    const result = await createPageChecker(fakeRunner({ sizes: ["5", "5"], tail: "", response: response(500, "") }), () => [])(
+      "p1",
+      "/services",
+      [PAGE],
+    )
+    expect(result).toEqual({ ok: false, problem: expect.stringMatching(/500/) })
+  })
+
+  it("reports a VM that isn't running as one to retry", async () => {
+    const result = await createPageChecker(fakeRunner({ sizes: ["5", "5"], tail: "", response: new SiteNotRunningError() }), () => [])(
+      "p1",
+      "/",
+      [PAGE],
+    )
+    expect(result).toEqual({ ok: false, problem: expect.any(String), retry: true })
+  })
+
+  it("treats a missing log as empty", async () => {
+    const exec = vi.fn(async (): Promise<SiteExecResult> => ({ exitCode: 1, stdout: "", stderr: "No such file" }))
+    const request = vi.fn(async () => response(200))
+    expect(await createPageChecker({ exec, request }, () => [])("p1", "/", [PAGE])).toEqual({ ok: true })
+  })
+})
