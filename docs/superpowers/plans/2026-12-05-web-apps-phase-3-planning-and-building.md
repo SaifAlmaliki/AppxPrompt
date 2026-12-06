@@ -182,8 +182,9 @@ git commit -m "feat(web): site pages and build state tables, page events"
 
 **Files:**
 - Create: `lib/agent/web/site-plan.ts`
-- Modify: `lib/site-protocol.ts` (`PAGE_PATH`, `RESERVED_PAGE_SEGMENTS`)
-- Test: `tests/agent/web/site-plan.test.ts`
+- Modify: `lib/site-protocol.ts` (`PAGE_PATH`, `RESERVED_PAGE_SEGMENTS`, `SiteContact`, `SitePlan.contact`)
+- Modify: `lib/generated-site/generate/shell.ts` (Phase 2's: `siteConfig.contact` and the footer's `contact`, and public `app` pages in the sitemap)
+- Test: `tests/agent/web/site-plan.test.ts`, `tests/generated-site/shell.test.ts`
 
 **Interfaces:**
 - Consumes: `DIRECTION_IDS`, `DESIGN_DIRECTIONS` (Phase 2), `slugify` from `lib/agent/changes.ts` (imported, not edited), `PAGE_KINDS`, `PAGE_ACCESS`.
@@ -193,7 +194,9 @@ git commit -m "feat(web): site pages and build state tables, page events"
     - `design: { direction: z.enum(DIRECTION_IDS), themeId: z.string() }`
     - `pages: { id, name, path, purpose, keyElements: string[], kind: z.enum(PAGE_KINDS), access: z.enum(PAGE_ACCESS) }[]`
     - `navigation: { header: { label, path }[], footer: { label, path }[], signIn: boolean }`
+    - `contact: { address: string | null, phone: string | null, email: string | null, hours: string[] }`: the business's own details, only as the owner gave them (nullable rather than optional, as `planSchema` does for tool arguments)
     - `confidence: number`, `openDecisions: string[]`
+  - In `lib/site-protocol.ts`: `type SiteContact = { address?: string; phone?: string; email?: string; hours?: string[] }` (the shape of Phase 2's `SiteFooter` `contact` prop) and `SitePlan.contact?: SiteContact`.
   - `type SitePlanInput = z.infer<typeof sitePlanSchema>`
   - In `lib/site-protocol.ts` (client-safe, because `site-plan.ts` imports `db` and Task 13's browser code needs the path rule):
     - `PAGE_PATH = /^\/(?:[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,2})?$/`
@@ -208,7 +211,11 @@ git commit -m "feat(web): site pages and build state tables, page events"
     - page ids are slugified and unique (as mobile does)
     - an unknown `themeId` falls back to the direction's first theme, and `design.mode` comes from the chosen theme
     - the plan is saved with `collections: []`, `components: []`, `serverRoutes: []`, `locale: opts.locale`, and without `confidence` or `openDecisions`
+    - `contact` keeps only the fields that are non-empty once trimmed (address at most 200 characters, phone 40, email 254, at most 7 hours lines of 80). An `email` without exactly one `@` and a dot after it is dropped. With nothing left, `contact` is unset.
   - `mergeSitePlan(projectId: string, changes: Partial<SitePlan>): Promise<SitePlan>`, which uses the same `||` jsonb merge as `mergePlan`
+- Changes (Phase 2's `shell.ts`):
+  - **Contact details.** `siteConfigFile` writes `contact` (only the set fields, through `literal`) when `plan.contact` has any. The root group layouts pass `contact={siteConfig.contact}` to `SiteFooter` only then, so the footer shows the address, phone, email and hours from the plan, and pages read them from `siteConfig.contact` instead of retyping them.
+  - **Sitemap decision.** `sitemapPaths` lists every `public` page without a `[param]`, `marketing` or `app` (a public booking or shop page is a page people search for). `signed-in` and `owner` pages stay out, and robots still disallows them.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -228,6 +235,15 @@ expect(normalizeSitePlan(input({ adminInHeader: true }), opts)).toMatch(/owner/)
 expect(normalizeSitePlan(input({ marketingSignedIn: true }), opts)).toMatch(/public/)
 expect((normalizeSitePlan(input({ themeId: "nope" }), opts) as SitePlan).design.themeId).toBe(DESIGN_DIRECTIONS["calm-clinical"].themes[0].id)
 expect((normalizeSitePlan(input({ ids: ["Home", "home"] }), opts) as SitePlan).pages.map((p) => p.id)).toEqual(["home", "home-2", "book"])
+expect((normalizeSitePlan(input({ contact: { address: " 12 Shore St ", phone: "", email: "not-an-email", hours: ["Mon–Fri 8–6"] } }), opts) as SitePlan).contact)
+  .toEqual({ address: "12 Shore St", hours: ["Mon–Fri 8–6"] })
+expect(normalizeSitePlan(input({ contact: { address: null, phone: null, email: null, hours: [] } }), opts)).not.toHaveProperty("contact")
+// shell.test.ts (Phase 2's)
+expect(config({ ...plan, contact: { phone: "0131 496 0000" } }).contact).toEqual({ phone: "0131 496 0000" })
+expect(render(withContact, "app/(marketing)/layout.tsx", { children: "x" }).recorded.footer.contact).toEqual({ phone: "0131 496 0000" })
+expect(render(plan, "app/(marketing)/layout.tsx", { children: "x" }).recorded.footer).not.toHaveProperty("contact") // no contact in the plan
+expect(sitemapOf({ ...plan, pages: [...plan.pages, { ...page, path: "/shop", kind: "app", access: "public" }] })).toContain("/shop")
+expect(sitemapOf({ ...plan, pages: [...plan.pages, { ...page, path: "/account", kind: "app", access: "signed-in" }] })).not.toContain("/account")
 ```
 
 - [ ] **Step 2: Run to verify it fails.** Expected: FAIL.
@@ -236,8 +252,8 @@ expect((normalizeSitePlan(input({ ids: ["Home", "home"] }), opts) as SitePlan).p
 - [ ] **Step 5: Commit**
 
 ```bash
-git add lib/agent/web/site-plan.ts lib/site-protocol.ts tests/agent/web/site-plan.test.ts
-git commit -m "feat(web): site plan schema and rules for pages, paths and navigation"
+git add lib/agent/web/site-plan.ts lib/site-protocol.ts lib/generated-site/generate/shell.ts tests/agent/web/site-plan.test.ts tests/generated-site/shell.test.ts
+git commit -m "feat(web): site plan schema and rules for pages, paths, navigation and contact details"
 ```
 
 ---
@@ -295,6 +311,7 @@ git commit -m "feat(web): pages cost and count like screens; site build allowanc
 **Files:**
 - Create: `lib/agent/web/content-rules.ts`
 - Create: `lib/agent/web/instructions.ts`
+- Modify: `lib/generated-site/sample-site.ts` (export `STAND_IN_NOTE`; nothing else)
 - Test: `tests/agent/web/instructions.test.ts`
 
 Read before writing the builders' rules (they teach the model current Next.js):
@@ -344,7 +361,7 @@ Read before writing the builders' rules (they teach the model current Next.js):
     - SEO basics, responsive layouts, accessibility.
     - Pages: kinds, access, paths, `PLANS[plan].maxScreens` pages including account and admin pages, and the cost at 10 credits each.
     - Navigation; picking a direction from `DESIGN_DIRECTIONS` (with each direction's name, description, `suitedTo` and two font families) and one of its five themes.
-    - Real business content (ask for or infer the name, services, prices, location and tone).
+    - Real business content (ask for or infer the name, services, prices, location and tone). The address, phone, email and opening hours go in `contact` only as the owner gave them, never invented.
     - `BANNED_PHRASES`, `BANNED_LOOKS`.
     - Writing in `state.locale`.
     - Data that spans other people's records goes through server routes (later) and is never `shared`.
@@ -362,6 +379,10 @@ Read before writing the builders' rules (they teach the model current Next.js):
     - Named exports for components, a default export for pages; strict TypeScript, no `any`.
     - Imports only from the allowed packages and existing `@/` modules; never import `lib/env.ts` or `server/` from a client component.
     - Code must pass `biome check` and `tsc --noEmit`.
+    - **Nothing from the sample site carries over.** The sample clinic's quotes, people (names, roles, photos), credentials and qualifications, address, phone, email and prices are stand-ins (`lib/generated-site/sample-copy.ts` says so) and never appear in a real site. Contact details come from `siteConfig.contact`. Where the owner hasn't given a detail, the page leaves it out and doesn't invent one.
+    - **Testimonials only with real quotes.** `Testimonials` is used only with quotes the owner supplied, in the plan or the chat, attributed as they gave them. Otherwise the section is omitted, with no stand-in quotes or "what our clients say" placeholder. The same goes for `Team` without real people.
+    - A page that holds copy the model wrote in place of the owner's (a service description, an FAQ answer) keeps Phase 2's stand-in note (`STAND_IN_NOTE` in `sample-site.ts`, "Sample content: … is a stand-in. Replace each with the business's own, or remove the section.") above its copy, so whoever edits it next knows.
+    - A `signed-in` page exports `metadata` with `robots: { index: false, follow: false }` (the `(admin)` layout already does this for owner pages).
     - Reply with only the file.
   - **Review:** score the code against `REVIEW_RUBRIC` and answer JSON `{ "fixes": string[] }` with at most 6 concrete, code-level fixes, or `[]`.
   - **Fix:** rewrite the complete file so the given error goes away, keeping everything else.
@@ -384,6 +405,10 @@ for (const s of [SITE_COMPONENT_INSTRUCTIONS, SITE_PAGE_INSTRUCTIONS]) {
   for (const must of ['"use client"', "next/link", "next/image", "lib/site-config.ts", "lib/env.ts", "components/ui", "biome check", "focus-visible"]) expect(s).toContain(must)
 }
 expect(SITE_PAGE_INSTRUCTIONS).toContain("openGraph")
+for (const must of ["Testimonials", "quotes the owner supplied", "omitted", STAND_IN_NOTE, "siteConfig.contact", "index: false"]) expect(SITE_PAGE_INSTRUCTIONS).toContain(must) // STAND_IN_NOTE exported from sample-site.ts and interpolated, not retyped
+expect(SITE_PAGE_INSTRUCTIONS).toMatch(/never appear in a real site/)
+expect(sitePagePrompt({ plan, page: plan.pages[1], components: [], styleReference: null })).not.toMatch(/Example Lane|EX0 0EX/) // no sample-site copy reaches the prompt
+expect(webPlannerInstructions(state({ plan: null }))).toMatch(/never invented/)
 expect(SITE_REVIEW_INSTRUCTIONS).toContain('"fixes"')
 expect(sitePagePrompt({ plan, page: plan.pages[1], components: [], styleReference: null })).toContain(plan.pages[1].path)
 ```
@@ -394,7 +419,7 @@ expect(sitePagePrompt({ plan, page: plan.pages[1], components: [], styleReferenc
 - [ ] **Step 5: Commit**
 
 ```bash
-git add lib/agent/web/content-rules.ts lib/agent/web/instructions.ts tests/agent/web/instructions.test.ts
+git add lib/agent/web/content-rules.ts lib/agent/web/instructions.ts lib/generated-site/sample-site.ts tests/agent/web/instructions.test.ts
 git commit -m "feat(web): web planner and site builder instructions"
 ```
 
@@ -534,7 +559,7 @@ git commit -m "feat(web): agent route, builds and worker branch once for website
 - Test: `tests/agent/web/validate-site-file.test.ts`
 
 **Interfaces:**
-- Consumes: `GENERATED_SITE_PATHS`, `generatedSiteFiles`, `TEMPLATE_OWNED`, `isSafeSitePath`, `SITE_ALLOWED_PACKAGES`, `SECTION_LIBRARY`, `UI_KIT`, `pageFilePath`, `siteComponentPath`, `BANNED_PHRASES`. Parse with `@babel/parser` (`jsx`, `typescript`) and walk the AST with a recursive visitor, as `lib/element-source.ts` does.
+- Consumes: `GENERATED_SITE_PATHS`, `generatedSiteFiles`, `TEMPLATE_OWNED`, `isSafeSitePath`, `SITE_ALLOWED_PACKAGES`, `SECTION_LIBRARY`, `UI_KIT`, `pageFilePath`, `siteComponentPath`, `BANNED_PHRASES`, and Phase 2's `literalColorProblems`, `physicalClassProblems` and `bannedLookProblems` from `lib/generated-site/token-check.ts` (imported, not re-implemented). Parse with `@babel/parser` (`jsx`, `typescript`) and walk the AST with a recursive visitor, as `lib/element-source.ts` does.
 - Produces:
   - `SITE_TOOLING_PACKAGES: readonly string[]`: the dev tools in `site-template/package.json` (Biome, TypeScript, Vitest, `@types/*`, Tailwind's build packages). These can't be imported, except `vitest` in `*.test.ts`.
   - `SITE_UI_KIT_FILES: readonly string[]`: every file in `site-template/components/ui/`, kept equal to the directory by a test.
@@ -543,6 +568,7 @@ git commit -m "feat(web): agent route, builds and worker branch once for website
   - `packageOf(source: string): string`, e.g. `"next/link"` → `"next"`, `"@radix-ui/react-slot/x"` → `"@radix-ui/react-slot"`
   - `siteFileCheck(file: SiteFile, ctx: { plan: SitePlan; existing: SiteFile[] }): { fatal: string[]; style: string[] }`
   - `siteFileProblems(file, ctx): string[]` = `[...fatal, ...style]` (the contract signature)
+  - `scannedForTokens(path: string): boolean`: whether a whole-tree token scan reads the file (false for `lib/site-config.ts`, `lib/backend/seed*` and `lib/schemas/**`)
 - **Fatal** (the file is never saved):
   - the path isn't the agent's (`siteFileKind === null`, or the path is generated, which covers the layout shell, or template-owned)
   - it doesn't parse
@@ -553,7 +579,11 @@ git commit -m "feat(web): agent route, builds and worker branch once for website
   - a relative import
   - a `"use client"` file that imports `server-only`, `@/server/…` or `@/lib/env`
 - **Style** (one rewrite, then passed on to the design review):
-  - **Literal colours:** hex, `rgb(`, `hsl(`, `oklch(`, or a Tailwind palette class such as `bg-blue-500`, `text-white`, `from-violet-400`, `bg-[#…]`.
+  - **Where the token checks look.** `literalColorProblems`, `physicalClassProblems` and `bannedLookProblems` run only on class and style text: string and template-literal values of `className` and `style` JSX attributes, and the string arguments of `cn(`, `clsx(` and `cva(`. They never run on prose, so a page saying "call #123" or "the left entrance" passes. When a whole tree is scanned (Task 10's gate summary, the design review's problems), the generated data files `lib/site-config.ts`, `lib/backend/seed*` and `lib/schemas/**` are skipped, because their copy and sample records aren't classes. Each hit reads "<line>: <match>", as `token-check.ts` reports it.
+  - **Literal colours** (`literalColorProblems`): hex, `rgb(`, `hsl(`, `oklch(`, or a Tailwind palette class such as `bg-blue-500`, `text-white`, `from-violet-400`, `bg-[#…]`.
+  - **Physical sides, which break the Arabic (RTL) layout** (`physicalClassProblems`): `ml-`/`mr-`/`pl-`/`pr-`, `left-`/`right-`, `text-left`/`text-right`, `rounded-l`/`-r`, `border-l`/`-r`, `space-x-`, `divide-x`, `float-left`/`-right`. The sentence names the logical class to use (`ms-`, `me-`, `ps-`, `pe-`, `start-`, `end-`, `text-start`, `rounded-s`, `border-s`, `gap-x-`).
+  - **Pricing badge.** A `Pricing` whose `tiers` has `highlighted: true` (in the JSX or in a `const` in the same file) without a `highlightLabel` prop ("A highlighted tier needs highlightLabel, such as "Most popular", or no badge shows."). Phase 2's `SECTION_LIBRARY` entry says the same.
+  - **Search indexing.** A page whose plan access is `signed-in` and whose `metadata` lacks `robots: { index: false, follow: false }`.
   - **Fonts:** `font-[…]`, `fontFamily`, or a `next/font` import.
   - **Headings:** a page with zero or several `h1`s (a library hero counts as its `h1`), a skipped heading level in source order, or a component with an `h1`.
   - **Images:** an `img` or `Image` without `alt`.
@@ -564,7 +594,7 @@ git commit -m "feat(web): agent route, builds and worker branch once for website
     - `outline-none` without a `focus-visible:` class in the same `className`
     - a `button`, `a` or `Link` whose `className` has `h-N` with N < 11 and no `min-h-11`
   - **Fixed widths:** a `w-[Npx]`/`min-w-[Npx]` with N > 360, or `w-N` with N ≥ 96, without a breakpoint prefix; `style` widths over 360.
-  - **Banned looks and copy:** `backdrop-blur`; emoji (`\p{Extended_Pictographic}`) in JSX text; any of `BANNED_PHRASES` (case-insensitive).
+  - **Banned looks and copy:** `bannedLookProblems` (`backdrop-blur`, gradients, gradient text, fixed widths over 360 px); emoji (`\p{Extended_Pictographic}`) in JSX text; any of `BANNED_PHRASES` (case-insensitive).
   - **Types:** `: any`, `as any` or `<any>`.
 
 - [ ] **Step 1: Write the failing tests** (small fixtures built from `sitePlanFixture()`)
@@ -589,6 +619,20 @@ expect(siteFileCheck(page(`<div className="w-[720px]" />`), ctx).style.join()).t
 expect(siteFileCheck(page(`<div className="md:w-[720px]" />`), ctx).style).toEqual([])
 expect(siteFileCheck(page(`<p>Unlock your potential 🚀</p>`), ctx).style).toHaveLength(2)
 expect(siteFileCheck(page(`<div className="backdrop-blur-md" />`), ctx).style.join()).toMatch(/glass/)
+expect(siteFileCheck(page(`<div className="ml-4 text-left" />`), ctx).style.join()).toMatch(/ms-4/)        // RTL: physical sides
+expect(siteFileCheck(page(`<div className={cn("pr-2", x)} />`), ctx).style.join()).toMatch(/pe-/)
+expect(siteFileCheck(page(`<p>Call #123, the left entrance, bg-blue-500 in our brochure</p>`), ctx).style).toEqual([]) // prose isn't checked
+expect(siteFileCheck(page(`<Pricing title="Plans" tiers={[{ ...tier, highlighted: true }]} />`), ctx).style.join()).toMatch(/highlightLabel/)
+expect(siteFileCheck(page(`<Pricing title="Plans" highlightLabel="Most popular" tiers={[{ ...tier, highlighted: true }]} />`), ctx).style).toEqual([])
+expect(siteFileCheck(signedInPage(`export const metadata = { title: "Account" }`), ctx).style.join()).toMatch(/index: false/)
+expect(siteFileCheck(signedInPage(`export const metadata = { title: "Account", robots: { index: false, follow: false } }`), ctx).style).toEqual([])
+```
+
+Add `scannedForTokens(path: string): boolean` (false for `lib/site-config.ts`, `lib/backend/seed*` and `lib/schemas/**`) and test it with those three paths and one page:
+
+```ts
+for (const p of ["lib/site-config.ts", "lib/backend/seed.ts", "lib/schemas/booking.ts"]) expect(scannedForTokens(p)).toBe(false)
+expect(scannedForTokens("app/(marketing)/page.tsx")).toBe(true)
 expect(packageOf("@radix-ui/react-slot/dist")).toBe("@radix-ui/react-slot")
 expect([...SITE_UI_KIT_FILES].sort()).toEqual(readdirSync("site-template/components/ui").map((f) => `components/ui/${f}`).sort())
 ```
@@ -670,6 +714,7 @@ export class SiteNotRunningError extends Error {}
 - `openForBuild`:
   - Running and healthy → `"running"`. When `deadline − now < extendWhenMs`, extend by `extendByMs`, charged only to the project's build usage (`addBuildUsage`), and skip the extension once that is over `PLANS[userPlan].siteBuildDailyMs`.
   - Not running → `claimStart`. On losing the claim, return `"starting"`. At the platform ceiling, release the claim and return `"starting"`. Charge `sessionMs` to build usage; over the allowance, refund, release and return `"unavailable"`. Otherwise start exactly as `open` does (same self-check and refusal rules) and return `"starting"`.
+- **Fresh hosts at every start.** `open` and `openForBuild` both write `lib/site-hosts.json` from `siteHostsFile()`, built from the current AppxPrompt env, into the files they hand the VM, over the stored copy, before the launcher starts. It's also put back into `site_files` when it differs. The stored copy may come from an earlier `NEXT_PUBLIC_APP_URL` or ImageKit endpoint, and the CSP, `connect-src` and `images.remotePatterns` are built from it. Phase 6 does the same at publish, with loopback hosts refused.
   - `webProjectsEnabled()` off → `"unavailable"`.
 - `request`:
   - Throws `TypeError` unless `path` starts with exactly one `/` and has no `\` or control characters.
@@ -698,6 +743,7 @@ it("request sends this project's internal header and preview cookie and does not
 it("request throws SiteNotRunningError with no VM", ...)
 it("exec runs in the site folder and caps output", ...)   // cwd "/vercel/sandbox/site"; stdout length ≤ 64_000
 it("exec reports a timeout as exit code 124", ...)
+it("writes lib/site-hosts.json from the current env at every start", ...) // stored {"frameAncestors":["https://old.example"]}, NEXT_PUBLIC_APP_URL https://appxprompt.com → the files written to the VM before the launcher hold frameAncestors ["https://appxprompt.com"]; site_files updated once; same for open and openForBuild
 // launch-config.test.ts
 expect(DEV_LOG_PATH).toBe("/tmp/appx-dev.log")
 ```
@@ -790,15 +836,18 @@ git commit -m "feat(web): per-page render check and the Biome, tsc and Vitest qu
 
 **Files:**
 - Create: `lib/agent/web/writers.ts`
-- Test: `tests/agent/web/writers.test.ts`
+- Modify: `lib/generated-site/generate/data.ts` (Phase 2's `checkSiteCollections` gains `RESERVED_TYPE_NAMES`)
+- Test: `tests/agent/web/writers.test.ts`, `tests/generated-site/data.test.ts`
 
 **Interfaces:**
-- Consumes: the instructions and prompts (Task 4), `siteFileCheck` (Task 7), `visibleCode` from `lib/agent/validate-screen.ts` (imported only), `BUILDER_MODEL`, `fillGeneratedImages` and `hasGeneratedImages` from `lib/imagekit`.
+- Consumes: the instructions and prompts (Task 4), `siteFileCheck` (Task 7), `checkSiteCollections` and `SitePlanError` (Phase 2), `visibleCode` from `lib/agent/validate-screen.ts` (imported only), `BUILDER_MODEL`, `fillGeneratedImages` and `hasGeneratedImages` from `lib/imagekit`.
 - Produces:
   - `generateSiteFoundation(plan: SitePlan, opts: { signal?: AbortSignal }): Promise<{ collections: DataCollection[]; components: SiteComponent[] }>`:
     - two attempts, falling back to `{ collections: [], components: [] }`
-    - collections normalised with the mobile rules (identifier names, no `id`/`createdAt`/`updatedAt` fields, references only to known collections, string item ids)
+    - collections normalised with the mobile rules (identifier names, references only to known collections, string item ids)
+    - **refused, not quietly fixed:** a field named `id`, `createdAt` or `updatedAt` (the document fields every record already has), a field named after an `Object.prototype` member (`__proto__`, `constructor`, `toString`, `hasOwnProperty`, `valueOf` and the rest of Phase 2's `OBJECT_MEMBERS`), or a type name in `RESERVED_TYPE_NAMES`. The normalised collections go through `checkSiteCollections`. A `SitePlanError` makes the attempt bad, and the second attempt's prompt quotes its message ("Your last answer was refused: Collection "bookings": the field "constructor" needs another name…"), so the model fixes that one thing.
     - components: at most 6, PascalCase names, kebab-case `feature`, unique names
+  - `RESERVED_TYPE_NAMES` (in `data.ts`, refused by `checkSiteCollections` for `typeName` and for `New<typeName>`): the names `lib/backend/types.ts` and `lib/types.ts` export (`Document`, `NewDocument`, `Collection`, `KeyValueStore`, `StoredFile`, `FileStorage`, `AuthUser`, `Auth`, `BackendProvider`, `BackendError`, `CollectionName`, `CollectionRecords`), and TypeScript and DOM globals a page uses (`Record`, `Partial`, `Required`, `Readonly`, `Pick`, `Omit`, `Array`, `Object`, `String`, `Number`, `Boolean`, `Date`, `Error`, `Map`, `Set`, `Promise`, `File`, `Blob`, `Image`, `Request`, `Response`, `Headers`, `URL`, `Event`, `Node`, `Element`, `Text`, `Comment`, `Location`, `History`, `Storage`, `Notification`, `Metadata`). The message: "the type name "Document" is already used by the site's code; call it something like "ClinicDocument"".
   - `type WriteInput = { prompt: string; path: string; ctx: { plan: SitePlan; existing: SiteFile[] }; signal: AbortSignal; onDelta(delta: string): void; onRewrite?(): void }`
   - `writeSiteFile(kind: "component" | "page", input: WriteInput): Promise<{ code: string; style: string[] } | { failed: string[] }>`:
     1. Streams the visible code through `onDelta`.
@@ -812,6 +861,13 @@ git commit -m "feat(web): per-page render check and the Biome, tsc and Vitest qu
 
 ```ts
 it("falls back to empty collections and components after two bad answers", ...)
+it.each(["id", "createdAt", "updatedAt", "__proto__", "constructor", "toString", "hasOwnProperty"])("refuses the field name %s and says why on the second attempt", ...)
+  // first answer has bookings.fields [{ name: <it>, type: "string" }] → second run's input contains `Collection "bookings"` and the field name; second answer valid → its collections returned
+it.each(["Document", "Record", "Date", "File", "Response", "AuthUser"])("refuses the type name %s", ...) // both answers use it → { collections: [], components: [] }; the second prompt names it
+// data.test.ts (Phase 2's)
+for (const typeName of ["Document", "Record", "Date", "File"]) expect(() => checkSiteCollections([{ ...bookings, typeName }])).toThrow(/already used by the site's code/)
+expect(() => checkSiteCollections([{ ...bookings, typeName: "Document2" }])).not.toThrow()
+expect(() => checkSiteCollections([{ ...bookings, typeName: "Collection" }])).toThrow(SitePlanError)   // a lib/backend export
 it("drops components with non-PascalCase names and keeps six at most", ...)
 it("rewrites once when the file has problems and returns the remaining style problems", ...) // run called twice; result.style has the leftover
 it("fails a page whose rewrite still imports a forbidden package", ...)                      // { failed: [/left-pad/] }
@@ -826,7 +882,7 @@ it("keeps at most six review fixes", ...)
 - [ ] **Step 5: Commit**
 
 ```bash
-git add lib/agent/web/writers.ts tests/agent/web/writers.test.ts
+git add lib/agent/web/writers.ts lib/generated-site/generate/data.ts tests/agent/web/writers.test.ts tests/generated-site/data.test.ts
 git commit -m "feat(web): foundation, component, page, fix and review writers"
 ```
 

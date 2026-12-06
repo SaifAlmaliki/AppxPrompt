@@ -57,6 +57,8 @@ Folded into the contract on 2026-12-05. Specific to this plan's internals:
 
    Tests in Tasks 3 and 9.
 5. **A signed-in person who only has the old `appxprompt_session` cookie.** During the migration window they stay signed in and are moved to `__Host-appxprompt_session`. After it, they're shown as signed out with no error, and the old cookie is cleared. Test in Task 1.
+6. **A stale or local `lib/site-hosts.json`.** The stored file was written when the site was generated, maybe by a local AppxPrompt (`NEXT_PUBLIC_APP_URL=http://localhost:3000`) or before an ImageKit or app address change. A publish regenerates it from the current AppxPrompt env and never ships a loopback (`http://localhost`, `http://127.0.0.1`) frame-ancestor or connect host. Test in Task 6.
+7. **A site name or tagline the share image's default font can't draw** (emoji, CJK, Arabic on an English site): the `next/og` image falls back to the colour-only layout Phase 2 uses for Arabic sites, instead of boxes. Test in Task 6.
 
 ## Copy (both message files, identical key paths)
 
@@ -507,7 +509,9 @@ git commit -m "feat(web): Vercel client for the customer sites team"
 - Create: `lib/generated-site/template-files.ts` (the name Phase 8 requires)
 - Create: `lib/publish/site/bundle.ts`
 - Modify: `next.config.ts` (`outputFileTracingIncludes` / `outputFileTracingExcludes` for the site publish route)
-- Test: `tests/publish/site/bundle.test.ts`
+- Modify: `lib/generated-site/generate/server.ts` (`siteHostsFile` gains `{ publish?: boolean }`)
+- Modify: `lib/generated-site/generate/shell.ts` (`openGraphImage`: the colour-only fallback for text the default font can't draw)
+- Test: `tests/publish/site/bundle.test.ts`, `tests/generated-site/server-files.test.ts`, `tests/generated-site/shell.test.ts`
 
 **Interfaces:**
 - Consumes: `SiteFile`, `isSafeSitePath` (Phase 1), `SitePlan` (Phase 2).
@@ -529,8 +533,12 @@ git commit -m "feat(web): Vercel client for the customer sites team"
     4. Throw `stamp` if any content contains `data-af-source`.
     5. For each `.ts`, `.tsx`, `.js` or `.mjs`, resolve every `import … from "x"`, `export … from "x"` and `import("x")` specifier: `@/a/b` → `a/b`, relative ones against the file's folder. Throw `preview-import` if one lands under `appx/` or on `proxy`.
     6. When `opts.badge`, add `BADGE_PATH` and inject it into `app/layout.tsx` as shown below.
+    7. Replace `lib/site-hosts.json` with `siteHostsFile(plan.backend, { publish: true })`, built from the current AppxPrompt env at publish time and never the stored copy. With `publish: true`, the loopback origins Phase 2 adds for a local AppxPrompt (`localHttpOrigin`) are left out. If any `http:` origin or a `localhost`/`127.0.0.1`/`[::1]` host is still in `frameAncestors`, `connect` or `images`, it throws `PublishBundleError` with reason `"loopback-host"`. Publishing from a local AppxPrompt therefore fails with a plain error instead of shipping a site that a local page may frame.
 
     The output is sorted by path.
+- `PublishBundleError.reason` gains `"loopback-host"`.
+- Share image (`openGraphImage` in Phase 2's `shell.ts`): `next/og`'s default font draws Latin text only. When `siteName` or `tagline` has a character outside `/^[\p{Script=Latin}\p{Script=Common}]*$/u` minus emoji (`\p{Extended_Pictographic}`), for example CJK, Arabic, Hebrew or an emoji, the image uses Phase 2's colour-only layout (today chosen only for `locale === "ar"`), whatever the locale. Loading a font file into `ImageResponse` is left for later; it would need a font per script in the bundle.
+- Preview start (Phase 3, Task 9) does the same regeneration with `publish` off, so the preview always has the current hosts.
 - Badge component: a server component `export function AppxBadge()` rendering one `<a href="<NEXT_PUBLIC_APP_URL or https://appxprompt.com>/?ref=badge" target="_blank" rel="noopener">`. It uses inline `style` only: `position: "fixed"`, `insetBlockEnd: 16`, `insetInlineEnd: 16`, `zIndex: 2147483000`, `minHeight: 28`, padding `6px 12px`, radius 999, `background: "#111"`, `color: "#fff"`, `font: "500 12px/1.2 system-ui, sans-serif"`, `textDecoration: "none"`. The text is `BADGE_TEXT[plan.locale]`, written with `JSON.stringify`, and the link carries `lang` and `dir` for that locale.
 - Injection algorithm (the tests don't determine it):
 
@@ -563,6 +571,22 @@ expect(() => publishFiles(SITE_PLAN, [{ path: "app/layout.tsx", content: "export
 expect(() => publishFiles(SITE_PLAN, [layout, { path: "app/page.tsx", content: '<p data-af-source="app/page.tsx:1:p" />' }], { badge: false })).toThrow(/stamp/)
 expect(() => publishFiles(SITE_PLAN, [layout, { path: "app/x.tsx", content: 'import { Inspector } from "@/appx/inspector"' }], { badge: false })).toThrow(/preview-import/)
 expect(() => publishFiles(SITE_PLAN, [layout, { path: "components/y.tsx", content: 'export * from "../appx/preview-auth"' }], { badge: false })).toThrow(/preview-import/)
+it("regenerates lib/site-hosts.json from the current env, without loopback hosts", () => {
+  vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://appxprompt.com")
+  const stale = { path: "lib/site-hosts.json", content: '{"connect":["http://localhost:3000"],"frameAncestors":["http://localhost:3000"],"images":[]}\n' }
+  const hosts = JSON.parse(publishFiles(SITE_PLAN, [layout, stale], { badge: false, template }).find((f) => f.path === "lib/site-hosts.json")!.content)
+  expect(hosts.frameAncestors).toEqual(["https://appxprompt.com"]); expect(JSON.stringify(hosts)).not.toMatch(/localhost|127\.0\.0\.1/)
+})
+it("refuses to publish from a local AppxPrompt", () => {
+  vi.stubEnv("NEXT_PUBLIC_APP_URL", "http://localhost:3000")
+  expect(JSON.parse(siteHostsFile(null, { publish: true })).frameAncestors).toEqual([])
+  expect(JSON.parse(siteHostsFile(null)).frameAncestors).toEqual(["http://localhost:3000"])   // the preview keeps Phase 2's local frame-ancestor
+})
+it.each(["Café 🌿", "鍼灸院", "عيادة", "שלום"])("draws the share image without text for %s", (siteName) => {
+  const og = generatedSiteFiles({ ...SITE_PLAN, siteName }).find((f) => f.path === "app/opengraph-image.tsx")!.content
+  expect(og).not.toContain("{siteConfig.name}")                                            // the colour-only layout
+})
+expect(generatedSiteFiles({ ...SITE_PLAN, siteName: "Harbour Physio" }).find((f) => f.path === "app/opengraph-image.tsx")!.content).toContain("{siteConfig.name}")
 it("bundles the real template with the sample site and the generated files", () => {
   const files = publishFiles(SITE_PLAN, [...generatedSiteFiles(SITE_PLAN), ...sampleSiteFiles("Physio Clinic")], { badge: true }) // no template option: the real one
   for (const p of ["package.json", "package-lock.json", "next.config.ts", "tsconfig.json"]) expect(files.some((f) => f.path === p)).toBe(true)
@@ -583,8 +607,8 @@ it("bundles the real template with the sample site and the generated files", () 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add lib/generated-site/template-files.ts lib/publish/site/bundle.ts next.config.ts tests/publish/site
-git commit -m "feat(web): clean production bundle for published sites, with the injected badge"
+git add lib/generated-site lib/publish/site/bundle.ts next.config.ts tests/publish/site tests/generated-site
+git commit -m "feat(web): clean production bundle for published sites, with the injected badge, fresh hosts and a share image every name can use"
 ```
 
 ---

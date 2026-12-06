@@ -469,7 +469,8 @@ git commit -m "feat(web): click-to-edit text, images and Tailwind classes in the
 - Modify: `app/api/projects/[projectId]/images/route.ts` (remove the `mobileOnly` call only)
 - Modify: `tests/web-projects/guard.test.ts` (`images` leaves `MOBILE_ONLY_ROUTES`)
 - Modify: `components/workspace/site/site-element-editor.tsx`, `hooks/use-site-inline-editor.ts` (`changeImage`)
-- Test: `tests/web-projects/site-images.test.ts`
+- Modify: `site-template/components/sections/hero-split.tsx`, `pricing.tsx`, `service-list.tsx` (layout fixes carried from Phase 2's review, below)
+- Test: `tests/web-projects/site-images.test.ts`, `site-template/appx/tests/sections-*.test.tsx`, `tests/generated-site/sections.test.ts`
 
 **Interfaces:**
 - Consumes: `POST /api/projects/[projectId]/images` unchanged (upload, generate, transform; 1 credit per AI image, refunded on failure); `isImageKitEnabled` for `imageTools`.
@@ -478,10 +479,20 @@ git commit -m "feat(web): click-to-edit text, images and Tailwind classes in the
   - It posts to the images route and then applies `{ source, src: url }` as a normal edit.
   - The result goes to the element it started on, and is refused with `t("screenChanged")` when that file's base changed meanwhile, as mobile does.
   - An image field also edits `alt` (required non-empty, `dir="auto"`).
+- Section fixes (Phase 2's review; click-to-edit adds and removes images, which shows the first):
+  - **HeroSplit without an image** drops its accent slab (the `absolute … bg-accent` block behind the photo) and the `me-3 mb-3 md:me-5 md:mb-5` offset it needed. A placeholder sits flush in its column, and only a real photo gets the slab.
+  - **Pricing's CTA** gets `md:max-w-full` beside `md:w-auto`, so a long label wraps inside its column at md instead of overflowing it (from lg it already has `lg:max-w-full`).
+  - **ServiceList at md** (768–1023 px): the name (`md:col-span-8`) and the price (`md:col-span-4`, `md:text-end`) share the first row, and the description takes the full row beneath (`md:col-span-12`). The 4 / 5 / 3 split starts at `lg`, so long names and prices no longer wrap a word per line at 834 px.
 
 - [ ] **Step 1: Write the failing test**
 
 ```ts
+// sections-*.test.tsx (the template's kit tests)
+it("HeroSplit draws the accent slab only behind a real photo", ...)  // no image → no element with class "bg-accent" inside the media column; with image → one, aria-hidden
+it("Pricing's button can't overflow its column at md", ...)            // the CTA's class contains "md:max-w-full" and "lg:max-w-full"
+// sections.test.ts (source checks)
+expect(read("service-list.tsx")).toMatch(/md:col-span-8[\s\S]*md:col-span-4[\s\S]*md:col-span-12/)
+expect(read("service-list.tsx")).toMatch(/lg:col-span-4[\s\S]*lg:col-span-5[\s\S]*lg:col-span-3/)
 it("lets the owner of a web project generate an image and charges 1 credit", ...)   // mocks as for the route; spendCredits called with IMAGE_CREDITS; body.url returned
 it("still serves mobile projects exactly as before", ...)                          // same request for an ios-android project → same calls and body
 expect(readFileSync("app/api/projects/[projectId]/images/route.ts", "utf8")).not.toContain("mobileOnly(")
@@ -491,12 +502,12 @@ expect(readFileSync("app/api/projects/[projectId]/images/route.ts", "utf8")).not
 - [ ] **Step 3: Implement.** `next/image` already loads the ImageKit endpoint's host: Phase 2's `next.config.ts` builds `images.remotePatterns` from the generated `lib/site-hosts.json`, whose `images` list holds `IMAGEKIT_URL_ENDPOINT`'s host. Confirm it with a generated image in the preview; no template change.
 - [ ] **Step 4: Run** `npm test` → PASS; Task 1's mobile guard snapshots unchanged.
 - [ ] **Step 5: Check by hand** — select a hero image, then Generate "sunlit physiotherapy treatment room".
-Expected: credits drop by 1; the frame shows the new image after fast refresh; the stored file has the ImageKit URL and the new `alt`.
+Expected: credits drop by 1; the frame shows the new image after fast refresh; the stored file has the ImageKit URL and the new `alt`. Then remove a HeroSplit's image: no accent slab is left behind the placeholder. At 834 px, a Pricing tier with a long button label and the sample's ServiceList stay inside their columns. Run `npm run test:kit --prefix site-template` and `npx biome check` in `site-template/`, then rebuild the snapshot (`node scripts/build-site-template.mjs`).
 - [ ] **Step 6: Commit**
 
 ```bash
 git add app/api/projects/[projectId]/images/route.ts components/workspace/site hooks/use-site-inline-editor.ts tests site-template
-git commit -m "feat(web): AI images in website click-to-edit"
+git commit -m "feat(web): AI images in website click-to-edit; HeroSplit, Pricing and ServiceList layout fixes"
 ```
 
 ---
@@ -509,12 +520,14 @@ git commit -m "feat(web): AI images in website click-to-edit"
 - Create: `components/workspace/site/site-theme-switcher.tsx`
 - Modify: `components/workspace/site/site-workspace.tsx`, `components/workspace/site/site-canvas.tsx` (the switcher sits across the top of the canvas, where mobile's `CanvasPanel` puts `ThemeSwitcher`, owner only), Phase 3's web `set_theme` tool in `lib/agent/web/planner.ts` (save through `saveSiteTheme` if it doesn't already write `globals.css`)
 - Modify: `messages/en.json`, `messages/ar.json` (`workspace.site.themeSwitcher.*`)
-- Test: `tests/web-projects/site-theme.test.ts`
+- Modify: `lib/generated-site/generate/tokens.ts` (`--appx-shadow-card`)
+- Test: `tests/web-projects/site-theme.test.ts`, `tests/generated-site/tokens.test.ts`
 
 **Interfaces:**
 - Consumes: `DESIGN_DIRECTIONS`, `generatedSiteFiles`, `putSiteFiles`, `getSiteRunner().sync`, `siteThemeCssVariables` (Phase 2), `requireSiteOwner`.
 - Produces (`theme.ts`): `saveSiteTheme(projectId: string, themeId: string): Promise<SitePlan | null>`. It returns `null` when `themeId` isn't one of the current direction's themes. Otherwise it sets `plan.design.themeId` and `plan.design.mode` with one `jsonb_set` on `design`, rewrites only `app/globals.css` from `generatedSiteFiles(nextPlan)`, and syncs it (best-effort; a stopped VM gets it on next start).
 - Produces (route): `PUT { themeId }` → 200 `{ ok: true }`; 400 `invalidRequest`; 404 `themeNotFound`; free; allowed while building.
+- Changes (`lib/generated-site/generate/tokens.ts`, since this task rewrites `globals.css`): the raw `:root` variable `--shadow-card` becomes `--appx-shadow-card`, and `@theme inline` maps `--shadow-card: var(--appx-shadow-card)`. Today both are named `--shadow-card`, so the theme variable refers to itself by name and only works because `inline` substitutes it. The `shadow-card` class is unchanged.
 - Produces (`SiteThemeSwitcher`): props `{ direction: DesignDirection; themeId: string; onChange(themeId: string): void }`. It shows the direction's five themes with swatches and mode, styled like `theme-switcher.tsx`. On a change, the workspace posts `theme` with `siteThemeCssVariables` and `mode` to the frame first, then `PUT`s, and reverts the frame and the selection when the save fails. It re-posts the current theme on every inspector `ready`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -525,6 +538,11 @@ it("refuses a theme from another direction", ...)                               
 it("keeps going when no VM is running", ...)                                         // sync → false; still returns the plan
 it("route: 401 signed out, 404 viewer or mobile project, 404 unknown theme, 200 owner", ...)
 it("costs no credits", ...)                                                          // spendCredits never called
+// tests/generated-site/tokens.test.ts (Phase 2's)
+const css = siteGlobalsCss(DEFAULT_SITE_DESIGN, "en")
+expect(css).toContain("--shadow-card: var(--appx-shadow-card)"); expect(css).toMatch(/--appx-shadow-card: [^;]+;/)
+expect(css).not.toMatch(/--shadow-card: var\(--shadow-card\)/)
+// template-compile.test.ts still finds ".shadow-card" in every theme's compiled output
 ```
 
 - [ ] **Step 2: Run to verify they fail** → FAIL.
@@ -535,7 +553,7 @@ Expected: the frame recolours instantly each time with no reload, and after relo
 - [ ] **Step 6: Commit**
 
 ```bash
-git add lib/generated-site/theme.ts app/api/projects/[projectId]/site-theme components/workspace/site lib/agent/web/planner.ts messages tests/web-projects
+git add lib/generated-site/theme.ts lib/generated-site/generate/tokens.ts app/api/projects/[projectId]/site-theme components/workspace/site lib/agent/web/planner.ts messages tests/web-projects tests/generated-site
 git commit -m "feat(web): instant website themes saved into globals.css"
 ```
 
