@@ -33,7 +33,8 @@ const MAX_PATH_LENGTH = 200
 const EXTENSIONS = [".ts", ".tsx", ".css", ".json", ".md", ".svg", ".txt"]
 const ROOTS = ["app", "components", "lib", "server", "public", "data"]
 
-function isTemplateOwned(path: string): boolean {
+/** Whether the site template owns a path, so a project's files never hold it. */
+export function isTemplateOwned(path: string): boolean {
   return TEMPLATE_OWNED.some((owned) => (owned.endsWith("/") ? path.startsWith(owned) : path === owned))
 }
 

@@ -68,8 +68,8 @@ export function samplePlan(siteName: string, options: SampleSiteOptions = {}): S
     navigation: { header: SAMPLE_PAGE_IDS.map(link), footer: FOOTER_PAGES.map(link), signIn: false },
     collections: COLLECTIONS.map((collection) => ({ ...collection, fields: [...collection.fields], items: [] })),
     components: [
-      { name: "BookingForm", purpose: copy.components.bookingForm },
-      { name: "ContactForm", purpose: copy.components.contactForm },
+      { name: "BookingForm", purpose: copy.components.bookingForm, feature: "booking" },
+      { name: "ContactForm", purpose: copy.components.contactForm, feature: "contact" },
     ],
     serverRoutes: [],
     locale,

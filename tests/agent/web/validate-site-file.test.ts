@@ -703,15 +703,10 @@ describe("class names as clsx keys", () => {
 describe("the sample site", () => {
   it.each(["en", "ar"] as const)("passes every page and component (%s)", (locale) => {
     const sample = samplePlan("Harbour Physio", { locale })
-    const features: Record<string, string> = { BookingForm: "booking", ContactForm: "contact" }
-    const samplePlanWithFeatures: SitePlan = {
-      ...sample,
-      components: sample.components.map((entry) => ({ ...entry, feature: features[entry.name] })),
-    }
     const files = sampleSiteFiles("Harbour Physio", { locale })
-    const written = files.filter((file) => siteFileKind(file.path, samplePlanWithFeatures) !== null)
+    const written = files.filter((file) => siteFileKind(file.path, sample) !== null)
     expect(written).toHaveLength(7)
-    for (const file of written) expect(siteFileProblems(file, { plan: samplePlanWithFeatures, existing: files }), file.path).toEqual([])
+    for (const file of written) expect(siteFileProblems(file, { plan: sample, existing: files }), file.path).toEqual([])
   })
 })
 
