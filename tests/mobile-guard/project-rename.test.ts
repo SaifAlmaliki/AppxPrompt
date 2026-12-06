@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   project: null as Record<string, unknown> | null,
   sets: [] as unknown[],
+  run: undefined as object | undefined,
 }))
 
 vi.mock("@/db", async () => {
@@ -37,7 +38,7 @@ vi.mock("@/db", async () => {
 })
 vi.mock("@/lib/session", () => ({ getCurrentUser: async () => ({ id: 7 }) }))
 vi.mock("@/lib/project-access", () => ({ getProjectAccess: async () => ({ role: "owner", project: mocks.project }) }))
-vi.mock("@/lib/agent/runs", () => ({ getRun: () => undefined }))
+vi.mock("@/lib/agent/runs", () => ({ getRun: () => mocks.run }))
 vi.mock("@/lib/agent/builds", () => ({ activeBuild: async () => null }))
 vi.mock("@/lib/i18n/server", () => ({
   errorResponse: async (key: string, status: number) => Response.json({ key }, { status }),
@@ -52,8 +53,9 @@ import { MOBILE_PLAN } from "./fixtures"
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111"
 
-async function rename(project: { platform: ProjectPlatform; plan: AppPlan | null }, name: string) {
+async function rename(project: { platform: ProjectPlatform; plan: AppPlan | null }, name: string, { running = false } = {}) {
   mocks.sets = []
+  mocks.run = running ? {} : undefined
   mocks.project = {
     id: PROJECT_ID,
     userId: 7,
@@ -77,6 +79,14 @@ describe("mobile project rename", () => {
   })
 
   it("keeps renaming a mobile project without a plan", async () => {
-    expect((await rename({ platform: "ios", plan: null }, "X")).sets).toMatchSnapshot()
+    const { status, body, sets } = await rename({ platform: "ios", plan: null }, "X")
+    expect([status, body]).toEqual([200, { name: "X" }])
+    expect(sets).toMatchSnapshot()
+  })
+
+  it("keeps refusing to rename while the agent is working", async () => {
+    const { status, body, sets } = await rename({ platform: "ios-android", plan: MOBILE_PLAN }, "Habit Tracker", { running: true })
+    expect([status, body]).toEqual([409, { key: "agentBusyRename" }])
+    expect(sets).toEqual([])
   })
 })

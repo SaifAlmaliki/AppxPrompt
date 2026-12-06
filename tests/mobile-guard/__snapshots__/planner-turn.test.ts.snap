@@ -53,6 +53,7 @@ exports[`mobile planner turn > keeps a leaked call the retry doesn't fix, in the
   ],
   "model": [
     {
+      "aborted": false,
       "agent": {
         "model": "planner-model",
         "name": "AppxPrompt Planner",
@@ -65,6 +66,9 @@ exports[`mobile planner turn > keeps a leaked call the retry doesn't fix, in the
           "request_backend",
         ],
       },
+      "errorHandlers": [
+        "maxTurns",
+      ],
       "input": [
         {
           "content": "I want an app to track my daily habits.",
@@ -83,10 +87,12 @@ exports[`mobile planner turn > keeps a leaked call the retry doesn't fix, in the
         },
       ],
       "maxTurns": 24,
+      "signal": true,
       "stream": true,
       "toolOutputs": [],
     },
     {
+      "aborted": false,
       "agent": {
         "model": "planner-model",
         "name": "AppxPrompt Planner",
@@ -99,6 +105,9 @@ exports[`mobile planner turn > keeps a leaked call the retry doesn't fix, in the
           "request_backend",
         ],
       },
+      "errorHandlers": [
+        "maxTurns",
+      ],
       "input": [
         {
           "content": "I want an app to track my daily habits.",
@@ -125,10 +134,12 @@ exports[`mobile planner turn > keeps a leaked call the retry doesn't fix, in the
         },
       ],
       "maxTurns": 24,
+      "signal": true,
       "stream": true,
       "toolOutputs": [],
     },
   ],
+  "replay": [],
   "result": {
     "changes": null,
     "confirmed": false,
@@ -142,6 +153,107 @@ exports[`mobile planner turn > keeps a leaked call the retry doesn't fix, in the
         "content": "سأجهّز الخطة.
 
 عذرًا، لم أستطع صياغة رد. هل يمكنك قول ذلك مرة أخرى؟",
+        "plan": null,
+        "projectId": "11111111-1111-4111-8111-111111111111",
+        "role": "assistant",
+      },
+    },
+  ],
+}
+`;
+
+exports[`mobile planner turn > keeps a leaked call with no time left to retry 1`] = `
+{
+  "events": [
+    {
+      "key": "readingMessage",
+      "type": "status",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "delta": "Drafting the plan now.
+
+",
+      "type": "text-delta",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "message": {
+        "content": "Drafting the plan now.
+
+Sorry, I couldn't come up with a reply. Could you say that again?",
+        "id": "messages-id-1",
+        "plan": null,
+        "role": "assistant",
+      },
+      "type": "message",
+    },
+  ],
+  "model": [
+    {
+      "aborted": false,
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "errorHandlers": [
+        "maxTurns",
+      ],
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+        {
+          "content": "Who is it for?
+
+1. Just me
+2. My family",
+          "role": "assistant",
+        },
+        {
+          "content": "1. Just build it, you decide the rest.",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "signal": true,
+      "stream": true,
+      "toolOutputs": [],
+    },
+  ],
+  "replay": [],
+  "result": {
+    "changes": null,
+    "confirmed": false,
+    "plan": null,
+  },
+  "saved": [
+    {
+      "op": "insert",
+      "table": "messages",
+      "values": {
+        "content": "Drafting the plan now.
+
+Sorry, I couldn't come up with a reply. Could you say that again?",
         "plan": null,
         "projectId": "11111111-1111-4111-8111-111111111111",
         "role": "assistant",
@@ -190,6 +302,7 @@ exports[`mobile planner turn > keeps a text-only turn 1`] = `
   ],
   "model": [
     {
+      "aborted": false,
       "agent": {
         "model": "planner-model",
         "name": "AppxPrompt Planner",
@@ -202,6 +315,9 @@ exports[`mobile planner turn > keeps a text-only turn 1`] = `
           "request_backend",
         ],
       },
+      "errorHandlers": [
+        "maxTurns",
+      ],
       "input": [
         {
           "content": "I want an app to track my daily habits.",
@@ -209,10 +325,12 @@ exports[`mobile planner turn > keeps a text-only turn 1`] = `
         },
       ],
       "maxTurns": 24,
+      "signal": true,
       "stream": true,
       "toolOutputs": [],
     },
   ],
+  "replay": [],
   "result": {
     "changes": null,
     "confirmed": false,
@@ -224,6 +342,291 @@ exports[`mobile planner turn > keeps a text-only turn 1`] = `
       "table": "messages",
       "values": {
         "content": "Who will use it most: you, or your whole family?",
+        "plan": null,
+        "projectId": "11111111-1111-4111-8111-111111111111",
+        "role": "assistant",
+      },
+    },
+  ],
+}
+`;
+
+exports[`mobile planner turn > keeps how the thread reaches the model: leaked calls scrubbed, number replies expanded 1`] = `
+{
+  "events": [
+    {
+      "key": "readingMessage",
+      "type": "status",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "delta": "Who will use it most: ",
+      "type": "text-delta",
+    },
+    {
+      "delta": "you, or your whole family?",
+      "type": "text-delta",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "message": {
+        "content": "Who will use it most: you, or your whole family?",
+        "id": "messages-id-1",
+        "plan": null,
+        "role": "assistant",
+      },
+      "type": "message",
+    },
+  ],
+  "model": [
+    {
+      "aborted": false,
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "errorHandlers": [
+        "maxTurns",
+      ],
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+        {
+          "content": "Who is it for?
+
+1. Just me
+2. My family",
+          "role": "assistant",
+        },
+        {
+          "content": "Just me",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "signal": true,
+      "stream": true,
+      "toolOutputs": [],
+    },
+  ],
+  "replay": [],
+  "result": {
+    "changes": null,
+    "confirmed": false,
+    "plan": null,
+  },
+  "saved": [
+    {
+      "op": "insert",
+      "table": "messages",
+      "values": {
+        "content": "Who will use it most: you, or your whole family?",
+        "plan": null,
+        "projectId": "11111111-1111-4111-8111-111111111111",
+        "role": "assistant",
+      },
+    },
+  ],
+}
+`;
+
+exports[`mobile planner turn > keeps the hard stop of a run that hangs after some text 1`] = `
+{
+  "events": [
+    {
+      "key": "readingMessage",
+      "type": "status",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "delta": "Let me look at how habit apps usually track streaks.",
+      "type": "text-delta",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "message": {
+        "content": "Let me look at how habit apps usually track streaks.",
+        "id": "messages-id-1",
+        "plan": null,
+        "role": "assistant",
+      },
+      "type": "message",
+    },
+  ],
+  "model": [
+    {
+      "aborted": true,
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "errorHandlers": [
+        "maxTurns",
+      ],
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+        {
+          "content": "Who is it for?
+
+1. Just me
+2. My family",
+          "role": "assistant",
+        },
+        {
+          "content": "1. Just build it, you decide the rest.",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "signal": true,
+      "stream": true,
+      "toolOutputs": [],
+    },
+  ],
+  "replay": [],
+  "result": {
+    "changes": null,
+    "confirmed": false,
+    "plan": null,
+  },
+  "saved": [
+    {
+      "op": "insert",
+      "table": "messages",
+      "values": {
+        "content": "Let me look at how habit apps usually track streaks.",
+        "plan": null,
+        "projectId": "11111111-1111-4111-8111-111111111111",
+        "role": "assistant",
+      },
+    },
+  ],
+}
+`;
+
+exports[`mobile planner turn > keeps the hard stop of a run that hangs before any text 1`] = `
+{
+  "events": [
+    {
+      "key": "readingMessage",
+      "type": "status",
+    },
+    {
+      "key": "thinking",
+      "type": "status",
+    },
+    {
+      "delta": "Weighing a streak screen",
+      "type": "reasoning-delta",
+    },
+    {
+      "label": null,
+      "type": "status",
+    },
+    {
+      "message": {
+        "content": "This step took longer than I can spend in one go. Reply "continue" and I'll pick up where I left off.",
+        "id": "messages-id-1",
+        "plan": null,
+        "role": "assistant",
+      },
+      "type": "message",
+    },
+  ],
+  "model": [
+    {
+      "aborted": true,
+      "agent": {
+        "model": "planner-model",
+        "name": "AppxPrompt Planner",
+        "tools": [
+          "propose_plan",
+          "confirm_plan",
+          "update_app",
+          "set_theme",
+          "setup_backend",
+          "request_backend",
+        ],
+      },
+      "errorHandlers": [
+        "maxTurns",
+      ],
+      "input": [
+        {
+          "content": "I want an app to track my daily habits.",
+          "role": "user",
+        },
+        {
+          "content": "Who is it for?
+
+1. Just me
+2. My family",
+          "role": "assistant",
+        },
+        {
+          "content": "1. Just build it, you decide the rest.",
+          "role": "user",
+        },
+      ],
+      "maxTurns": 24,
+      "signal": true,
+      "stream": true,
+      "toolOutputs": [],
+    },
+  ],
+  "replay": [],
+  "result": {
+    "changes": null,
+    "confirmed": false,
+    "plan": null,
+  },
+  "saved": [
+    {
+      "op": "insert",
+      "table": "messages",
+      "values": {
+        "content": "This step took longer than I can spend in one go. Reply "continue" and I'll pick up where I left off.",
         "plan": null,
         "projectId": "11111111-1111-4111-8111-111111111111",
         "role": "assistant",
@@ -428,6 +831,7 @@ The plan is ready for you to check.",
   ],
   "model": [
     {
+      "aborted": false,
       "agent": {
         "model": "planner-model",
         "name": "AppxPrompt Planner",
@@ -440,6 +844,9 @@ The plan is ready for you to check.",
           "request_backend",
         ],
       },
+      "errorHandlers": [
+        "maxTurns",
+      ],
       "input": [
         {
           "content": "I want an app to track my daily habits.",
@@ -458,10 +865,12 @@ The plan is ready for you to check.",
         },
       ],
       "maxTurns": 24,
+      "signal": true,
       "stream": true,
       "toolOutputs": [],
     },
     {
+      "aborted": false,
       "agent": {
         "model": "planner-model",
         "name": "AppxPrompt Planner",
@@ -474,6 +883,9 @@ The plan is ready for you to check.",
           "request_backend",
         ],
       },
+      "errorHandlers": [
+        "maxTurns",
+      ],
       "input": [
         {
           "content": "I want an app to track my daily habits.",
@@ -500,6 +912,7 @@ The plan is ready for you to check.",
         },
       ],
       "maxTurns": 24,
+      "signal": true,
       "stream": true,
       "toolOutputs": [
         {
@@ -509,6 +922,7 @@ The plan is ready for you to check.",
       ],
     },
   ],
+  "replay": [],
   "result": {
     "changes": null,
     "confirmed": false,
@@ -1128,6 +1542,7 @@ Here's the plan: three screens, with Today and Habits as tabs.",
 exports[`mobile planner turn > keeps the mobile planner turn's events and saved messages 4`] = `
 [
   {
+    "aborted": false,
     "agent": {
       "model": "planner-model",
       "name": "AppxPrompt Planner",
@@ -1140,6 +1555,9 @@ exports[`mobile planner turn > keeps the mobile planner turn's events and saved 
         "request_backend",
       ],
     },
+    "errorHandlers": [
+      "maxTurns",
+    ],
     "input": [
       {
         "content": "I want an app to track my daily habits.",
@@ -1158,6 +1576,7 @@ exports[`mobile planner turn > keeps the mobile planner turn's events and saved 
       },
     ],
     "maxTurns": 24,
+    "signal": true,
     "stream": true,
     "toolOutputs": [
       {
