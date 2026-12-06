@@ -706,7 +706,11 @@
       },
       "comingSoon": "Coming soon for websites",
       "canvas": {
-        "empty": "Your pages appear here once there's a plan."
+        "empty": "Your pages appear here once there's a plan.",
+        "viewport": "Website pages canvas. Drag to pan, Ctrl or Command and scroll to zoom.",
+        "open": "Open {name}",
+        "noCode": "Not built yet",
+        "frameTitle": "{name} page"
       },
       "code": {
         "awaitingPlan": "Once you confirm the plan, each page's code streams in here as the agent writes it.",

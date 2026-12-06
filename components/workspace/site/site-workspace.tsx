@@ -10,11 +10,13 @@ import { useAuth } from "@/lib/auth-client"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
 import { selectCodeFile } from "@/lib/site-code-follow"
+import { framedPreviewUrl } from "@/lib/site-preview-protocol"
 import type { ProjectPage, SiteChatMessage, SitePlan } from "@/lib/site-protocol"
 import { cn } from "@/lib/utils"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ActivityPanel } from "@/components/workspace/activity-panel"
+import { SiteCanvas } from "@/components/workspace/site/site-canvas"
 import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
 import { SiteCodeView } from "@/components/workspace/site/site-code-view"
 import { SitePreview } from "@/components/workspace/site/site-preview"
@@ -113,18 +115,10 @@ export function SiteWorkspace({
     />
   )
   const chat = <SiteChatPanel agent={agent} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} />
+  // The status is null on the server, so `window` is only read in the browser. A viewer has none, so sees wireframes.
+  const previewUrl = !readOnly && preview.status ? framedPreviewUrl(preview.status, window.location.origin) : null
   const canvas = (
-    <div
-      className="flex h-full min-h-0 items-center justify-center bg-neutral-50 p-6"
-      style={{ backgroundImage: "radial-gradient(rgba(76,29,149,0.14) 1px, transparent 1px)", backgroundSize: "22px 22px" }}
-    >
-      <div className="max-w-xs rounded-3xl border border-white/70 bg-white/80 p-6 text-center shadow-[0_12px_40px_-20px_rgba(76,29,149,0.35)] backdrop-blur">
-        <span className="mx-auto flex size-11 items-center justify-center rounded-2xl bg-linear-to-br from-indigo-100 to-fuchsia-100 text-violet-600">
-          <LayoutGridIcon className="size-5" />
-        </span>
-        <p className="mt-3 text-sm text-muted-foreground">{tSite("canvas.empty")}</p>
-      </div>
-    </div>
+    <SiteCanvas plan={agent.plan} pages={agent.pages} previewUrl={previewUrl} activity={agent.activity} onOpenPage={openPage} />
   )
   const right = (
     <Tabs
