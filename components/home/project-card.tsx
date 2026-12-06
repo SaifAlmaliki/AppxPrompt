@@ -1,11 +1,11 @@
 "use client"
 
 import * as React from "react"
-import { formatDistanceToNowStrict } from "date-fns"
 import { ar } from "date-fns/locale/ar"
 import { useLocale, useTranslations } from "next-intl"
 import { ClockIcon, GlobeIcon, ImageOffIcon, MonitorIcon, SmartphoneIcon, SparklesIcon } from "lucide-react"
 
+import { useRelativeDistance } from "@/hooks/use-relative-time"
 import { demoStorageId, type useProjectPreview } from "@/hooks/use-project-preview"
 import { isWebPlatform, STATUS_STYLES, type ProjectSummary } from "@/lib/projects"
 import type { ElementEdits } from "@/lib/preview-protocol"
@@ -64,6 +64,7 @@ export const ProjectCard = React.forwardRef<
 >(function ProjectCard({ project, state, running, action, menu }, ref) {
   const t = useTranslations("projects")
   const locale = useLocale()
+  const edited = useRelativeDistance(project.updatedAt, locale === "ar" ? ar : undefined)
   const isSite = isWebPlatform(project.platform)
 
   return (
@@ -126,14 +127,7 @@ export const ProjectCard = React.forwardRef<
           {project.role === "owner" ? (
             <span className="flex min-w-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-1">
               <ClockIcon className="size-3.5 shrink-0" />
-              <span className="truncate">
-                {t("card.edited", {
-                  time: formatDistanceToNowStrict(new Date(project.updatedAt), {
-                    addSuffix: true,
-                    locale: locale === "ar" ? ar : undefined,
-                  }),
-                })}
-              </span>
+              <span className="truncate">{edited == null ? "\u00a0" : t("card.edited", { time: edited })}</span>
             </span>
           ) : (
             <span className="flex min-w-0 items-center gap-2">
