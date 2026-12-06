@@ -11,7 +11,7 @@ export type SiteBuildOutcome = {
   done: string[]
   /** The names of the pages that aren't. */
   failed: string[]
-  /** The quality gate still failed on files no page could be blamed for. */
+  /** The quality gate still failed after its fixes. */
   gateFailed: boolean
   /** The site's VM never came up to check the pages. */
   unavailable: boolean
@@ -29,7 +29,8 @@ export function siteBuildSummary({ siteName, done, failed, gateFailed, unavailab
     return t("siteReady", { siteName, count: done.length, names: names(done) })
   }
   if (unavailable) return t("siteBuildUnavailable", { refundNote })
-  if (gateFailed) return t("siteGateFailed", { refundNote })
+  // When pages failed too, naming them says more than the gate does.
+  if (gateFailed && failed.length === 0) return t("siteGateFailed", { refundNote })
   if (done.length === 0) return t("siteFailedNone", { refundNote })
   return t("siteFailedSome", {
     built: done.length,

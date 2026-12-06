@@ -29,6 +29,7 @@ import {
   fixSiteFile,
   generateSiteFoundation,
   reviewSitePage,
+  rewriteRequest,
   SITE_IMAGE_PLACEHOLDER,
   trimStyleReference,
   type WriteInput,
@@ -92,10 +93,14 @@ export function nextSiteStep({ plan, pages, filePaths, build }: SiteBuildSnapsho
   if (!plan.buildSteps.shell) return { kind: "shell" }
   const component = plan.components.find((candidate) => !filePaths.has(siteComponentPath(candidate)))
   if (component) return { kind: "component", name: component.name }
-  // Checking a page and the gate both need the VM, so the build ends here.
-  if (build.vmUnavailable) return { kind: "finish" }
-
+  // Checking a page and the gate both need the VM, so without one the build ends. A page already checked still
+  // finishes first, without the polish that would need the VM to try it.
   const ordered = [...pages].sort((a, b) => a.position - b.position)
+  if (build.vmUnavailable) {
+    const reviewing = ordered.find((page) => isWaiting(page) && page.stage === "review")
+    return reviewing ? { kind: "page", pageId: reviewing.pageId, stage: "review" } : { kind: "finish" }
+  }
+
   const waiting = ordered.find(isWaiting)
   if (waiting) return { kind: "page", pageId: waiting.pageId, stage: waiting.stage === "done" ? "review" : waiting.stage }
 
@@ -223,6 +228,11 @@ async function waitForVm(c: Step): Promise<true> {
   await c.log.flush()
   await c.deps.build.update(c.log.buildId, { vmWaits: waits, ...(waits >= MAX_VM_WAITS ? { vmUnavailable: true } : {}) })
   return true
+}
+
+/** A page check ran in the VM, so the waits count from zero again. Called after the check's result is saved. */
+async function vmAnswered(c: Step) {
+  if (c.build.vmWaits > 0) await c.deps.build.update(c.log.buildId, { vmWaits: 0 })
 }
 
 /** Whether the VM is running, polling a start for up to VM_WAIT_MS. When it isn't, the wait is recorded. */
@@ -353,11 +363,12 @@ async function writePage(c: Step, row: SitePageRow, page: PlannedPage) {
   const generating = await c.deps.pages.set(c.project.id, row.pageId, { status: "generating" })
   c.log.emit({ type: "page", page: toProjectPage(generating, null) })
   c.log.emit(statusEvent("designingPage", { name: page.name, position: row.position + 1, total: c.plan.pages.length }))
-  c.log.emit(statusEvent("writingPage", { name: page.name }))
 
   const stream = streamFile(c, { path, streamId: page.id, name: page.name, kind: "page" }, () =>
     c.log.emit(statusEvent("polishingPage", { name: page.name })),
   )
+  // Designing shows until the code starts, as on mobile.
+  let started = false
   let result: Awaited<ReturnType<typeof writeSiteFile>>
   try {
     result = await c.deps.writers.write("page", {
@@ -368,7 +379,11 @@ async function writePage(c: Step, row: SitePageRow, page: PlannedPage) {
         components: componentFiles(c),
         styleReference: trimStyleReference(styleReferenceOf(c, row.pageId)),
       }),
-      onDelta: stream.onDelta,
+      onDelta: (delta) => {
+        if (!started) c.log.emit(statusEvent("writingPage", { name: page.name }))
+        started = true
+        stream.onDelta(delta)
+      },
       onRewrite: stream.onRewrite,
     })
   } catch (error) {
@@ -407,6 +422,7 @@ async function checkPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
     if (check.ok) {
       await c.log.flush()
       await c.deps.pages.set(c.project.id, row.pageId, { stage: "review" })
+      await vmAnswered(c)
       return true
     }
     problem = check.problem
@@ -415,8 +431,13 @@ async function checkPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
     throw error
   }
 
-  if (row.fixRounds >= MAX_PAGE_FIX_ROUNDS) return failPage(c, row, path)
+  if (row.fixRounds >= MAX_PAGE_FIX_ROUNDS) {
+    await failPage(c, row, path)
+    await vmAnswered(c)
+    return true
+  }
   // Not enough of the step is left for the fix: the next delivery checks again and fixes from the start of its time.
+  // This counts as a wait, so it can't repeat for ever.
   if (c.time.timeLeftMs() < MIN_WRITE_MS) return waitForVm(c)
 
   c.log.emit(statusEvent("fixingPage", { name: page.name }))
@@ -437,26 +458,30 @@ async function checkPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
   } finally {
     stream.end()
   }
-  if (fixed === null) return failPage(c, row, path)
+  if (fixed === null) {
+    await failPage(c, row, path)
+    await vmAnswered(c)
+    return true
+  }
 
   const file = { path, content: fixed }
   await c.log.flush()
   await c.deps.pages.save(c.project.id, row.pageId, { stage: "check", fixRounds: row.fixRounds + 1 }, { put: [file] })
+  await vmAnswered(c)
   c.log.emit({ type: "site-files", put: [file], removed: [] })
   await c.deps.runner.sync(c.project.id, [file])
   return true
 }
 
+/** The page's own prompt without its closing line, the current code, then the fixes asked for as a rewrite. */
 function polishPrompt(pagePrompt: string, code: string, fixes: string[]) {
-  return `${pagePrompt}
+  const intro = pagePrompt.replace(/\s*Write the complete file now\.\s*$/, "")
+  const file = code.endsWith("\n") ? code : `${code}\n`
+  return `${intro}
 
 # The current file
-${code}
-
-# Design fixes to make
-${fixes.map((fix) => `- ${fix}`).join("\n")}
-
-Rewrite the complete file with these fixes made and everything else kept. Reply with only the file.`
+${file}
+${rewriteRequest(fixes, code.includes("data:image/svg+xml"))}`
 }
 
 /**
@@ -468,21 +493,26 @@ async function reviewPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
   const current = c.files.find((file) => file.path === path)
   if (!current) return failPage(c, row, path)
 
-  c.log.emit(statusEvent("reviewingPage", { name: page.name }))
   const styleReference = styleReferenceOf(c, row.pageId)
-  const fixes = await c.deps.writers.review({
-    plan: c.plan,
-    page,
-    code: current.content,
-    styleReference,
-    problems: (row.reviewNotes ?? "").split("\n").filter((line) => line.trim() !== ""),
-    signal: c.time.signal,
-  })
-  if (c.log.signal.aborted) throw new BuildLostError()
+  // Without the VM a rewrite couldn't be tried, so it would only be thrown away: the checked page finishes as it is.
+  let fixes: string[] = []
+  if (!c.build.vmUnavailable) {
+    c.log.emit(statusEvent("reviewingPage", { name: page.name }))
+    fixes = await c.deps.writers.review({
+      plan: c.plan,
+      page,
+      code: current.content,
+      styleReference,
+      problems: (row.reviewNotes ?? "").split("\n").filter((line) => line.trim() !== ""),
+      signal: c.time.signal,
+    })
+    if (c.log.signal.aborted) throw new BuildLostError()
+  }
 
   let kept = current.content
   let applied: string[] = []
   let put: SiteFile[] = []
+  let checked = false
   if (fixes.length > 0 && c.time.timeLeftMs() >= MIN_WRITE_MS) {
     c.log.emit(statusEvent("polishingPage", { name: page.name }))
     const stream = streamFile(c, { path, streamId: page.id, name: page.name, kind: "page" })
@@ -506,7 +536,9 @@ async function reviewPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
       stream.end()
     }
 
-    if (polished !== null && (await rendersInVm(c, page, { path, content: polished }))) {
+    const tried = polished === null ? "no-vm" : await rendersInVm(c, page, { path, content: polished })
+    checked = tried !== "no-vm"
+    if (polished !== null && tried === "renders") {
       kept = polished
       applied = fixes
     } else {
@@ -523,20 +555,22 @@ async function reviewPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
     { status: "done", stage: "done", reviewNotes: applied.length > 0 ? applied.join("\n") : null },
     { put },
   )
+  if (checked) await vmAnswered(c)
   if (put.length > 0) c.log.emit({ type: "site-files", put, removed: [] })
   c.log.emit({ type: "page", page: toProjectPage(done, kept) })
   return true
 }
 
-/** Whether `file` renders in the running site. False when there's no VM to try it in. */
-async function rendersInVm(c: Step, page: PlannedPage, file: SiteFile): Promise<boolean> {
+/** Whether `file` renders in the running site, or "no-vm" when there was no VM to try it in. */
+async function rendersInVm(c: Step, page: PlannedPage, file: SiteFile): Promise<"renders" | "fails" | "no-vm"> {
   try {
-    if (!(await c.deps.runner.sync(c.project.id, [file]))) return false
+    if (!(await c.deps.runner.sync(c.project.id, [file]))) return "no-vm"
     const files = [...c.files.filter((other) => other.path !== file.path), file]
     const check = await c.deps.checkPage(c.project.id, page.path, pageRelevantFiles(file.path, files))
-    return check.ok
+    if (check.ok) return "renders"
+    return check.retry ? "no-vm" : "fails"
   } catch (error) {
-    if (error instanceof SiteNotRunningError) return false
+    if (error instanceof SiteNotRunningError) return "no-vm"
     throw error
   }
 }
@@ -587,10 +621,15 @@ async function gateStep(c: Step) {
     if (changed.length > 0) c.log.emit({ type: "site-files", put: changed, removed: [] })
   }
   await c.log.flush()
+  // The command ran, so the VM answered: its waits count from zero again, in the same update.
   if (result.ok) {
-    await c.deps.build.update(c.log.buildId, { gateStep: step, ...(nextGateStep(step, { build: false }) === null ? { gatePassed: true } : {}) })
+    await c.deps.build.update(c.log.buildId, {
+      gateStep: step,
+      ...(nextGateStep(step, { build: false }) === null ? { gatePassed: true } : {}),
+      vmWaits: 0,
+    })
   } else {
-    await c.deps.build.update(c.log.buildId, { gateFailure: { step: result.step, output: result.output } })
+    await c.deps.build.update(c.log.buildId, { gateFailure: { step: result.step, output: result.output }, vmWaits: 0 })
   }
   return true
 }
@@ -677,11 +716,13 @@ async function finishStep(c: Step) {
     removed.push(...paths)
   }
 
-  // The gate still failed after its fixes: each finished page that the output names, by its file or one it imports, failed.
-  const gateFailure = !build.gatePassed && c.pages.some((row) => row.status === "done") ? build.gateFailure : null
-  let blamed = 0
+  // The gate still failed after its fixes: each finished page that the output names, by its file or one it imports,
+  // failed. What it names is read against the plan's own files, not what's stored or still done, so a finish run again
+  // after an interruption makes the same choice.
+  const gateFailure = build.gatePassed ? null : build.gateFailure
+  const agentFiles = [...plan.pages.map((page) => pageFilePath(page)), ...plan.components.map(siteComponentPath)]
+  const named = gateFailure ? filesInOutput(gateFailure.output, agentFiles) : []
   if (gateFailure) {
-    const named = filesInOutput(gateFailure.output, agentWrittenPaths(c.files, plan))
     for (const row of c.pages) {
       if (row.status !== "done") continue
       const path = pageFilePath(row)
@@ -689,7 +730,6 @@ async function finishStep(c: Step) {
       await c.log.flush()
       failedNow.push(await deps.pages.save(project.id, row.pageId, { status: "failed" }, { remove: [path] }))
       removed.push(path)
-      blamed++
     }
   }
   if (removed.length > 0) {
@@ -704,7 +744,7 @@ async function finishStep(c: Step) {
   const done = pages.filter((row) => row.status === "done")
   const notDone = pages.filter((row) => row.status !== "done")
   const status: ProjectStatus = notDone.length === 0 && (build.gatePassed || done.length === 0) ? "ready" : "failed"
-  const gateUnblamed = gateFailure !== null && blamed === 0
+  const gateUnblamed = gateFailure !== null && named.length === 0
 
   await c.log.flush()
   await deps.setProjectStatus(project.id, status)
@@ -716,7 +756,7 @@ async function finishStep(c: Step) {
       siteName: plan.siteName,
       done: done.map((row) => row.name),
       failed: notDone.map((row) => row.name),
-      gateFailed: gateUnblamed,
+      gateFailed: gateFailure !== null,
       unavailable: status === "failed" && build.vmUnavailable,
       refunded,
     },

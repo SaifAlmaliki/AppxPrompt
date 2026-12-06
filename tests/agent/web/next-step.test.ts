@@ -80,6 +80,15 @@ describe("nextSiteStep", () => {
   it("finishes when the VM is unavailable, or no page was built", () => {
     expect(nextSiteStep(snap({ pages: [pend("home", "check", 0)], build: { vmUnavailable: true } }))).toEqual({ kind: "finish" })
     expect(nextSiteStep(snap({ pages: [done("home")], build: { vmUnavailable: true } }))).toEqual({ kind: "finish" })
+  })
+
+  it("still finishes the pages already at review when the VM is unavailable", () => {
+    expect(nextSiteStep(snap({ pages: [pend("home", "check", 0, 0), pend("services", "review", 0, 1)], build: { vmUnavailable: true } }))).toEqual({
+      kind: "page",
+      pageId: "services",
+      stage: "review",
+    })
+    expect(nextSiteStep(snap({ pages: [pend("home", "write", 0, 0)], build: { vmUnavailable: true } }))).toEqual({ kind: "finish" })
     expect(nextSiteStep(snap({ pages: [failed("home")] }))).toEqual({ kind: "finish" })
   })
 })

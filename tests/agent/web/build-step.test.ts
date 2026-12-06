@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import type { Project } from "@/db"
 import type { AgentEvent } from "@/lib/agent-protocol"
-import type { BuildLog } from "@/lib/agent/builds"
+import { BuildLostError, type BuildLog } from "@/lib/agent/builds"
 import type { SiteBuildRow } from "@/lib/agent/web/build-state"
 import {
   createSiteBuildStep,
@@ -126,11 +126,17 @@ function harness(start: { plan?: SitePlan; pages?: Row[]; files?: SiteFile[]; bu
     now: () => clock,
   }
 
+  const controller = new AbortController()
   const log = {
     buildId: "b1",
-    signal: new AbortController().signal,
+    signal: controller.signal,
     emit: (event: AgentEvent) => events.push(event),
     flush: vi.fn(async () => {}),
+    /** Another execution takes over: the signal aborts and every flush after it throws. */
+    lose: () => {
+      controller.abort(new BuildLostError())
+      log.flush.mockRejectedValue(new BuildLostError())
+    },
   }
   const project = () => ({ id: "p1", userId: 7, platform: "web", status: "building", chatLanguage: "en", plan: state.plan }) as unknown as Project
   const step = () => createSiteBuildStep(deps as unknown as SiteBuildDeps)(log as unknown as BuildLog, project())
@@ -651,5 +657,190 @@ describe("a two-page build", () => {
     expect(h.state.files.get(pageFilePath(plan.pages[0]))).toBe(homeCode)
     expect(h.deps.refund).not.toHaveBeenCalled()
     expect(h.ofType("site-message")).toHaveLength(1)
+  })
+})
+
+describe("fix round 1", () => {
+  const checking = (pages: Record<string, Partial<Row>>, build: Partial<SiteBuildRow> = {}) => {
+    const plan = twoPagePlan()
+    return harness({
+      plan,
+      pages: rows(plan, pages),
+      files: [
+        { path: HOME, content: homeCode },
+        { path: SERVICES, content: servicesCode },
+      ],
+      build,
+    })
+  }
+
+  it("starts counting VM waits again once a check runs", async () => {
+    const h = checking({ home: { status: "generating", stage: "check" }, services: { status: "generating", stage: "check" } })
+    const starting = () => {
+      for (let n = 0; n < 4 * (VM_WAIT_MS / VM_POLL_MS + 1); n++) h.deps.runner.openForBuild.mockResolvedValueOnce("starting" as never)
+    }
+    starting()
+    for (let wait = 1; wait <= 4; wait++) await h.step()
+    expect(h.state.build.vmWaits).toBe(4)
+    await h.step()
+    expect(h.state.pages[0].stage).toBe("review")
+    expect(h.state.build.vmWaits).toBe(0)
+    await h.step()
+    expect(h.state.pages[0].status).toBe("done")
+
+    starting()
+    for (let wait = 1; wait <= 4; wait++) await h.step()
+    expect(h.state.build).toMatchObject({ vmWaits: 4, vmUnavailable: false })
+  })
+
+  it("starts counting VM waits again once a gate command runs, in the same update", async () => {
+    const h = checking({ home: { status: "done", stage: "done" }, services: { status: "done", stage: "done" } }, { vmWaits: 3 })
+    await h.step()
+    expect(h.deps.build.update).toHaveBeenCalledWith("b1", { gateStep: "format", vmWaits: 0 })
+    h.state.build.vmWaits = 2
+    h.deps.runGateStep.mockResolvedValueOnce({ ok: false, step: "lint", output: "x" } as never)
+    await h.step()
+    expect(h.deps.build.update).toHaveBeenLastCalledWith("b1", { gateFailure: { step: "lint", output: "x" }, vmWaits: 0 })
+  })
+
+  it("counts a wait, and no fix round, when a failed check leaves too little time for the fix", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      const h = checking({ home: { status: "done", stage: "done" }, services: { status: "generating", stage: "check" } })
+      h.deps.checkPage.mockImplementationOnce((async () => {
+        vi.setSystemTime(Date.now() + 250_000)
+        return { ok: false, problem: "500" }
+      }) as never)
+      expect(await h.step()).toBe(true)
+      expect(h.deps.writers.fix).not.toHaveBeenCalled()
+      expect(h.state.pages[1]).toMatchObject({ stage: "check", fixRounds: 0 })
+      expect(h.state.build.vmWaits).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("makes no stage-ending write once another execution has taken over", async () => {
+    // Lost while the page is written: the abort reaches the writer.
+    const writing = checking({ home: { status: "done", stage: "done" } })
+    writing.deps.writers.write.mockImplementationOnce((async () => {
+      writing.log.lose()
+      throw new Error("This operation was aborted")
+    }) as never)
+    await expect(writing.step()).rejects.toThrow()
+    expect(writing.deps.pages.save).not.toHaveBeenCalled()
+    expect(writing.state.pages[1].status).toBe("generating")
+
+    // Lost after the check: the flush before the save throws.
+    const check = checking({ home: { status: "done", stage: "done" }, services: { status: "generating", stage: "check" } })
+    check.deps.checkPage.mockImplementationOnce((async () => {
+      check.log.lose()
+      return { ok: true }
+    }) as never)
+    await expect(check.step()).rejects.toBeInstanceOf(BuildLostError)
+    expect(check.deps.pages.set).not.toHaveBeenCalled()
+    expect(check.deps.build.update).not.toHaveBeenCalled()
+
+    // Lost during the review.
+    const review = checking({ home: { status: "done", stage: "done" }, services: { status: "generating", stage: "review" } })
+    review.deps.writers.review.mockImplementationOnce((async () => {
+      review.log.lose()
+      return []
+    }) as never)
+    await expect(review.step()).rejects.toBeInstanceOf(BuildLostError)
+    expect(review.deps.pages.save).not.toHaveBeenCalled()
+
+    // Lost during the gate.
+    const gate = checking({ home: { status: "done", stage: "done" }, services: { status: "done", stage: "done" } })
+    gate.deps.runGateStep.mockImplementationOnce((async () => {
+      gate.log.lose()
+      return { ok: true }
+    }) as never)
+    await expect(gate.step()).rejects.toBeInstanceOf(BuildLostError)
+    expect(gate.deps.build.update).not.toHaveBeenCalled()
+
+    // Lost before finish saves anything.
+    const finish = checking({ home: { status: "done", stage: "done" }, services: { status: "done", stage: "done" } }, { gatePassed: true })
+    finish.log.lose()
+    await expect(finish.step()).rejects.toBeInstanceOf(BuildLostError)
+    expect(finish.deps.setProjectStatus).not.toHaveBeenCalled()
+    expect(finish.deps.saveMessage).not.toHaveBeenCalled()
+  })
+
+  it("picks the same refund and summary when finish runs again after an interruption", async () => {
+    const plan = twoPagePlan({ components: [{ name: "BookingForm", feature: "booking", purpose: "Books" }] })
+    const withImport = `import { BookingForm } from "@/components/booking/booking-form"\n${servicesCode}`
+    const start = {
+      plan,
+      pages: rows(plan, { home: { status: "done", stage: "done" }, services: { status: "done", stage: "done" } }),
+      files: [
+        { path: HOME, content: homeCode },
+        { path: SERVICES, content: withImport },
+        { path: BOOKING, content: "export function BookingForm() {}\n" },
+      ],
+      build: { gateRounds: 2, gateFailure: { step: "types" as const, output: `${SERVICES}(1,1): error TS2322` } },
+    }
+    const once = harness(start)
+    once.deps.refund.mockResolvedValue(10)
+    await once.step()
+
+    const twice = harness(start)
+    twice.deps.refund.mockResolvedValue(10)
+    twice.deps.setProjectStatus.mockRejectedValueOnce(new Error("connection reset"))
+    await expect(twice.step()).rejects.toThrow("connection reset")
+    expect(twice.state.pages[1].status).toBe("failed")
+    expect(await twice.step()).toBe(false)
+
+    expect(twice.deps.refund).toHaveBeenCalledTimes(1)
+    expect(twice.deps.refund).toHaveBeenCalledWith("b1")
+    expect(twice.deps.saveMessage.mock.calls[0][1]).toBe(once.deps.saveMessage.mock.calls[0][1])
+    expect(once.deps.refund).toHaveBeenCalledWith("b1")
+  })
+
+  it("finishes pages already at review when the VM becomes unavailable, unpolished, and fails the rest", async () => {
+    const h = checking(
+      { home: { status: "generating", stage: "review" }, services: { status: "generating", stage: "check" } },
+      { vmUnavailable: true },
+    )
+    h.deps.writers.review.mockResolvedValue(["Tighten the hero"])
+    expect(await h.step()).toBe(true)
+    expect(h.deps.writers.write).not.toHaveBeenCalled()
+    expect(h.state.pages[0]).toMatchObject({ status: "done", stage: "done" })
+    expect(h.state.files.get(HOME)).toBe(homeCode)
+
+    expect(await h.step()).toBe(false)
+    expect(h.state.pages.map((row) => row.status)).toEqual(["done", "failed"])
+    expect(h.deps.saveMessage.mock.calls[0][1]).toBe("I couldn't start your site to check its pages today. Try again later.")
+  })
+
+  it("says Writing only once code starts, so Designing shows until then", async () => {
+    const h = checking({ home: { status: "done", stage: "done" } })
+    await h.step()
+    const shown = h.events
+      .filter((event) => event.type === "status" || event.type === "site-writing" || event.type === "code-delta")
+      .map((event) => (event.type === "status" ? (event as { key: string }).key : event.type))
+    expect(shown).toEqual(["designingPage", "site-writing", "writingPage", "code-delta", "site-writing"])
+  })
+
+  it("asks for the design fixes after the current code, keeping placeholder images", async () => {
+    const withPlaceholder = `${servicesCode}// <Image src="${SITE_IMAGE_PLACEHOLDER}" alt="" />\n`
+    const plan = twoPagePlan()
+    const h = harness({
+      plan,
+      pages: rows(plan, { home: { status: "done", stage: "done" }, services: { status: "generating", stage: "review" } }),
+      files: [
+        { path: HOME, content: homeCode },
+        { path: SERVICES, content: withPlaceholder },
+      ],
+    })
+    h.deps.writers.review.mockResolvedValue(["Use the numbered FeatureGrid variant"])
+    await h.step()
+    const prompt = (h.deps.writers.write.mock.calls[0][1] as unknown as { prompt: string }).prompt
+    expect(prompt).not.toContain("Write the complete file now.")
+    const order = ["# Build this page", withPlaceholder, "- Use the numbered FeatureGrid variant", "Keep every image src exactly as it is", "Rewrite the complete file"]
+    const at = order.map((part) => prompt.indexOf(part))
+    expect(at.every((index) => index >= 0)).toBe(true)
+    expect([...at].sort((a, b) => a - b)).toEqual(at)
+    expect(prompt.trimEnd().endsWith("Reply with only the file.")).toBe(true)
   })
 })

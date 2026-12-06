@@ -47,6 +47,12 @@ describe("siteBuildSummary in English", () => {
     )
   })
 
+  it("names the failed pages when the code check also failed", () => {
+    expect(siteBuildSummary(outcome({ done: ["Home"], failed: ["Treatments"], gateFailed: true, refunded: 20 }), "en")).toBe(
+      'I built 1 of 2 pages. Treatments didn\'t come out right. I returned the 20 credits for what didn\'t finish. Say "try again" and I\'ll retry it, keeping the finished pages.',
+    )
+  })
+
   it("says when the site couldn't be started", () => {
     expect(siteBuildSummary(outcome({ done: ["Home"], failed: ["Treatments"], unavailable: true }), "en")).toBe(
       "I couldn't start your site to check its pages today. Try again later.",

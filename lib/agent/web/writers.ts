@@ -258,7 +258,8 @@ async function writeOnce(
 /** Said in a rewrite when an image was a placeholder, so the model keeps it rather than asking for the image again. */
 const KEEP_PLACEHOLDERS = `Keep every image src exactly as it is: an image that couldn't be made shows a placeholder (a data:image/svg+xml url), so leave it, and don't write another image url for it.`
 
-const rewriteRequest = (problems: string[], fellBack: boolean) =>
+/** Asks for a whole file again with `problems` fixed. `fellBack`: the file holds a placeholder image, which stays. */
+export const rewriteRequest = (problems: string[], fellBack: boolean) =>
   `This file has problems:\n${problems.map((problem) => `- ${problem}`).join("\n")}\n${fellBack ? `${KEEP_PLACEHOLDERS}\n` : ""}Rewrite the complete file with these fixed and everything else kept. Reply with only the file.`
 
 /**
