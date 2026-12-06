@@ -341,6 +341,11 @@ describe("writeSiteFile", () => {
     expect(await writeSiteFile("page", input())).toEqual({ code: homePage(), style: [] })
   })
 
+  it("takes the fenced block of an answer with notes after it", async () => {
+    answers(`\`\`\`tsx\n${homePage()}\`\`\`\n\nNotes: it uses HeroStatement.`)
+    expect(await writeSiteFile("page", input())).toEqual({ code: homePage(), style: [] })
+  })
+
   it("takes the first of several fenced blocks", async () => {
     answers(`\`\`\`tsx\n${homePage()}\`\`\`\n\nOr, shorter:\n\n\`\`\`tsx\nexport default function X() {}\n\`\`\``)
     expect(await writeSiteFile("page", input())).toEqual({ code: homePage(), style: [] })

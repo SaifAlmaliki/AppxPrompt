@@ -205,15 +205,14 @@ const PLACEHOLDER_SVG =
  */
 export const SITE_IMAGE_PLACEHOLDER = `data:image/svg+xml,${encodeURIComponent(PLACEHOLDER_SVG).replaceAll("'", "%27")}`
 
-/** The first fenced code block of an answer with words before it or more than one block; otherwise the visible code. */
+/** The first fenced code block of an answer with words before or after it, or more than one block; otherwise the visible code. */
 function finishedCode(raw: string): string {
   const fences = raw.match(/(?:^|\n)[ \t]*```/g)?.length ?? 0
+  const block = fences >= 2 ? /(?:^|\n)[ \t]*```[\w-]*[ \t]*\n([\s\S]*?)\n[ \t]*```/.exec(raw) : null
+  if (!block) return visibleCode(raw)
   const startsFenced = /^\s*```/.test(raw)
-  if (fences >= 2 && (!startsFenced || fences > 2)) {
-    const block = /(?:^|\n)[ \t]*```[\w-]*[ \t]*\n([\s\S]*?)\n[ \t]*```/.exec(raw)
-    if (block) return block[1]
-  }
-  return visibleCode(raw)
+  const textAfter = raw.slice(block.index + block[0].length).trim() !== ""
+  return !startsFenced || fences > 2 || textAfter ? block[1] : visibleCode(raw)
 }
 
 /**
