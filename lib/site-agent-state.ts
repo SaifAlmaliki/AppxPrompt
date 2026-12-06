@@ -123,6 +123,12 @@ function lastWrittenAfter(
   return stored ? { path: shown.path, code: stored.content } : state.lastWritten
 }
 
+function storedLastWritten(state: SiteAgentState): SiteAgentState["lastWritten"] {
+  const path = state.writing?.path ?? state.lastWritten?.path
+  const stored = path ? state.files.find((file) => file.path === path) : undefined
+  return stored ? { path: stored.path, code: stored.content } : null
+}
+
 function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
   switch (event.type) {
     case "status":
@@ -138,8 +144,9 @@ function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
     case "site-plan":
       return { ...state, plan: event.plan }
     case "project-status":
-      // Whatever the status, no write is still going: a failed delivery may lose the write's end.
-      return { ...state, status: event.status, writing: null, lastWritten: null }
+      // Whatever the status, no write is still going: a failed delivery may lose the write's end. The view stays on
+      // the last file only as stored, so code that was never saved isn't left on screen.
+      return { ...state, status: event.status, writing: null, lastWritten: storedLastWritten(state) }
     case "project-title":
       return { ...state, title: event.title }
     case "pages":

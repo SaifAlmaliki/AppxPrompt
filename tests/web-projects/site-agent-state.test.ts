@@ -206,11 +206,17 @@ describe("siteAgentReducer, the file being written", () => {
     expect(next.writing).toEqual({ ...homeFile, code: "" })
   })
 
-  it("drops the last written file when it's removed or the status changes", () => {
+  it("drops the last written file when it's removed, or when the status changes before it was saved", () => {
     const ended = siteAgentReducer(siteAgentReducer(withPages, ev({ type: "site-writing", file: form })), ev({ type: "site-writing", file: null }))
     expect(ended.lastWritten).not.toBeNull()
     expect(siteAgentReducer(ended, ev({ type: "site-files", put: [], removed: [form.path] })).lastWritten).toBeNull()
     expect(siteAgentReducer(ended, ev({ type: "project-status", status: "ready" })).lastWritten).toBeNull()
+  })
+
+  it("stays on the last saved file when the build ends", () => {
+    const ended = siteAgentReducer(siteAgentReducer(withPages, ev({ type: "site-writing", file: form })), ev({ type: "site-writing", file: null }))
+    const saved = siteAgentReducer(ended, ev({ type: "site-files", put: [{ path: form.path, content: "stored" }], removed: [] }))
+    expect(siteAgentReducer(saved, ev({ type: "project-status", status: "ready" })).lastWritten).toEqual({ path: form.path, code: "stored" })
   })
 
   it("clears a removed page's code", () => {
