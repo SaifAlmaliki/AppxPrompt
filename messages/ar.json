@@ -699,7 +699,27 @@
       "preview": "المعاينة"
     },
     "site": {
-      "chatNotice": "بناء موقعك عبر المحادثة قادم في تحديث قريب. أمّا الآن، فهذه معاينته المباشرة.",
+      "tabs": {
+        "preview": "المعاينة",
+        "code": "الشيفرة",
+        "activity": "النشاط"
+      },
+      "comingSoon": "قريبًا للمواقع",
+      "canvas": {
+        "empty": "تظهر صفحاتك هنا بعد وضع الخطة."
+      },
+      "code": {
+        "awaitingPlan": "بعد تأكيد الخطة، تظهر شيفرة كل صفحة هنا أثناء كتابتها."
+      },
+      "empty": "صف نشاطك التجاري والموقع الذي تريده.",
+      "openPage": "افتح \u2068{name}\u2069",
+      "build": {
+        "title": "جارٍ بناء موقعك"
+      },
+      "placeholder": {
+        "building": "جارٍ بناء صفحاتك…",
+        "plan": "اطلب تعديلات… مثال: أضف صفحة تعريفية"
+      },
       "previewLabel": "معاينة الموقع",
       "frameTitle": "معاينة مباشرة لـ {name}",
       "reload": "إعادة التحميل",
@@ -821,6 +841,31 @@
       "themeSave": "تعذّر حفظ السمة. حاول مرة أخرى.",
       "newSession": "تعذّر بدء جلسة جديدة. حاول مرة أخرى."
     }
+  },
+  "sitePlanCard": {
+    "label": "خطة \u2068{name}\u2069",
+    "title": "خطة الموقع",
+    "direction": "اتجاه التصميم",
+    "fonts": "{display} · {text}",
+    "pages": "{count, plural, zero {{count, number, integer} صفحة} one {صفحة واحدة} two {صفحتان} few {{count, number, integer} صفحات} many {{count, number, integer} صفحة} other {{count, number, integer} صفحة}}",
+    "access": {
+      "public": "عامة",
+      "signed-in": "للعملاء المسجّلين",
+      "owner": "لك وحدك"
+    },
+    "kind": {
+      "admin": "الإدارة"
+    },
+    "navigation": "التنقّل",
+    "header": "الترويسة",
+    "footer": "التذييل",
+    "signIn": "تسجيل الدخول",
+    "confirm": "أكّد وابنِ {count, plural, zero {{count, number, integer} صفحة} one {صفحة واحدة} two {صفحتين} few {{count, number, integer} صفحات} many {{count, number, integer} صفحة} other {{count, number, integer} صفحة}}",
+    "cost": "يستهلك {count, plural, zero {{count, number, integer} نقطة} one {نقطةً واحدةً} two {نقطتين} few {{count, number, integer} نقاط} many {{count, number, integer} نقطةً} other {{count, number, integer} نقطة}}. هل تريد تعديلات؟ أخبرني في المحادثة أدناه.",
+    "earlier": "نسخة سابقة",
+    "confirmed": "تم التأكيد",
+    "showDetails": "إظهار تفاصيل الشاشات",
+    "hideDetails": "إخفاء تفاصيل الشاشات"
   },
   "planCard": {
     "label": "خطة التطبيق: {name}",

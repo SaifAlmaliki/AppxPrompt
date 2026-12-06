@@ -699,7 +699,27 @@
       "preview": "Preview"
     },
     "site": {
-      "chatNotice": "Building your site by chat arrives in a coming update. For now, here's its live preview.",
+      "tabs": {
+        "preview": "Preview",
+        "code": "Code",
+        "activity": "Activity"
+      },
+      "comingSoon": "Coming soon for websites",
+      "canvas": {
+        "empty": "Your pages appear here once there's a plan."
+      },
+      "code": {
+        "awaitingPlan": "Once you confirm the plan, each page's code streams in here as the agent writes it."
+      },
+      "empty": "Describe your business and the site you want.",
+      "openPage": "Open {name}",
+      "build": {
+        "title": "Building your site"
+      },
+      "placeholder": {
+        "building": "Building your pages…",
+        "plan": "Ask for changes… e.g. Add an About page"
+      },
       "previewLabel": "Website preview",
       "frameTitle": "Live preview of {name}",
       "reload": "Reload",
@@ -821,6 +841,31 @@
       "themeSave": "Couldn't save the theme. Please try again.",
       "newSession": "Couldn't start a new session. Please try again."
     }
+  },
+  "sitePlanCard": {
+    "label": "Plan for {name}",
+    "title": "Website plan",
+    "direction": "Design direction",
+    "fonts": "{display} · {text}",
+    "pages": "{count, plural, one {# page} other {# pages}}",
+    "access": {
+      "public": "Public",
+      "signed-in": "Signed-in customers",
+      "owner": "Only you"
+    },
+    "kind": {
+      "admin": "Admin"
+    },
+    "navigation": "Navigation",
+    "header": "Header",
+    "footer": "Footer",
+    "signIn": "Sign in",
+    "confirm": "Confirm & build {count, plural, one {# page} other {# pages}}",
+    "cost": "Uses {count, plural, one {# credit} other {# credits}}. Want changes? Tell me in the chat below.",
+    "earlier": "Earlier version",
+    "confirmed": "Confirmed",
+    "showDetails": "Show screen details",
+    "hideDetails": "Hide screen details"
   },
   "planCard": {
     "label": "App plan: {name}",

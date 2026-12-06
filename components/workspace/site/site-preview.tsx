@@ -5,8 +5,14 @@ import { useFormatter, useTranslations } from "next-intl"
 import { CloudOffIcon, GlobeIcon, HourglassIcon, LockIcon, MoonIcon, RotateCwIcon } from "lucide-react"
 
 import { useBrowserTimeZone } from "@/hooks/use-browser-time-zone"
-import { useSitePreview } from "@/hooks/use-site-preview"
-import { DEVICE_WIDTHS, isSafePreviewUrl, type Device, type SitePreviewStatus } from "@/lib/site-preview-protocol"
+import type { useSitePreview } from "@/hooks/use-site-preview"
+import {
+  DEVICE_WIDTHS,
+  framedPreviewUrl,
+  withPreviewPath,
+  type Device,
+  type SitePreviewStatus,
+} from "@/lib/site-preview-protocol"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -18,13 +24,23 @@ function enteredPath(url: string) {
   return to?.startsWith("/") ? to : "/"
 }
 
-/** The owner's live website in a browser window: an address bar, reload, and the width it's shown at. */
-export function SitePreview({ projectId, title }: { projectId: string; title: string }) {
+/** The owner's live website in a browser window, at `path`: an address bar, reload, and the width it's shown at. */
+export function SitePreview({
+  preview,
+  title,
+  path,
+}: {
+  preview: ReturnType<typeof useSitePreview>
+  title: string
+  path: string
+}) {
   const t = useTranslations("workspace.site")
-  const { status, reload, retry } = useSitePreview(projectId)
+  const { status, reload, retry } = preview
   const [device, setDevice] = React.useState<Device>("desktop")
 
-  const url = status?.state === "running" && isSafePreviewUrl(status.url, window.location.origin) ? status.url : null
+  // The status is null on the server, so `window` is only read in the browser.
+  const framed = status ? framedPreviewUrl(status, window.location.origin) : null
+  const url = framed && withPreviewPath(framed, path)
   // A running answer whose address can't be trusted is shown as not available, and never framed.
   const shown: SitePreviewStatus | null = status?.state === "running" && !url ? { state: "unavailable" } : status
 

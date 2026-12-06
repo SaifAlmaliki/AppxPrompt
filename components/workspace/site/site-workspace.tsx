@@ -1,53 +1,141 @@
 "use client"
 
-import Link from "next/link"
+import * as React from "react"
 import { useTranslations } from "next-intl"
-import { ArrowLeftIcon, EyeIcon, GlobeIcon, MessageSquareIcon } from "lucide-react"
+import { ActivityIcon, Code2Icon, EyeIcon, GlobeIcon, LayoutGridIcon, MessageSquareIcon } from "lucide-react"
 
-import { LanguageToggle } from "@/components/language-toggle"
-import { Logo } from "@/components/home/logo"
+import { useSiteAgent } from "@/hooks/use-site-agent"
+import { useSitePreview } from "@/hooks/use-site-preview"
+import { useAuth } from "@/lib/auth-client"
+import type { ProjectStatus } from "@/lib/projects"
+import type { ProjectPage, SiteChatMessage, SitePlan } from "@/lib/site-protocol"
+import { cn } from "@/lib/utils"
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ActivityPanel } from "@/components/workspace/activity-panel"
+import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
 import { SitePreview } from "@/components/workspace/site/site-preview"
+import { SiteWorkspaceHeader } from "@/components/workspace/site/site-workspace-header"
 
-/** A website project's workspace. Building by chat comes later; for now it's the site's live preview. */
-export function SiteWorkspace({ project, readOnly }: { project: { id: string; title: string }; readOnly: boolean }) {
+const DESKTOP_QUERY = "(min-width: 1024px)"
+
+function subscribe(onChange: () => void) {
+  const mql = window.matchMedia(DESKTOP_QUERY)
+  mql.addEventListener("change", onChange)
+  return () => mql.removeEventListener("change", onChange)
+}
+
+const MOBILE_VIEWS = [
+  { id: "chat", icon: MessageSquareIcon },
+  { id: "canvas", icon: LayoutGridIcon },
+  { id: "preview", icon: GlobeIcon },
+] as const
+
+type MobileView = (typeof MOBILE_VIEWS)[number]["id"]
+type RightTab = "preview" | "code" | "activity"
+
+/** A website project's workspace, in the mobile workspace's shell: chat, canvas, and Preview, Code and Activity. */
+export function SiteWorkspace({
+  project,
+  credits,
+  messages,
+  pages,
+  readOnly,
+}: {
+  project: { id: string; title: string; status: ProjectStatus; plan: SitePlan | null }
+  credits: number
+  messages: SiteChatMessage[]
+  pages: ProjectPage[]
+  /** Someone the project was shared with, who can look but not change it. */
+  readOnly: boolean
+}) {
   const t = useTranslations("workspace")
   const tSite = useTranslations("workspace.site")
-  const tPlatforms = useTranslations("platforms")
+  const tCode = useTranslations("preview.code")
+  const agent = useSiteAgent(
+    project.id,
+    { messages, status: project.status, plan: project.plan, pages, title: project.title },
+    readOnly
+  )
+  // The only call: the preview tab, the canvas and the build share one status and one VM.
+  const preview = useSitePreview(project.id, !readOnly)
+  const { user, refresh: refreshAccount } = useAuth()
 
-  return (
-    <div className="relative flex h-dvh flex-col overflow-hidden bg-background">
-      <header className="relative z-20 grid h-14 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-border/60 bg-white/80 px-3 backdrop-blur-xl sm:px-4 md:grid-cols-[1fr_auto_1fr]">
-        <Link
-          href="/"
-          aria-label={t("backHome")}
-          className="inline-flex h-9 items-center gap-1.5 justify-self-start rounded-full ps-1.5 pe-1 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-        >
-          <ArrowLeftIcon aria-hidden className="size-4 rtl:-scale-x-100" />
-          <Logo showText={false} className="size-8 rounded-full" />
-        </Link>
+  // A build is charged when it starts, and what it didn't finish comes back if it fails.
+  React.useEffect(() => {
+    void refreshAccount()
+  }, [agent.busy, agent.status, refreshAccount])
 
-        <div className="flex min-w-0 items-center justify-center gap-2">
-          <h1 dir="auto" title={project.title} className="min-w-0 truncate text-sm font-semibold tracking-tight sm:text-base md:max-w-[32vw]">
-            {project.title}
-          </h1>
-          <span className="hidden shrink-0 items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs whitespace-nowrap text-muted-foreground sm:inline-flex">
-            <GlobeIcon aria-hidden className="size-3" />
-            {tPlatforms("web")}
-          </span>
-          {readOnly && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/10 px-2.5 py-1 text-xs font-medium text-violet-700">
-              <EyeIcon aria-hidden className="size-3" />
-              {t("header.viewOnly")}
-            </span>
+  const [path, setPath] = React.useState("/")
+  const [rightTab, setRightTab] = React.useState<RightTab>("preview")
+
+  // Assume desktop on the server; the three-panel layout is the main target.
+  const isDesktop = React.useSyncExternalStore(
+    subscribe,
+    () => window.matchMedia(DESKTOP_QUERY).matches,
+    () => true
+  )
+  const [mobileView, setMobileView] = React.useState<MobileView>("chat")
+
+  const openPage = React.useCallback(
+    (page: Pick<ProjectPage, "path">) => {
+      setPath(page.path)
+      setRightTab("preview")
+      if (!isDesktop) setMobileView("preview")
+    },
+    [isDesktop]
+  )
+
+  const header = (
+    <SiteWorkspaceHeader
+      projectId={project.id}
+      name={agent.title}
+      status={agent.status}
+      credits={user?.credits ?? credits}
+      readOnly={readOnly}
+    />
+  )
+  const chat = <SiteChatPanel agent={agent} readOnly={readOnly} onOpenPage={openPage} />
+  const canvas = (
+    <div
+      className="flex h-full min-h-0 items-center justify-center bg-neutral-50 p-6"
+      style={{ backgroundImage: "radial-gradient(rgba(76,29,149,0.14) 1px, transparent 1px)", backgroundSize: "22px 22px" }}
+    >
+      <div className="max-w-xs rounded-3xl border border-white/70 bg-white/80 p-6 text-center shadow-[0_12px_40px_-20px_rgba(76,29,149,0.35)] backdrop-blur">
+        <span className="mx-auto flex size-11 items-center justify-center rounded-2xl bg-linear-to-br from-indigo-100 to-fuchsia-100 text-violet-600">
+          <LayoutGridIcon className="size-5" />
+        </span>
+        <p className="mt-3 text-sm text-muted-foreground">{tSite("canvas.empty")}</p>
+      </div>
+    </div>
+  )
+  const right = (
+    <Tabs
+      value={rightTab}
+      onValueChange={(value) => setRightTab(value as RightTab)}
+      className="@container flex h-full min-h-0 gap-0 bg-white"
+    >
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
+        <TabsList className="h-8 rounded-full bg-muted/70 p-0.5">
+          <TabsTrigger value="preview" className="rounded-full px-3 data-active:text-violet-700">
+            <GlobeIcon />
+            {tSite("tabs.preview")}
+          </TabsTrigger>
+          <TabsTrigger value="code" className="rounded-full px-3 data-active:text-violet-700">
+            <Code2Icon />
+            {tSite("tabs.code")}
+          </TabsTrigger>
+          {!readOnly && (
+            <TabsTrigger value="activity" className="rounded-full px-3 data-active:text-violet-700">
+              <ActivityIcon />
+              {tSite("tabs.activity")}
+            </TabsTrigger>
           )}
-        </div>
+        </TabsList>
+      </div>
 
-        <div className="flex items-center justify-self-end">
-          <LanguageToggle />
-        </div>
-      </header>
-
-      <main className="flex min-h-0 flex-1 flex-col gap-3 bg-linear-to-b from-violet-50/60 to-white p-3 sm:p-4">
+      {/* Stays mounted, so switching tabs never reloads the site. */}
+      <TabsContent value="preview" keepMounted className="flex min-h-0 flex-col bg-linear-to-b from-violet-50/60 to-white p-4 data-hidden:hidden">
         {readOnly ? (
           <div className="flex flex-1 items-center justify-center">
             <div className="max-w-sm rounded-[2rem] border border-border/60 bg-white/80 p-8 text-center">
@@ -59,17 +147,79 @@ export function SiteWorkspace({ project, readOnly }: { project: { id: string; ti
             </div>
           </div>
         ) : (
-          <>
-            <p className="mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-border/60 bg-white py-1.5 ps-2 pe-3.5 text-xs text-muted-foreground shadow-xs">
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-violet-500/10 text-violet-700">
-                <MessageSquareIcon aria-hidden className="size-3" />
-              </span>
-              <span className="min-w-0">{tSite("chatNotice")}</span>
-            </p>
-            <SitePreview projectId={project.id} title={project.title} />
-          </>
+          <SitePreview preview={preview} title={agent.title} path={path} />
         )}
-      </main>
-    </div>
+      </TabsContent>
+      <TabsContent value="code" className="min-h-0">
+        <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+          <span className="flex size-12 items-center justify-center rounded-2xl bg-linear-to-br from-indigo-100 to-fuchsia-100 text-violet-600">
+            <Code2Icon className="size-5" />
+          </span>
+          <p className="text-sm font-medium">{tCode("emptyTitle")}</p>
+          <p className="max-w-xs text-xs text-muted-foreground">{tSite("code.awaitingPlan")}</p>
+        </div>
+      </TabsContent>
+      {!readOnly && (
+        <TabsContent value="activity" className="min-h-0">
+          <ActivityPanel projectId={project.id} />
+        </TabsContent>
+      )}
+    </Tabs>
+  )
+
+  if (isDesktop) {
+    return (
+      <>
+        {header}
+        <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+          <ResizablePanel id="chat" defaultSize="24%" minSize={280} maxSize="40%">
+            {chat}
+          </ResizablePanel>
+          <ResizableHandle className="hover:bg-violet-300 data-[separator=active]:bg-violet-400" />
+          <ResizablePanel id="canvas" defaultSize="46%" minSize={320}>
+            {canvas}
+          </ResizablePanel>
+          <ResizableHandle className="hover:bg-violet-300 data-[separator=active]:bg-violet-400" />
+          <ResizablePanel id="preview" defaultSize="30%" minSize={340} maxSize="45%">
+            {right}
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </>
+    )
+  }
+
+  return (
+    <>
+      {header}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1">
+          {mobileView === "chat" && chat}
+          {mobileView === "canvas" && canvas}
+          {mobileView === "preview" && right}
+        </div>
+        <nav
+          aria-label={t("sections.label")}
+          className="grid shrink-0 grid-cols-3 gap-1 border-t border-border/60 bg-white p-1.5"
+        >
+          {MOBILE_VIEWS.map(({ id, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={mobileView === id}
+              onClick={() => setMobileView(id)}
+              className={cn(
+                "flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium transition-colors",
+                mobileView === id
+                  ? "bg-violet-500/10 text-violet-700"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Icon className="size-4" />
+              {t(`sections.${id}`)}
+            </button>
+          ))}
+        </nav>
+      </div>
+    </>
   )
 }

@@ -6,8 +6,10 @@ import { ArrowLeftIcon } from "lucide-react"
 
 import { db, messages, projectAssets, screens } from "@/db"
 import { toProjectScreen, toProjectServerRoute } from "@/lib/agent-protocol"
+import { listSitePages, toProjectPage } from "@/lib/agent/web/pages-store"
 import { BACKEND_CONNECT_RESULTS, type BackendConnectResult } from "@/lib/backend-protocol"
 import { getBackendStatus } from "@/lib/cloudhike/backend"
+import { readSiteFiles } from "@/lib/generated-site/store"
 import { GITHUB_CONNECT_RESULTS, type GitHubConnectResult } from "@/lib/github-protocol"
 import { serverT } from "@/lib/i18n/server"
 import { getProjectAccess } from "@/lib/project-access"
@@ -20,6 +22,7 @@ import { integrationsEnabled } from "@/lib/services/flags"
 import { SERVICE_CONNECT_RESULTS, type ServiceConnectResult } from "@/lib/services/protocol"
 import { listServiceSummaries } from "@/lib/services/store"
 import { getCurrentUser } from "@/lib/session"
+import { isSitePlan, pageFilePath } from "@/lib/site-protocol"
 import { getObjectUrl } from "@/lib/storage"
 import { Logo } from "@/components/home/logo"
 import { SiteWorkspace } from "@/components/workspace/site/site-workspace"
@@ -59,7 +62,31 @@ export default async function WorkspacePage({
   if (!access) notFound()
   const { project, role } = access
   if (isWebPlatform(project.platform)) {
-    return <SiteWorkspace project={{ id: project.id, title: project.title }} readOnly={role !== "owner"} />
+    const siteThread = await db
+      .select({ id: messages.id, role: messages.role, content: messages.content, plan: messages.sitePlan })
+      .from(messages)
+      .where(and(eq(messages.projectId, project.id), eq(messages.archived, false)))
+      .orderBy(asc(messages.createdAt))
+    // Pages aren't server code, so whoever can open the project sees theirs, as a viewer sees an app's screens.
+    const pageRows = await listSitePages(project.id)
+    const pageFiles = await readSiteFiles(project.id, pageRows.map((row) => pageFilePath(row)))
+    const codeByPath = new Map(pageFiles.map((file) => [file.path, file.content]))
+    return (
+      <div className="relative flex h-dvh flex-col overflow-hidden bg-background">
+        <SiteWorkspace
+          project={{
+            id: project.id,
+            title: project.title,
+            status: project.status,
+            plan: isSitePlan(project.plan) ? project.plan : null,
+          }}
+          credits={user.credits}
+          messages={siteThread.map((message) => ({ ...message, plan: isSitePlan(message.plan) ? message.plan : null }))}
+          pages={pageRows.map((row) => toProjectPage(row, codeByPath.get(pageFilePath(row)) ?? null))}
+          readOnly={role !== "owner"}
+        />
+      </div>
+    )
   }
   // The workspace only shows mobile apps so far.
   if (!isMobilePlatform(project.platform)) notFound()
