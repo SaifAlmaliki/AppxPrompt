@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
 import { describe, expect, it, vi } from "vitest"
 
 import {
@@ -74,9 +79,9 @@ describe("the quality gate", () => {
     const gate = setup()
     expect(await gate.runAll(false)).toEqual({ ok: true })
     expect(gate.commands()).toEqual([
-      `node_modules/.bin/biome check --write ${PAGE} ${FORM}`,
+      `node_modules/.bin/biome check --write --no-errors-on-unmatched ${PAGE} ${FORM}`,
       `node appx/read-files.mjs ${PAGE} ${FORM}`,
-      `node_modules/.bin/biome check ${PAGE} ${FORM}`,
+      `node_modules/.bin/biome check --no-errors-on-unmatched ${PAGE} ${FORM}`,
       "node_modules/.bin/tsc --noEmit -p tsconfig.json",
       "node_modules/.bin/vitest run --passWithNoTests",
     ])
@@ -96,8 +101,26 @@ describe("the quality gate", () => {
     expect(calls[1][3]).toBe(220_000)
     expect(calls[2][2]).toEqual(["-rf", ".next-build"])
     expect(calls[3][2][0]).toBe("-e")
-    expect(calls[3][2]).toContain('/// <reference types="next" />\n')
+    expect(calls[3][2].slice(2)).toEqual(["--", '/// <reference types="next" />\n'])
     expect(calls.reduce((sum, call) => sum + call[3], 0)).toBeLessThanOrEqual(240_000)
+  })
+
+  it("restores next-env.d.ts with real node, even content that looks like a flag", async () => {
+    const content = "--require ./evil.js\n/// <reference types=\"next\" />\n"
+    const gate = setup({
+      handler: (cmd, args) => {
+        if (cmd === "node" && args[0] === "-e" && args[1].includes("readFileSync")) return ok(JSON.stringify(content))
+      },
+    })
+    await gate.step("p1", "build", { build: true })
+    const restore = gate.exec.mock.calls[3][2]
+    const dir = mkdtempSync(join(tmpdir(), "appx-next-env-"))
+    try {
+      execFileSync(process.execPath, restore, { cwd: dir })
+      expect(readFileSync(join(dir, "next-env.d.ts"), "utf8")).toBe(content)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it("cleans up after a failed build too, and deletes a next-env.d.ts that wasn't there", async () => {

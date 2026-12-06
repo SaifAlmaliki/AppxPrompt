@@ -85,6 +85,44 @@ describe("pageCheckProblem", () => {
   })
 })
 
+describe("failed Suspense boundaries in a 200", () => {
+  const ok200 = (body: string) => pageCheckProblem({ status: 200, body }, "", [PAGE])
+
+  it("fails a boundary React rendered as failed, with its message", () => {
+    const body =
+      '<main><!--$!--><template data-dgst="2193465" data-msg="Cannot read properties of undefined (reading &#x27;map&#x27;) &amp; more" data-stck="Error: x"></template><p>Loading</p><!--/$--></main>'
+    expect(ok200(body)).toMatch(/Cannot read properties of undefined \(reading 'map'\) & more/)
+  })
+
+  it("fails a boundary that failed after streaming, with its message", () => {
+    const body = '<div hidden id="S:0"></div><script>$RX=function(b,c,d,e,f){var a=1};;$RX("B:0","3341","boom \\u003c here","Error: boom\\n at x")</script>'
+    expect(ok200(body)).toMatch(/boom < here/)
+    expect(ok200('<script>$RX("B:1",null,"no digest")</script>')).toMatch(/no digest/)
+  })
+
+  it("fails a failed boundary even with no message", () => {
+    expect(ok200("<!--$!--><template></template><!--/$-->")).toMatch(/failed/)
+    expect(ok200('<script>$RX("B:2")</script>')).toMatch(/failed/)
+  })
+
+  it("passes next/dynamic's bail-out to client rendering", () => {
+    expect(
+      ok200('<!--$!--><template data-dgst="BAILOUT_TO_CLIENT_SIDE_RENDERING" data-msg="Bail out to client-side rendering: next/dynamic"></template><!--/$-->'),
+    ).toBeNull()
+    expect(ok200('<script>$RX("B:0","BAILOUT_TO_CLIENT_SIDE_RENDERING","Bail out to client-side rendering: next/dynamic")</script>')).toBeNull()
+  })
+
+  it("fails a real failure next to a bail-out", () => {
+    const body =
+      '<!--$!--><template data-dgst="BAILOUT_TO_CLIENT_SIDE_RENDERING"></template><!--/$--><script>$RX("B:3","99","db is down")</script>'
+    expect(ok200(body)).toMatch(/db is down/)
+  })
+
+  it("ignores React's $RX definition and a resolved boundary", () => {
+    expect(ok200("<script>$RX=function(b,c,d,e,f){var a=document.getElementById(b)};</script><!--$--><p>ok</p><!--/$-->")).toBeNull()
+  })
+})
+
 describe("pageRelevantFiles", () => {
   const f = (path: string, content = ""): SiteFile => ({ path, content })
 
@@ -148,6 +186,17 @@ describe("createPageChecker", () => {
     expect(result.problem).toContain("./app/(marketing)/page.tsx")
     expect(result.problem).not.toContain(secret)
     expect(result.problem).not.toContain("\u001b")
+  })
+
+  it("redacts secrets from a failed boundary's message", async () => {
+    const secret = "internal-secret-123456"
+    const body = `<!--$!--><template data-dgst="1" data-msg="env leaked ${secret}"></template>`
+    const result = await createPageChecker(fakeRunner({ sizes: ["0", "0"], tail: "", response: response(200, body) }), () => [secret])(
+      "p1",
+      "/",
+      [PAGE],
+    )
+    expect(result).toEqual({ ok: false, problem: expect.stringContaining("env leaked [redacted]") })
   })
 
   it("fails a 500 even with a quiet log", async () => {

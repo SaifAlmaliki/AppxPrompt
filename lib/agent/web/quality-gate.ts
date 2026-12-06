@@ -26,8 +26,14 @@ type GateCommand = { cmd: SiteExecCommand; args: readonly string[]; timeoutMs: n
 
 /** Format and lint also take the agent's paths. */
 export const GATE_COMMANDS: Readonly<Record<GateStep, GateCommand>> = {
-  format: { cmd: "node_modules/.bin/biome", args: ["check", "--write"], timeoutMs: 60_000, label: "Biome's formatter" },
-  lint: { cmd: "node_modules/.bin/biome", args: ["check"], timeoutMs: 60_000, label: "Biome" },
+  // --no-errors-on-unmatched: a path Biome's includes leave out isn't a failure.
+  format: {
+    cmd: "node_modules/.bin/biome",
+    args: ["check", "--write", "--no-errors-on-unmatched"],
+    timeoutMs: 60_000,
+    label: "Biome's formatter",
+  },
+  lint: { cmd: "node_modules/.bin/biome", args: ["check", "--no-errors-on-unmatched"], timeoutMs: 60_000, label: "Biome" },
   types: { cmd: "node_modules/.bin/tsc", args: ["--noEmit", "-p", "tsconfig.json"], timeoutMs: 120_000, label: "TypeScript" },
   tests: { cmd: "node_modules/.bin/vitest", args: ["run", "--passWithNoTests"], timeoutMs: 90_000, label: "Vitest" },
   // With its cleanup (BUILD_CLEANUP), at most 240 s.
@@ -222,7 +228,8 @@ export function createGateStep(deps: GateDeps): (projectId: string, step: GateSt
           const restored =
             saved === null
               ? await exec("node", ["-e", REMOVE_NEXT_ENV], BUILD_CLEANUP.restoreMs)
-              : await exec("node", ["-e", WRITE_NEXT_ENV, saved], BUILD_CLEANUP.restoreMs)
+              : // After `--`, node reads nothing as its own option, and process.argv[1] is still the content.
+                await exec("node", ["-e", WRITE_NEXT_ENV, "--", saved], BUILD_CLEANUP.restoreMs)
           return removed.exitCode === 0 && restored.exitCode === 0
         } catch {
           return false
