@@ -2,8 +2,18 @@ import { parse } from "@babel/parser"
 import * as zodModule from "zod"
 import { describe, expect, it } from "vitest"
 
-import type { DataCollection } from "@/lib/agent-protocol"
-import { COLLECTION_NAME, SitePlanError, siteSchemaFiles, siteTypesFile, validSeedItems } from "@/lib/generated-site/generate/data"
+import { COMPONENT_NAME, type DataCollection } from "@/lib/agent-protocol"
+import { siteBackendFiles } from "@/lib/generated-site/generate/backend"
+import {
+  checkSiteCollections,
+  COLLECTION_NAME,
+  RESERVED_TYPE_NAMES,
+  SITE_CODE_TYPE_NAMES,
+  SitePlanError,
+  siteSchemaFiles,
+  siteTypesFile,
+  validSeedItems,
+} from "@/lib/generated-site/generate/data"
 
 import { loadSiteModule } from "./load"
 
@@ -175,6 +185,52 @@ describe("siteSchemaFiles", () => {
     expect(() => siteSchemaFiles([bookings, { ...bookings, typeName: "Other" }])).toThrow(/bookings/)
     // NewBooking is already Booking's insert type.
     expect(() => siteSchemaFiles([bookings, { ...clients, name: "newBookings", typeName: "NewBooking" }])).toThrow(/NewBooking/)
+  })
+
+  it("refuses a type name the site's code or TypeScript already uses", () => {
+    for (const typeName of ["Document", "Record", "Date", "File"]) {
+      expect(() => checkSiteCollections([{ ...bookings, typeName }])).toThrow(/already used by the site's code/)
+    }
+    expect(() => checkSiteCollections([{ ...bookings, typeName: "Document" }])).toThrow(
+      'Collection "bookings": the type name "Document" is already used by the site\'s code; call it something like "ClinicDocument"',
+    )
+    expect(() => checkSiteCollections([{ ...bookings, typeName: "Document2" }])).not.toThrow()
+    // A lib/backend export.
+    expect(() => checkSiteCollections([{ ...bookings, typeName: "Collection" }])).toThrow(SitePlanError)
+    // Common business records, which only shadow a DOM global the site's code doesn't use.
+    for (const typeName of ["Event", "Comment", "Notification"]) expect(() => checkSiteCollections([{ ...bookings, typeName }])).not.toThrow()
+  })
+
+  it("keeps the reserved site type names equal to what lib/backend and lib/types.ts export", () => {
+    const files = [...siteBackendFiles([]), { path: "lib/types.ts", content: siteTypesFile([]) }]
+    const exported = new Set<string>()
+    for (const file of files) {
+      const program = parse(file.content, { sourceType: "module", plugins: ["typescript"] }).program
+      for (const node of program.body) {
+        if (node.type !== "ExportNamedDeclaration") continue
+        const declaration = node.declaration
+        if (declaration && "id" in declaration && declaration.id?.type === "Identifier") exported.add(declaration.id.name)
+        if (declaration?.type === "VariableDeclaration") {
+          for (const declarator of declaration.declarations) if (declarator.id.type === "Identifier") exported.add(declarator.id.name)
+        }
+        for (const specifier of node.specifiers) {
+          exported.add(specifier.exported.type === "Identifier" ? specifier.exported.name : specifier.exported.value)
+        }
+      }
+    }
+    // Only a PascalCase name can be a collection's type name.
+    const typeLike = [...exported].filter((name) => COMPONENT_NAME.test(name)).sort()
+    expect([...SITE_CODE_TYPE_NAMES].sort()).toEqual(typeLike)
+    for (const name of SITE_CODE_TYPE_NAMES) expect(RESERVED_TYPE_NAMES).toContain(name)
+    expect(RESERVED_TYPE_NAMES).not.toContain("BackendError")
+  })
+
+  it("says why a field can't be one every record already has", () => {
+    for (const name of ["id", "createdAt", "updatedAt"]) {
+      expect(() => checkSiteCollections([{ ...bookings, fields: [{ name, type: "string" }] }])).toThrow(
+        `Collection "bookings": the field "${name}" needs another name, because every record already has one`,
+      )
+    }
   })
 
   it("matches the collection name pattern", () => {

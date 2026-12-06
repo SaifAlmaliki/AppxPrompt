@@ -33,6 +33,61 @@ const OBJECT_MEMBERS = [
   "valueOf",
 ]
 
+/** The PascalCase names lib/backend/ and lib/types.ts export, which a record type would clash with. Kept equal to them by a test. */
+export const SITE_CODE_TYPE_NAMES: readonly string[] = [
+  "Auth",
+  "AuthUser",
+  "BackendProvider",
+  "COLLECTIONS",
+  "Collection",
+  "CollectionName",
+  "CollectionRecords",
+  "Document",
+  "FileStorage",
+  "KeyValueStore",
+  "Mailer",
+  "NewDocument",
+  "StoredFile",
+]
+
+// Global types a page's code uses, which a record type of the same name would shadow. Event, Comment and
+// Notification are left out: they're common records, and the site's code doesn't use those globals.
+const GLOBAL_TYPE_NAMES = [
+  "Record",
+  "Partial",
+  "Required",
+  "Readonly",
+  "Pick",
+  "Omit",
+  "Array",
+  "Object",
+  "String",
+  "Number",
+  "Boolean",
+  "Date",
+  "Error",
+  "Map",
+  "Set",
+  "Promise",
+  "File",
+  "Blob",
+  "Image",
+  "Request",
+  "Response",
+  "Headers",
+  "URL",
+  "Node",
+  "Element",
+  "Text",
+  "Location",
+  "History",
+  "Storage",
+  "Metadata",
+]
+
+/** Type names a collection can't have, for its record type or its New type. */
+export const RESERVED_TYPE_NAMES: readonly string[] = [...SITE_CODE_TYPE_NAMES, ...GLOBAL_TYPE_NAMES]
+
 const ZOD_TYPES: Record<DataFieldType, string> = {
   string: "z.string()",
   number: "z.number()",
@@ -57,12 +112,19 @@ export function checkSiteCollections(collections: DataCollection[]): void {
     names.add(collection.name)
     // Each collection exports its type and its New type, so neither may be another's.
     for (const typeName of [collection.typeName, `New${collection.typeName}`]) {
+      if (RESERVED_TYPE_NAMES.includes(typeName))
+        fail(
+          collection,
+          `the type name ${JSON.stringify(typeName)} is already used by the site's code; call it something like ${JSON.stringify(`Clinic${collection.typeName}`)}`,
+        )
       if (typeNames.has(typeName)) fail(collection, `the type name ${typeName} is already used by another collection`)
       typeNames.add(typeName)
     }
     const fields = new Set<string>(DOCUMENT_FIELDS)
     for (const field of collection.fields) {
       if (typeof field.name !== "string") fail(collection, "a field has no name")
+      if (DOCUMENT_FIELDS.includes(field.name))
+        fail(collection, `the field ${JSON.stringify(field.name)} needs another name, because every record already has one`)
       if (OBJECT_MEMBERS.includes(field.name))
         fail(collection, `the field ${JSON.stringify(field.name)} needs another name, because every JavaScript object already has one`)
       if (fields.has(field.name)) fail(collection, `the field ${JSON.stringify(field.name)} is declared twice`)

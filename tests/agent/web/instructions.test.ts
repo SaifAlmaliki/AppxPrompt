@@ -186,6 +186,17 @@ describe("site builder instructions", () => {
     expect(SITE_PAGE_INSTRUCTIONS).toMatch(/through the site's wrapper component \(such as BookingForm\)/)
   })
 
+  it("tells a page how to fill the booking widget's props", () => {
+    expect(SITE_PAGE_INSTRUCTIONS).toMatch(/`timeZone` is the business's IANA zone/)
+    expect(SITE_PAGE_INSTRUCTIONS).toContain('`times` are "HH:mm"')
+    expect(SITE_PAGE_INSTRUCTIONS).toContain("`closedWeekdays` uses 0 = Sunday")
+    expect(SITE_PAGE_INSTRUCTIONS).toContain('`today` is "yyyy-MM-dd"')
+  })
+
+  it.each(Object.entries(BUILDER_STRINGS))("%s imports by @/ or package, never by a relative path", (_, s) => {
+    expect(s).toMatch(/never by a relative path \("\.\/", "\.\.\/"\)/)
+  })
+
   it("lists every section with its props, and every kit component", () => {
     for (const entry of SECTION_LIBRARY) {
       expect(SITE_ARCHITECTURE).toContain(entry.name)

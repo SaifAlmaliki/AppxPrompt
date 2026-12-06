@@ -203,7 +203,7 @@ const NAME_ONLY_KIT: ReadonlySet<string> = new Set(["SkipLink", "ThemeProvider",
 /** What a page needs to know of the widgets it only renders through the site's own wrapper components. */
 const WRAPPED_WIDGETS: Readonly<Record<string, string>> = {
   BookingWidget:
-    "The booking form: services, a calendar, the day's times, then the visitor's details. A page renders it through the site's wrapper component (such as BookingForm), with these props except onSubmit, labels and taken.",
+    "The booking form: services, a calendar, the day's times, then the visitor's details. A page renders it through the site's wrapper component (such as BookingForm), with these props except onSubmit, labels and taken: `timeZone` is the business's IANA zone (such as \"Europe/London\"), `times` are \"HH:mm\", `closedWeekdays` uses 0 = Sunday, and `today` is \"yyyy-MM-dd\".",
   ContactSection:
     "The contact section: the business's details in an <address> beside a message form. A page renders it through the site's wrapper component (such as ContactForm), with these props except onSubmit and labels, and details from siteConfig.contact.",
 }
@@ -286,7 +286,7 @@ ${IMAGE_RULE}
 
 # Code
 - Strict TypeScript: no \`any\`, no \`@ts-ignore\` or \`@ts-expect-error\`, and no \`!\` on a value that can be missing. Type every prop.
-- Import only from these packages and their subpaths (such as "next/link"): ${quoted(SITE_ALLOWED_PACKAGES)}; and from the site's own existing modules: the kit, the sections, the site's components you're given, "@/lib/utils", "@/lib/site-config", "@/lib/types" and "@/lib/backend" (client components only). Never import \`lib/env.ts\` or anything in \`server/\` from a client component, and never import a file that doesn't exist. Icons are lucide-react components (\`import { CalendarIcon } from "lucide-react"\`), with \`aria-hidden\` when decorative.
+- Import only from these packages and their subpaths (such as "next/link"): ${quoted(SITE_ALLOWED_PACKAGES)}; and from the site's own existing modules: the kit, the sections, the site's components you're given, "@/lib/utils", "@/lib/site-config", "@/lib/types" and "@/lib/backend" (client components only). Never import \`lib/env.ts\` or anything in \`server/\` from a client component, and never import a file that doesn't exist. Import a site file by its "@/" path and a package by its name, never by a relative path ("./", "../"). Icons are lucide-react components (\`import { CalendarIcon } from "lucide-react"\`), with \`aria-hidden\` when decorative.
 - Write it as Biome formats it: lines of at most ${SITE_LINE_WIDTH} characters, ${SITE_INDENT_WIDTH} spaces, double quotes, semicolons, trailing commas, and imports sorted (packages first, then "@/"). The code must pass \`biome check\` and \`tsc --noEmit\` as it is: no unused imports or variables, no placeholder comments like "// TODO", no \`console.log\`, no dead code, and comments only where something isn't obvious.
 - Small pieces with one job and descriptive names. Show loading, empty and error states for any data you read, and handle a failed save where it happens.
 
