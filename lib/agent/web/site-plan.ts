@@ -10,11 +10,11 @@ import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/gener
 import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, type HeaderVariant } from "@/lib/generated-site/generate/shell"
 import { isWebPlatform } from "@/lib/projects"
 import {
+  isReservedPageSegment,
   isSitePlan,
   PAGE_ACCESS,
   PAGE_KINDS,
   PAGE_PATH,
-  RESERVED_PAGE_SEGMENTS,
   type PlannedPage,
   type SiteContact,
   type SiteNavLink,
@@ -29,6 +29,11 @@ export const MAX_FOOTER_LINKS = 12
 export function headerLinkLimit(variant: HeaderVariant): number {
   return Math.min(MAX_HEADER_LINKS, HEADER_NAV_LIMITS[variant])
 }
+
+/** The header layouts that hold fewer links, e.g. "5 with the split header". */
+const TIGHTER_HEADERS = HEADER_VARIANTS.filter((variant) => headerLinkLimit(variant) < MAX_HEADER_LINKS)
+  .map((variant) => `${headerLinkLimit(variant)} with the ${variant} header`)
+  .join(", ")
 
 const MAX_ADDRESS = 200
 const MAX_PHONE = 40
@@ -48,7 +53,7 @@ const pageSchema = z.object({
   path: z
     .string()
     .describe(
-      "The URL path: '/' for the home page, otherwise up to 3 lowercase kebab-case segments like '/services' or '/about/team'. No [params], and never starting with api, appx, appx-enter, appx-internal or _next.",
+      "The URL path: '/' for the home page, otherwise up to 3 lowercase kebab-case segments like '/services' or '/about/team'. No [params], and never starting with api, appx or appx-anything, _next or opengraph-image.",
     ),
   purpose: z.string().describe("One sentence on what a visitor does here"),
   keyElements: z.array(z.string()).describe("3 to 6 concrete sections or elements with real content"),
@@ -75,9 +80,13 @@ export const sitePlanSchema = z.object({
   navigation: z.object({
     header: z
       .array(navLinkSchema)
-      .describe(`The header's links, at most ${MAX_HEADER_LINKS} (5 with the split header). Never an owner page.`),
+      .describe(
+        `The header's links, at most ${MAX_HEADER_LINKS}${TIGHTER_HEADERS ? ` (${TIGHTER_HEADERS})` : ""}. Never an owner page.`,
+      ),
     footer: z.array(navLinkSchema).describe(`The footer's links, at most ${MAX_FOOTER_LINKS}. Never an owner page.`),
-    signIn: z.boolean().describe("Whether the header shows a sign-in link"),
+    signIn: z
+      .boolean()
+      .describe("Whether the header should show a sign-in link. Sites can't have accounts yet, so it's always saved as false."),
     headerVariant: z
       .enum(HEADER_VARIANTS)
       .nullable()
@@ -109,7 +118,7 @@ function pathProblem(page: InputPage): string | null {
     return `Page "${page.name}" has the path "${page.path}". A path is "/" or up to 3 lowercase kebab-case segments like "/services" or "/about/team", with no [params], groups or special folders.`
   }
   const first = page.path.split("/")[1]
-  if ((RESERVED_PAGE_SEGMENTS as readonly string[]).includes(first)) {
+  if (isReservedPageSegment(first)) {
     return `Page "${page.name}" has the path "${page.path}", but the site keeps paths starting "/${first}" for itself. Pick another path.`
   }
   return null

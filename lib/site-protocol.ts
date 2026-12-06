@@ -141,6 +141,21 @@ export const PAGE_PATH = /^\/(?:[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-
 /** First path segments the site keeps for its own routes. */
 export const RESERVED_PAGE_SEGMENTS = ["api", "appx", "appx-enter", "appx-internal", "_next"] as const
 
+/** Extensionless routes the shell writes at the site's root: app/opengraph-image.tsx is served at /opengraph-image. */
+export const SHELL_ROUTE_SEGMENTS = ["opengraph-image"] as const
+
+/**
+ * Whether a page's first path segment belongs to the site itself. Every `appx` or `appx-*` segment is kept for the
+ * preview's own routes, since the front gate turns away anything starting "/appx-internal", even "/appx-internals".
+ */
+export function isReservedPageSegment(segment: string): boolean {
+  return (
+    (RESERVED_PAGE_SEGMENTS as readonly string[]).includes(segment) ||
+    /^appx(?:-|$)/.test(segment) ||
+    (SHELL_ROUTE_SEGMENTS as readonly string[]).includes(segment)
+  )
+}
+
 /** "/" or one or more segments, each a kebab-case name or `[param]`. */
 export const SITE_PAGE_PATH = /^\/$|^(?:\/(?:[a-z0-9][a-z0-9-]*|\[[a-z][A-Za-z0-9]*\]))+$/
 

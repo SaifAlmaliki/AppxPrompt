@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 
-const returned = vi.hoisted(() => ({ rows: [] as unknown[], set: [] as unknown[] }))
+const returned = vi.hoisted(() => ({ rows: [] as unknown[], set: [] as unknown[], where: [] as unknown[] }))
 
 vi.mock("@/db", async () => ({
   ...(await vi.importActual<object>("@/db/schema")),
@@ -8,11 +8,19 @@ vi.mock("@/db", async () => ({
     update: () => ({
       set: (values: unknown) => {
         returned.set.push(values)
-        return { where: () => ({ returning: async () => returned.rows }) }
+        return {
+          where: (condition: unknown) => {
+            returned.where.push(condition)
+            return { returning: async () => returned.rows }
+          },
+        }
       },
     }),
   },
 }))
+
+import type { SQL } from "drizzle-orm"
+import { PgDialect } from "drizzle-orm/pg-core"
 
 import {
   headerLinkLimit,
@@ -24,8 +32,9 @@ import {
   type SitePlanInput,
 } from "@/lib/agent/web/site-plan"
 import { DESIGN_DIRECTIONS, DIRECTION_SHELL } from "@/lib/generated-site/directions"
-import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS } from "@/lib/generated-site/generate/shell"
-import { PAGE_PATH, RESERVED_PAGE_SEGMENTS, type SitePlan } from "@/lib/site-protocol"
+import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, siteShellFiles } from "@/lib/generated-site/generate/shell"
+import { isReservedPageSegment, PAGE_PATH, RESERVED_PAGE_SEGMENTS, SHELL_ROUTE_SEGMENTS, type SitePlan } from "@/lib/site-protocol"
+import { SITE_PLAN_FIXTURE } from "../../generated-site/site-plan-fixture"
 
 type InputOptions = {
   extraPath?: string
@@ -109,6 +118,13 @@ describe("sitePlanSchema", () => {
     expect(sitePlanSchema.safeParse({ ...input(), navigation: { ...input().navigation, headerVariant: "mega" } }).success).toBe(false)
   })
 
+  it("describes the header limits from the layouts' own, and sign-in as always off for now", () => {
+    const { header, signIn } = sitePlanSchema.shape.navigation.shape
+    expect(header.description).toContain(`at most ${MAX_HEADER_LINKS} (${headerLinkLimit("split")} with the split header)`)
+    expect(header.description).not.toMatch(/with the (bar|centered) header/)
+    expect(signIn.description).toMatch(/always saved as false/)
+  })
+
   it("has no min, max or regex constraints, which strict tool schemas may refuse", () => {
     const json = JSON.stringify(sitePlanSchema.toJSONSchema())
     expect(json).not.toMatch(/"(minLength|maxLength|minItems|maxItems|pattern|minimum|maximum)"/)
@@ -154,6 +170,32 @@ describe("normalizeSitePlan", () => {
 
   it("allows a reserved word deeper in the path", () => {
     expect(typeof normalizeSitePlan(input({ extraPath: "/help/api" }), opts)).toBe("object")
+  })
+
+  // The front gate turns away anything starting "/appx-internal", and appx-* is kept for the preview's routes.
+  it.each(["/appx-internals", "/appx-tools", "/appx/x", "/opengraph-image", "/opengraph-image/x"])(
+    "refuses %s, which the site or its shell keeps for itself",
+    (path) => {
+      expect(normalizeSitePlan(input({ extraPath: path }), opts)).toMatch(/keeps paths starting/)
+    },
+  )
+
+  it.each(["/apps", "/appxtra", "/happx", "/opengraph", "/images/opengraph-image"])("allows %s", (path) => {
+    expect(typeof normalizeSitePlan(input({ extraPath: path }), opts)).toBe("object")
+  })
+
+  it("can't express the shell's files with extensions as page paths", () => {
+    for (const path of ["/sitemap.xml", "/robots.txt", "/icon.svg", "/favicon.ico"]) expect(PAGE_PATH.test(path), path).toBe(false)
+  })
+
+  it("reserves every extensionless route the shell writes at the root", () => {
+    const roots = siteShellFiles(SITE_PLAN_FIXTURE)
+      .map((f) => /^app\/([^/(]+)\.(?:tsx?|jsx?)$/.exec(f.path)?.[1])
+      .filter((name): name is string => !!name && !["layout", "not-found", "page", "loading", "error", "global-error"].includes(name))
+    expect(roots).toContain("opengraph-image")
+    // sitemap.ts and robots.ts are served as /sitemap.xml and /robots.txt, which PAGE_PATH can't express.
+    for (const name of roots.filter((n) => n !== "sitemap" && n !== "robots")) expect(isReservedPageSegment(name), name).toBe(true)
+    expect(SHELL_ROUTE_SEGMENTS).toEqual(["opengraph-image"])
   })
 
   it("keeps the page count within the plan's limit", () => {
@@ -306,6 +348,15 @@ describe("mergeSitePlan", () => {
     returned.rows = [{ platform: "web", plan: { ...saved, siteName: "Shore Physio" } }]
     await expect(mergeSitePlan("p1", { siteName: "Shore Physio" })).resolves.toEqual({ ...saved, siteName: "Shore Physio" })
     expect(returned.set).toHaveLength(1)
+  })
+
+  it("only ever updates a website's row", async () => {
+    returned.where.length = 0
+    returned.rows = [{ platform: "web", plan: normalizeSitePlan(input(), opts) }]
+    await mergeSitePlan("p1", { siteName: "Shore Physio" })
+    const query = new PgDialect().sqlToQuery(returned.where[0] as SQL)
+    expect(query.sql).toMatch(/"projects"\."id" = \$1 and "projects"\."platform" = \$2/)
+    expect(query.params).toEqual(["p1", "web"])
   })
 
   it("throws when the project isn't a website", async () => {
