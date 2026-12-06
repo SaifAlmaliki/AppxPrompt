@@ -152,12 +152,19 @@ const setTheme = tool<typeof themeSchema, WebPlannerContext>({
     const direction = input.direction ?? current.direction
     const { name, themes } = DESIGN_DIRECTIONS[direction]
     const themeId = input.themeId ?? (direction === current.direction ? null : themes[0].id)
-    if (!themeId) return `Theme not saved: name a theme or a direction. The ${name} direction's themes are ${themes.map((theme) => theme.id).join(", ")}.`
+    const ids = themes.map((theme) => theme.id).join(", ")
+    if (!themeId) {
+      return input.direction
+        ? `Theme not saved: the site already uses the ${name} direction, so name one of its themes: ${ids}.`
+        : `Theme not saved: name a theme or a direction. The ${name} direction's themes are ${ids}.`
+    }
     if (!themes.some((theme) => theme.id === themeId)) {
       return `Theme not saved: the ${name} direction's themes are ${themes.map((theme) => theme.id).join(", ")}. Use one of these ids, or name its direction too.`
     }
 
     ctx.plan = await mergeSitePlan(ctx.projectId, { design: normalizeSiteDesign({ direction, themeId }) })
+    // A plan proposed earlier this turn is saved with the reply, so its card shows the theme it now has.
+    if (ctx.proposedPlan) ctx.proposedPlan = ctx.plan
     // Once the build has written the generated files, they're rewritten from the new design for the preview.
     if (ctx.plan.buildSteps?.shell) {
       const files = generatedSiteFiles(ctx.plan)

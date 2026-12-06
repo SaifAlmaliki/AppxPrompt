@@ -436,6 +436,20 @@ describe("set_theme", () => {
     expect(emit).not.toHaveBeenCalled()
   })
 
+  it("asks for a theme when only the current direction is named", async () => {
+    const answer = await callTool("set_theme", { direction: "calm-clinical", themeId: null }, context({ plan: proposed() }).ctx)
+    const ids = DESIGN_DIRECTIONS["calm-clinical"].themes.map((theme) => theme.id).join(", ")
+    const { name } = DESIGN_DIRECTIONS["calm-clinical"]
+    expect(answer).toBe(`Theme not saved: the site already uses the ${name} direction, so name one of its themes: ${ids}.`)
+    expect(mergeSitePlan).not.toHaveBeenCalled()
+  })
+
+  it("asks for a theme or a direction when given neither", async () => {
+    const answer = await callTool("set_theme", { direction: null, themeId: null }, context({ plan: proposed() }).ctx)
+    expect(answer).toMatch(/^Theme not saved: name a theme or a direction\./)
+    expect(mergeSitePlan).not.toHaveBeenCalled()
+  })
+
   it("refuses while the site is being built", async () => {
     const { ctx } = context({ plan: proposed(), status: "building" })
     expect(await callTool("set_theme", { direction: null, themeId: otherTheme.id }, ctx)).toBe(
@@ -505,6 +519,19 @@ describe("runWebPlannerTurn", () => {
     expect(events).toContainEqual({ type: "project-title", title: "Harbour Physio" })
     expect(message?.values).toMatchObject({ content: "Here's the plan.", sitePlan: plan })
     expect(result.plan).toEqual(plan)
+  })
+
+  it("saves the reply's plan with a theme switched after it in the same turn", async () => {
+    const otherTheme = DESIGN_DIRECTIONS["calm-clinical"].themes.find((theme) => theme.id !== "linen")!
+    vi.mocked(mergeSitePlan).mockImplementationOnce(async (_projectId, changes) => ({ ...savedPlan(), ...changes }))
+    const { message, events } = await turn(
+      [[[{ call: "propose_plan", args: planInput() }], [{ call: "set_theme", args: { direction: null, themeId: otherTheme.id } }], [{ text: "Done." }]]],
+      [{ role: "user", content: "just build it", plan: null }]
+    )
+    const sitePlan = message?.values?.sitePlan as SitePlan
+    expect(sitePlan.design.themeId).toBe(otherTheme.id)
+    expect(sitePlan.pages).toEqual(savedPlan().pages)
+    expect(events.find((e) => e.type === "site-message")).toMatchObject({ message: { plan: { design: { themeId: otherTheme.id } } } })
   })
 
   it("falls back to the site plan copy when the model says nothing after a plan", async () => {
