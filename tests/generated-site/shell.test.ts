@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { createElement, type ReactElement, type ReactNode } from "react"
 import * as React from "react"
 import * as jsxRuntime from "react/jsx-runtime"
@@ -9,7 +10,13 @@ import { SITE_UI_COPY } from "@/lib/generated-site/copy"
 import { DESIGN_DIRECTIONS, DIRECTION_SHELL } from "@/lib/generated-site/directions"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { siteEnvFile } from "@/lib/generated-site/generate/server"
-import { siteConfigFile, siteShellFiles } from "@/lib/generated-site/generate/shell"
+import {
+  FOOTER_VARIANTS,
+  HEADER_NAV_LIMITS,
+  HEADER_VARIANTS,
+  siteConfigFile,
+  siteShellFiles,
+} from "@/lib/generated-site/generate/shell"
 import type { SitePlan } from "@/lib/site-protocol"
 
 import { loadSiteModule } from "./load"
@@ -82,6 +89,13 @@ function config(sitePlan: SitePlan) {
   return loadSiteModule([{ path: "lib/site-config.ts", content: siteConfigFile(sitePlan) }], "lib/site-config.ts", {}).siteConfig
 }
 
+/** The paths the generated sitemap lists. */
+function sitemapOf(sitePlan: SitePlan): string[] {
+  return load(sitePlan, "app/sitemap.ts").exports.default().map((entry: { url: string }) => entry.url.slice(SITE_URL.length))
+}
+
+const withContact: SitePlan = { ...plan, contact: { phone: "0131 496 0000" } }
+
 describe("siteConfigFile", () => {
   it("holds the plan's text, navigation, shell variants and interface copy", () => {
     expect(config(plan)).toEqual({
@@ -111,6 +125,16 @@ describe("siteConfigFile", () => {
     const unknown = config({ ...plan, navigation: { ...plan.navigation, headerVariant: "mega", footerVariant: "huge" } })
     expect(unknown.header.variant).toBe("bar")
     expect(unknown.footer.variant).toBe("columns")
+  })
+
+  it("holds the plan's contact details, only the ones it has", () => {
+    expect(config(plan)).not.toHaveProperty("contact")
+    expect(config({ ...plan, contact: { phone: "0131 496 0000" } }).contact).toEqual({ phone: "0131 496 0000" })
+    const full = { address: "12 Shore St", phone: "0131 496 0000", email: "hello@harbour.example", hours: ["Mon–Fri 8–6"] }
+    expect(config({ ...plan, contact: full }).contact).toEqual(full)
+    expect(config({ ...plan, contact: { address: "", hours: [] } })).not.toHaveProperty("contact")
+    expect(config({ ...plan, contact: { address: "</script>\u2028" } }).contact).toEqual({ address: "</script>\u2028" })
+    expect(siteConfigFile({ ...plan, contact: { address: "a\u2028b" } })).toContain("a\\u2028b")
   })
 
   it("only offers a theme toggle for paired themes", () => {
@@ -229,6 +253,22 @@ describe("route-group layouts", () => {
     else expect(recorded.header).not.toHaveProperty("cta")
   })
 
+  it("passes the plan's contact details to the footer, only when it has some", () => {
+    for (const group of ["(marketing)", "(app)"]) {
+      expect(render(withContact, `app/${group}/layout.tsx`, { children: "x" }).recorded.footer.contact).toEqual({ phone: "0131 496 0000" })
+      expect(render(plan, `app/${group}/layout.tsx`, { children: "x" }).recorded.footer).not.toHaveProperty("contact")
+    }
+    expect(render(withContact, "app/not-found.tsx").recorded.footer.contact).toEqual({ phone: "0131 496 0000" })
+    expect(render(plan, "app/not-found.tsx").recorded.footer).not.toHaveProperty("contact")
+    expect(file(siteShellFiles(withContact), "app/(marketing)/layout.tsx")).toContain("contact={siteConfig.contact}")
+    // An `as const` list is readonly, and the footer's `hours` isn't, so it's copied.
+    const hours = { ...plan, contact: { email: "hello@harbour.example", hours: ["Mon–Fri 8–6", "Sat 9–1"] } }
+    expect(file(siteShellFiles(hours), "app/(marketing)/layout.tsx")).toContain(
+      "contact={{ ...siteConfig.contact, hours: [...siteConfig.contact.hours] }}",
+    )
+    expect(render(hours, "app/(marketing)/layout.tsx").recorded.footer.contact).toEqual(hours.contact)
+  })
+
   it("passes empty link lists as [] (an empty `as const` list can't be mapped) and leaves out an empty tagline", () => {
     const bare: SitePlan = { ...plan, tagline: " ", navigation: { header: [], footer: [], signIn: false } }
     const source = file(siteShellFiles(bare), "app/(marketing)/layout.tsx")
@@ -303,13 +343,21 @@ describe("SEO files", () => {
   ]
   const wide = { ...plan, pages }
 
-  it("lists public marketing pages without parameters in the sitemap", () => {
+  it("lists public marketing and app pages without parameters in the sitemap", () => {
     const sitemap = load(wide, "app/sitemap.ts").exports.default
     expect(sitemap()).toEqual([
       { url: "https://harbour.example/" },
       { url: "https://harbour.example/services" },
       { url: "https://harbour.example/book" },
+      { url: "https://harbour.example/dashboard" },
     ])
+    const page = plan.pages[0]
+    expect(sitemapOf({ ...plan, pages: [...plan.pages, { ...page, path: "/shop", kind: "app", access: "public" }] })).toContain("/shop")
+    expect(sitemapOf({ ...plan, pages: [...plan.pages, { ...page, path: "/account", kind: "app", access: "signed-in" }] })).not.toContain("/account")
+    expect(sitemapOf({ ...plan, pages: [...plan.pages, { ...page, path: "/admin/x", kind: "admin", access: "owner" }] })).not.toContain("/admin/x")
+    expect(sitemapOf({ ...plan, pages: [...plan.pages, { ...page, path: "/shop/[id]", kind: "app", access: "public" }] })).not.toContain(
+      "/shop/[id]",
+    )
     expect(load(wide, "app/sitemap.ts", "https://harbour.example/").exports.default()[1]).toEqual({ url: "https://harbour.example/services" })
     expect(file(siteShellFiles(wide), "app/sitemap.ts")).not.toContain("use cache")
     expect(file(siteShellFiles(wide), "app/sitemap.ts")).toContain("MetadataRoute.Sitemap")
@@ -440,6 +488,15 @@ describe("SEO files", () => {
 })
 
 describe("the shell", () => {
+  it("mirrors the site header's and footer's layouts and the header's desktop link limits", () => {
+    const header = readFileSync("site-template/components/sections/site-header.tsx", "utf8")
+    const footer = readFileSync("site-template/components/sections/site-footer.tsx", "utf8")
+    expect(header).toContain(`variant?: ${HEADER_VARIANTS.map((v) => `"${v}"`).join(" | ")};`)
+    expect(footer).toContain(`variant?: ${FOOTER_VARIANTS.map((v) => `"${v}"`).join(" | ")};`)
+    const limits = HEADER_VARIANTS.map((v) => `${v}: ${HEADER_NAV_LIMITS[v]}`).join(", ")
+    expect(header).toContain(`export const HEADER_NAV_LIMITS = { ${limits} } as const;`)
+  })
+
   it("never reads backend state, so the first client render matches the server's", () => {
     for (const f of siteShellFiles(plan)) expect(f.content, f.path).not.toContain("@/lib/backend")
   })

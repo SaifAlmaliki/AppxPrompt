@@ -17,8 +17,10 @@ vi.mock("@/db", () => {
       set: (values: unknown) => ({
         where: () => {
           updates.push(values)
-          const done = Promise.resolve([{ plan: { screens: [] } }]) as Promise<unknown[]> & { returning: () => Promise<unknown[]> }
-          done.returning = async () => [{ plan: { screens: [] } }]
+          const done = Promise.resolve([{ platform: "ios-android", plan: { screens: [] } }]) as Promise<unknown[]> & {
+            returning: () => Promise<unknown[]>
+          }
+          done.returning = async () => [{ platform: "ios-android", plan: { screens: [] } }]
           return done
         },
       }),
@@ -179,7 +181,7 @@ describe("removing a service", () => {
     vi.mocked(removeService).mockRejectedValueOnce(new Error("connection string postgres://user:secret@host"))
     const log = vi.spyOn(console, "error").mockImplementation(() => {})
 
-    await expect(applyAppChanges("p1", result)).resolves.toBeDefined()
+    await expect(applyAppChanges("p1", result)).resolves.toEqual({ screens: [] })
 
     expect(removeService).toHaveBeenCalledTimes(2)
     expect(removeService).toHaveBeenLastCalledWith("p1", "stripe")

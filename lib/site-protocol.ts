@@ -40,6 +40,9 @@ export type SiteNavigation = {
 
 export type SiteDesign = { direction: DirectionId; themeId: string; mode: "light" | "dark" }
 
+/** The business's own details, as the owner gave them: what the site footer's `contact` shows. */
+export type SiteContact = { address?: string; phone?: string; email?: string; hours?: string[] }
+
 /** A piece of UI that pages share. Its code lives in site_files, so `code` stays unset. */
 export type SiteComponent = {
   /** PascalCase, e.g. "BookingCard". */
@@ -70,6 +73,7 @@ export type SitePlan = {
   design: SiteDesign
   pages: PlannedPage[]
   navigation: SiteNavigation
+  contact?: SiteContact
   collections: DataCollection[]
   components: SiteComponent[]
   serverRoutes: SiteServerRoute[]
@@ -127,6 +131,15 @@ export const ROUTE_GROUPS: Record<PageKind, "(marketing)" | "(app)" | "(admin)">
   app: "(app)",
   admin: "(admin)",
 }
+
+/**
+ * A path the planner may give a page: "/" or one to three kebab-case segments, with no `[param]` yet. This also
+ * refuses Next's special folders: `(group)`, `@slot`, `_private` and catch-alls.
+ */
+export const PAGE_PATH = /^\/(?:[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,2})?$/
+
+/** First path segments the site keeps for its own routes. */
+export const RESERVED_PAGE_SEGMENTS = ["api", "appx", "appx-enter", "appx-internal", "_next"] as const
 
 /** "/" or one or more segments, each a kebab-case name or `[param]`. */
 export const SITE_PAGE_PATH = /^\/$|^(?:\/(?:[a-z0-9][a-z0-9-]*|\[[a-z][A-Za-z0-9]*\]))+$/

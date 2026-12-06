@@ -5,10 +5,23 @@
 import { SITE_UI_COPY } from "@/lib/generated-site/copy"
 import { DIRECTION_SHELL, normalizeSiteDesign, resolveSiteTheme, type SiteTheme } from "@/lib/generated-site/directions"
 import type { SiteFile } from "@/lib/generated-site/files"
-import { type PlannedPage, SITE_PAGE_PATH, type SiteLocale, type SiteNavLink, type SitePlan } from "@/lib/site-protocol"
+import {
+  type PlannedPage,
+  SITE_PAGE_PATH,
+  type SiteContact,
+  type SiteLocale,
+  type SiteNavLink,
+  type SitePlan,
+} from "@/lib/site-protocol"
 
-const HEADER_VARIANTS = ["bar", "centered", "split"] as const
-const FOOTER_VARIANTS = ["columns", "minimal"] as const
+/** The site header's and footer's layouts (site-template/components/sections). */
+export const HEADER_VARIANTS = ["bar", "centered", "split"] as const
+export const FOOTER_VARIANTS = ["columns", "minimal"] as const
+export type HeaderVariant = (typeof HEADER_VARIANTS)[number]
+export type FooterVariant = (typeof FOOTER_VARIANTS)[number]
+
+/** The most links each header layout shows on desktop, as site-header.tsx's HEADER_NAV_LIMITS. */
+export const HEADER_NAV_LIMITS: Record<HeaderVariant, number> = { bar: 7, centered: 7, split: 5 }
 
 /** A JS literal for any JSON value. U+2028/U+2029 are escaped so older parsers read it the same. */
 function literal(value: unknown, indent?: number): string {
@@ -47,14 +60,32 @@ function oneOf<T extends string>(options: readonly T[], value: unknown, fallback
   return options.find((option) => option === value) ?? fallback
 }
 
+function filled(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== ""
+}
+
+/** The plan's contact details that are set, or null when none are. */
+function contactOf(value: unknown): SiteContact | null {
+  if (typeof value !== "object" || value === null) return null
+  const { address, phone, email, hours } = value as Record<string, unknown>
+  const contact: SiteContact = {}
+  if (filled(address)) contact.address = address
+  if (filled(phone)) contact.phone = phone
+  if (filled(email)) contact.email = email
+  const lines = Array.isArray(hours) ? hours.filter(filled) : []
+  if (lines.length > 0) contact.hours = lines
+  return Object.keys(contact).length > 0 ? contact : null
+}
+
 type Shell = {
   locale: SiteLocale
   direction: SitePlan["design"]["direction"]
   header: SiteNavLink[]
   footer: SiteNavLink[]
   signIn: boolean
-  headerVariant: (typeof HEADER_VARIANTS)[number]
-  footerVariant: (typeof FOOTER_VARIANTS)[number]
+  headerVariant: HeaderVariant
+  footerVariant: FooterVariant
+  contact: SiteContact | null
   paired: boolean
   defaultMode: "light" | "dark"
   darkOnly: boolean
@@ -76,6 +107,7 @@ function shellOf(plan: SitePlan): Shell {
     signIn: navigation.signIn === true,
     headerVariant: oneOf(HEADER_VARIANTS, navigation.headerVariant, shell.header),
     footerVariant: oneOf(FOOTER_VARIANTS, navigation.footerVariant, shell.footer),
+    contact: contactOf(plan.contact),
     paired,
     defaultMode,
     darkOnly: !paired && defaultMode === "dark",
@@ -96,6 +128,7 @@ export function siteConfigFile(plan: SitePlan): string {
     navigation: { header: shell.header, footer: shell.footer, signIn: shell.signIn },
     header: { variant: shell.headerVariant },
     footer: { variant: shell.footerVariant },
+    ...(shell.contact ? { contact: shell.contact } : {}),
     themeToggle: shell.paired,
     ui: SITE_UI_COPY[shell.locale],
   }
@@ -139,6 +172,14 @@ function siteFooter(shell: Shell): string {
     "siteName={siteConfig.name}",
     ...(shell.hasTagline ? ["tagline={siteConfig.tagline}"] : []),
     linksProp(shell.footer, "footer"),
+    // An `as const` list is readonly and the footer's `hours` isn't, so it's copied.
+    ...(shell.contact
+      ? [
+          shell.contact.hours
+            ? "contact={{ ...siteConfig.contact, hours: [...siteConfig.contact.hours] }}"
+            : "contact={siteConfig.contact}",
+        ]
+      : []),
     "variant={siteConfig.footer.variant}",
     "labels={{ footerNav: siteConfig.ui.footerNav }}",
   ]
@@ -350,9 +391,10 @@ function validPages(plan: SitePlan): PlannedPage[] {
   )
 }
 
+/** Every public marketing or app page without a `[param]`: a public booking or shop page is one people search for. */
 function sitemapPaths(plan: SitePlan): string[] {
   const paths = validPages(plan)
-    .filter((page) => page.kind === "marketing" && page.access === "public" && !page.path.includes("["))
+    .filter((page) => (page.kind === "marketing" || page.kind === "app") && page.access === "public" && !page.path.includes("["))
     .map((page) => page.path)
   return [...new Set(paths)]
 }

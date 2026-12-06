@@ -1,0 +1,252 @@
+// The website plan's rules: the schema the web planner proposes with, and the checks that turn a proposal into a
+// saved SitePlan or a sentence the planner can act on. Server only.
+
+import { and, eq, sql } from "drizzle-orm"
+import { z } from "zod"
+
+import { db, projects } from "@/db"
+import { slugify } from "@/lib/agent/changes"
+import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/generated-site/directions"
+import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, type HeaderVariant } from "@/lib/generated-site/generate/shell"
+import { isWebPlatform } from "@/lib/projects"
+import {
+  isSitePlan,
+  PAGE_ACCESS,
+  PAGE_KINDS,
+  PAGE_PATH,
+  RESERVED_PAGE_SEGMENTS,
+  type PlannedPage,
+  type SiteContact,
+  type SiteNavLink,
+  type SiteNavigation,
+  type SitePlan,
+} from "@/lib/site-protocol"
+
+export const MAX_HEADER_LINKS = 6
+export const MAX_FOOTER_LINKS = 12
+
+/** The most header links a plan may have with this header layout: its desktop limit, within MAX_HEADER_LINKS. */
+export function headerLinkLimit(variant: HeaderVariant): number {
+  return Math.min(MAX_HEADER_LINKS, HEADER_NAV_LIMITS[variant])
+}
+
+const MAX_ADDRESS = 200
+const MAX_PHONE = 40
+const MAX_EMAIL = 254
+const MAX_HOURS_LINES = 7
+const MAX_HOURS_LINE = 80
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+const navLinkSchema = z.object({
+  label: z.string().describe("Short link text, e.g. 'Treatments'"),
+  path: z.string().describe("The path of a planned page, e.g. '/services'"),
+})
+
+const pageSchema = z.object({
+  id: z.string().describe("Unique kebab-case slug, e.g. 'services'"),
+  name: z.string().describe("Page name, e.g. 'Treatments'"),
+  path: z
+    .string()
+    .describe(
+      "The URL path: '/' for the home page, otherwise up to 3 lowercase kebab-case segments like '/services' or '/about/team'. No [params], and never starting with api, appx, appx-enter, appx-internal or _next.",
+    ),
+  purpose: z.string().describe("One sentence on what a visitor does here"),
+  keyElements: z.array(z.string()).describe("3 to 6 concrete sections or elements with real content"),
+  kind: z
+    .enum(PAGE_KINDS)
+    .describe("marketing (public pages about the business), app (pages people use, like booking or an account) or admin (the owner's pages)"),
+  access: z
+    .enum(PAGE_ACCESS)
+    .describe("Who can open it: marketing pages are public, app pages public or signed-in, admin pages owner (with a path starting /admin)"),
+})
+
+// No min/max/regex constraints: not every model behind CloudHike accepts them
+// in strict tool schemas. `normalizeSitePlan` checks the rules itself instead.
+export const sitePlanSchema = z.object({
+  siteName: z.string().describe("The business's or site's name"),
+  tagline: z.string().describe("One line describing the business"),
+  summary: z.string().describe("2 to 3 sentences: what the site is for and what visitors do on it"),
+  targetUsers: z.string().describe("Who the site is for"),
+  design: z.object({
+    direction: z.enum(DIRECTION_IDS).describe("The design direction that suits the business"),
+    themeId: z.string().describe("The id of one of the direction's themes"),
+  }),
+  pages: z.array(pageSchema).describe("The site's pages in build order, exactly one of them the home page at '/'"),
+  navigation: z.object({
+    header: z
+      .array(navLinkSchema)
+      .describe(`The header's links, at most ${MAX_HEADER_LINKS} (5 with the split header). Never an owner page.`),
+    footer: z.array(navLinkSchema).describe(`The footer's links, at most ${MAX_FOOTER_LINKS}. Never an owner page.`),
+    signIn: z.boolean().describe("Whether the header shows a sign-in link"),
+    headerVariant: z
+      .enum(HEADER_VARIANTS)
+      .nullable()
+      .describe("The header layout, or null for the direction's own: bar, centered (two-tier masthead) or split"),
+    footerVariant: z.enum(FOOTER_VARIANTS).nullable().describe("The footer layout, or null for the direction's own"),
+  }),
+  contact: z
+    .object({
+      address: z.string().nullable().describe("The business's address, or null"),
+      phone: z.string().nullable().describe("The business's phone number, or null"),
+      email: z.string().nullable().describe("The business's email address, or null"),
+      hours: z.array(z.string()).describe("Opening hours, one line each, e.g. 'Mon–Fri 8–6'. Empty when not given."),
+    })
+    .describe("The business's own contact details, only as the person gave them. Never invent any: leave them null."),
+  confidence: z
+    .number()
+    .describe("How sure you are, from 0 to 100, that this plan is what they want: the pages, what each is for, and the design."),
+  openDecisions: z
+    .array(z.string())
+    .describe("Choices still open that would change the pages or what they do. Empty when none. At most 5, each under 200 characters."),
+})
+
+export type SitePlanInput = z.infer<typeof sitePlanSchema>
+
+type InputPage = SitePlanInput["pages"][number]
+
+function pathProblem(page: InputPage): string | null {
+  if (!PAGE_PATH.test(page.path)) {
+    return `Page "${page.name}" has the path "${page.path}". A path is "/" or up to 3 lowercase kebab-case segments like "/services" or "/about/team", with no [params], groups or special folders.`
+  }
+  const first = page.path.split("/")[1]
+  if ((RESERVED_PAGE_SEGMENTS as readonly string[]).includes(first)) {
+    return `Page "${page.name}" has the path "${page.path}", but the site keeps paths starting "/${first}" for itself. Pick another path.`
+  }
+  return null
+}
+
+function accessProblem(page: InputPage): string | null {
+  if (page.kind === "marketing" && page.access !== "public") {
+    return `"${page.path}" is a marketing page, so its access must be public.`
+  }
+  if (page.kind === "admin" && page.access !== "owner") return `"${page.path}" is an admin page, so its access must be owner.`
+  if (page.kind === "admin" && page.path !== "/admin" && !page.path.startsWith("/admin/")) {
+    return `"${page.path}" is an admin page, so its path must be "/admin" or start with "/admin/".`
+  }
+  if (page.kind === "app" && page.access === "owner") {
+    return `"${page.path}" is an app page, so its access must be public or signed-in. The owner's pages are admin pages.`
+  }
+  return null
+}
+
+function navLinks(
+  links: SitePlanInput["navigation"]["header"],
+  place: "header" | "footer",
+  pages: Map<string, PlannedPage>,
+  limit: number,
+  limitNote: string,
+): SiteNavLink[] | string {
+  const result: SiteNavLink[] = []
+  for (const link of links) {
+    const page = pages.get(link.path)
+    if (!page) return `The ${place} links to "${link.path}", which isn't a planned page. Link only to the planned pages' paths.`
+    if (page.access === "owner") return `The ${place} links to "${link.path}", an owner page. Owner pages never appear in the header or footer.`
+    if (result.some((other) => other.path === link.path)) continue
+    result.push({ label: link.label.trim() || page.name, path: link.path })
+  }
+  if (result.length > limit) return `The ${place} has ${result.length} links. It has at most ${limit}${limitNote}, so keep the most useful.`
+  return result
+}
+
+function contactOf(input: SitePlanInput["contact"]): SiteContact | null {
+  const field = (value: string | null, max: number) => {
+    const trimmed = value?.trim() ?? ""
+    return trimmed !== "" && trimmed.length <= max ? trimmed : null
+  }
+  const contact: SiteContact = {}
+  const address = field(input.address, MAX_ADDRESS)
+  const phone = field(input.phone, MAX_PHONE)
+  const email = field(input.email, MAX_EMAIL)
+  if (address) contact.address = address
+  if (phone) contact.phone = phone
+  if (email && EMAIL.test(email)) contact.email = email
+  const hours = input.hours
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && line.length <= MAX_HOURS_LINE)
+    .slice(0, MAX_HOURS_LINES)
+  if (hours.length > 0) contact.hours = hours
+  return Object.keys(contact).length > 0 ? contact : null
+}
+
+/** Tidies a proposed site plan, or returns why it can't be used. */
+export function normalizeSitePlan(input: SitePlanInput, opts: { maxPages: number; locale: "en" | "ar" }): SitePlan | string {
+  if (input.pages.length < 1 || input.pages.length > opts.maxPages) {
+    return `The plan has ${input.pages.length} pages. Plan between 1 and ${opts.maxPages}.`
+  }
+  for (const page of input.pages) {
+    const problem = pathProblem(page)
+    if (problem) return problem
+  }
+  const homes = input.pages.filter((page) => page.path === "/")
+  if (homes.length !== 1) return `The plan needs exactly one page at "/", the home page; it has ${homes.length}.`
+  if (homes[0].kind !== "marketing" || homes[0].access !== "public") {
+    return `The home page at "/" must be a public marketing page.`
+  }
+  const paths = new Set<string>()
+  for (const page of input.pages) {
+    if (paths.has(page.path)) return `Two pages have the path "${page.path}". Give each page its own path.`
+    paths.add(page.path)
+  }
+  for (const page of input.pages) {
+    const problem = accessProblem(page)
+    if (problem) return problem
+  }
+
+  const used = new Set<string>()
+  const pages: PlannedPage[] = input.pages.map((page) => {
+    const base = slugify(page.id || page.name)
+    let id = base
+    for (let n = 2; used.has(id); n++) id = `${base}-${n}`
+    used.add(id)
+    return { ...page, id }
+  })
+  const byPath = new Map(pages.map((page) => [page.path, page]))
+
+  const design = normalizeSiteDesign({ direction: input.design.direction, themeId: input.design.themeId })
+  const { headerVariant, footerVariant } = input.navigation
+  const layout = headerVariant ?? DIRECTION_SHELL[design.direction].header
+  const header = navLinks(
+    input.navigation.header,
+    "header",
+    byPath,
+    headerLinkLimit(layout),
+    headerLinkLimit(layout) < MAX_HEADER_LINKS ? ` with the ${layout} header` : "",
+  )
+  if (typeof header === "string") return header
+  const footer = navLinks(input.navigation.footer, "footer", byPath, MAX_FOOTER_LINKS, "")
+  if (typeof footer === "string") return footer
+
+  // There's no sign-in page until accounts arrive (Phase 5), so the header never links to one.
+  const navigation: SiteNavigation = { header, footer, signIn: false }
+  if (headerVariant) navigation.headerVariant = headerVariant
+  if (footerVariant) navigation.footerVariant = footerVariant
+
+  const contact = contactOf(input.contact)
+  return {
+    siteName: input.siteName,
+    tagline: input.tagline,
+    summary: input.summary,
+    targetUsers: input.targetUsers,
+    design,
+    pages,
+    navigation,
+    ...(contact ? { contact } : {}),
+    collections: [],
+    components: [],
+    serverRoutes: [],
+    locale: opts.locale,
+  }
+}
+
+/** Changes these top-level values of the saved site plan and leaves the rest, such as a theme switched meanwhile. */
+export async function mergeSitePlan(projectId: string, changes: Partial<SitePlan>): Promise<SitePlan> {
+  const [project] = await db
+    .update(projects)
+    .set({ plan: sql`${projects.plan} || ${JSON.stringify(changes)}::jsonb` })
+    .where(and(eq(projects.id, projectId), eq(projects.platform, "web")))
+    .returning({ platform: projects.platform, plan: projects.plan })
+  if (!project || !isWebPlatform(project.platform) || !isSitePlan(project.plan)) {
+    throw new Error("Only a website's plan can be merged as a site plan.")
+  }
+  return project.plan
+}
