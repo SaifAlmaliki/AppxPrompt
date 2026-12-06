@@ -40,6 +40,7 @@ export interface SiteRunner {
 /**
  * What `exec` may run. Not a sandbox: `node` runs anything. The arg checks catch our own mistakes.
  * - `env` is only for `env KEY=VALUE… command…`, never bare `env` (it would print the process env), nor with flags.
+ *   KEY is one of a short allow-list, and the command is checked as if run directly.
  * - `rm` only takes site file paths, or `-rf` on a `.next-*` build folder.
  */
 export const SITE_EXEC_COMMANDS = [
@@ -86,7 +87,17 @@ export function isSiteRequestPath(path: string): boolean {
   return typeof path === "string" && /^\/(?!\/)/.test(path) && !/[\\\u0000-\u001f\u007f-\u009f]/.test(path)
 }
 
+/** Throws TypeError for a path `request` must not fetch. */
+export function checkSiteRequestPath(path: string): void {
+  if (!isSiteRequestPath(path)) throw new TypeError("A site request path starts with one / and has no \\ or control characters.")
+}
+
 const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/
+/**
+ * The only names `env` may set. APPX_DIST_DIR is the gate's `next build` folder; the rest only change how tools run
+ * and print. Never PATH, NODE_OPTIONS, HOME or LD_*, which change what runs.
+ */
+const ENV_NAMES: readonly string[] = ["APPX_DIST_DIR", "NODE_ENV", "CI", "NO_COLOR", "FORCE_COLOR"]
 /** What `env` may run after its assignments: the other commands, and `next build` for the gate's build step. */
 const ENV_COMMANDS: readonly string[] = [...SITE_EXEC_COMMANDS.filter((cmd) => cmd !== "env"), "node_modules/.bin/next"]
 /** A build folder of its own, such as `.next-build`: never `.next`, which the running next dev owns. */
@@ -98,7 +109,10 @@ export function checkSiteExec(cmd: string, args: string[]): void {
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) throw new TypeError("exec takes a list of strings.")
   if (cmd === "env") {
     let i = 0
-    while (i < args.length && ENV_ASSIGNMENT.test(args[i])) i++
+    while (i < args.length && ENV_ASSIGNMENT.test(args[i])) {
+      if (!ENV_NAMES.includes(args[i].slice(0, args[i].indexOf("=")))) throw new TypeError("env can't set that variable.")
+      i++
+    }
     const command = args[i]
     if (i === 0 || command === undefined || !ENV_COMMANDS.includes(command)) {
       throw new TypeError("env only runs as `env KEY=VALUE… command…`.")
@@ -131,10 +145,13 @@ const disabledRunner: SiteRunner = {
   sync: async () => false,
   stop: async () => {},
   openForBuild: async () => "unavailable",
-  request: async () => {
+  // The same TypeErrors as the VM's runner, so a caller's mistake shows whichever runner it gets.
+  request: async (_projectId, path) => {
+    checkSiteRequestPath(path)
     throw new SiteNotRunningError()
   },
-  exec: async () => {
+  exec: async (_projectId, cmd, args) => {
+    checkSiteExec(cmd, args)
     throw new SiteNotRunningError()
   },
 }

@@ -17,13 +17,19 @@ export const SECRET_VALUE = "sk-live-" + "s".repeat(40)
 export function memoryStore(clock: () => number) {
   const rows = new Map<string, SiteSandboxState>()
   const users = new Map<string, number>()
+  const userBuilds = new Map<string, number>()
   const blank = (userId: number): SiteSandboxState => ({
     userId, sandboxId: null, domain: null, startingUntil: null, sessionStartedAt: null, deadlineAt: null, usageDay: null, usageMs: 0,
     failureCount: 0, lastFailedAt: null, buildUsageDay: null, buildUsageMs: 0, chargedTo: "preview",
   })
-  const store: SiteSandboxStore & { rows: Map<string, SiteSandboxState>; users: Map<string, number> } = {
+  const store: SiteSandboxStore & {
+    rows: Map<string, SiteSandboxState>
+    users: Map<string, number>
+    userBuilds: Map<string, number>
+  } = {
     rows,
     users,
+    userBuilds,
     async get(id) {
       const found = rows.get(id)
       return found ? { ...found } : null
@@ -92,6 +98,12 @@ export function memoryStore(clock: () => number) {
       const usageMs = Math.max(0, (users.get(key) ?? 0) + ms)
       users.set(key, usageMs)
       return usageMs
+    },
+    async addUserBuildUsage(userId, ms, day) {
+      const key = `${userId}:${day}`
+      const buildUsageMs = Math.max(0, (userBuilds.get(key) ?? 0) + ms)
+      userBuilds.set(key, buildUsageMs)
+      return buildUsageMs
     },
     async countRunning(now, exceptProjectId) {
       return [...rows.entries()].filter(
@@ -293,5 +305,6 @@ export function setup(
     projectUsage: async (id: string) => (await state.get(id))?.usageMs ?? 0,
     userUsage: (userId: number, day = new Date(now).toISOString().slice(0, 10)) => state.users.get(`${userId}:${day}`) ?? 0,
     buildUsage: async (id: string) => (await state.get(id))?.buildUsageMs ?? 0,
+    userBuildUsage: (userId: number, day = new Date(now).toISOString().slice(0, 10)) => state.userBuilds.get(`${userId}:${day}`) ?? 0,
   }
 }

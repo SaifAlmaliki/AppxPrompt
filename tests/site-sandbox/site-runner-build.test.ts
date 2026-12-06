@@ -40,10 +40,11 @@ async function buildRunning(t: ReturnType<typeof setup>) {
 /** A command that never finishes on its own. */
 const hang = () => new Promise<never>(() => {})
 
-/** Gives the project a row whose build usage today is `buildUsageMs`. */
-async function seedBuildUsage(t: ReturnType<typeof setup>, buildUsageMs: number) {
-  await t.state.claimStart(A, 7, new Date(t.now() - 1))
-  await t.state.addBuildUsage(A, buildUsageMs, t.day())
+/** Gives the project a row, and the project and person `buildUsageMs` of build usage today. */
+async function seedBuildUsage(t: ReturnType<typeof setup>, buildUsageMs: number, projectId = A) {
+  await t.state.claimStart(projectId, 7, new Date(t.now() - 1))
+  await t.state.addBuildUsage(projectId, buildUsageMs, t.day())
+  await t.state.addUserBuildUsage(7, buildUsageMs, t.day())
 }
 
 describe("openForBuild", () => {
@@ -150,11 +151,14 @@ describe("openForBuild", () => {
     const t = setup({ plan: "free" })
     const handle = await buildRunning(t)
     await t.state.addBuildUsage(A, PLANS.free.siteBuildDailyMs - sessionMs - extendByMs + 1, t.day())
+    await t.state.addUserBuildUsage(7, PLANS.free.siteBuildDailyMs - sessionMs - extendByMs + 1, t.day())
     const before = await t.buildUsage(A)
+    const personBefore = t.userBuildUsage(7)
     t.advance(sessionMs - SITE_PREVIEW_LIMITS.extendWhenMs + MIN)
     expect(await t.runner.openForBuild(build)).toBe("running")
     expect(handle.extended).toEqual([])
     expect(await t.buildUsage(A)).toBe(before)
+    expect(t.userBuildUsage(7)).toBe(personBefore)
   })
 
   it("an owner's open on a VM a build started still extends on preview usage", async () => {
@@ -166,6 +170,74 @@ describe("openForBuild", () => {
     expect(await t.buildUsage(A)).toBe(sessionMs)
     expect(await t.projectUsage(A)).toBe(extendByMs)
     expect(t.userUsage(7)).toBe(extendByMs)
+  })
+})
+
+describe("the build allowance is the person's, across their projects", () => {
+  const B = "22222222-2222-4222-8222-222222222222"
+
+  it("charges a build start to the project and to the person", async () => {
+    const t = setup()
+    await buildRunning(t)
+    expect(await t.buildUsage(A)).toBe(sessionMs)
+    expect(t.userBuildUsage(7)).toBe(sessionMs)
+  })
+
+  it("refuses a second project of the same person once the person's allowance is used", async () => {
+    const t = setup({ plan: "free" })
+    const allowance = PLANS.free.siteBuildDailyMs
+    await seedBuildUsage(t, allowance - sessionMs + 1, A)
+    // B itself has built nothing today.
+    await t.state.claimStart(B, 7, new Date(t.now() - 1))
+    expect(await t.runner.openForBuild({ projectId: B, userId: 7 })).toBe("unavailable")
+    expect(t.created).toHaveLength(0)
+    expect(await t.buildUsage(B)).toBe(0)
+    expect(t.userBuildUsage(7)).toBe(allowance - sessionMs + 1)
+    expect((await t.state.get(B))?.startingUntil).toBeNull()
+  })
+
+  it("starts for another person when this one is at the allowance", async () => {
+    const t = setup({ plan: "free" })
+    await seedBuildUsage(t, PLANS.free.siteBuildDailyMs, A)
+    expect(await t.runner.openForBuild({ projectId: B, userId: 8 })).toBe("starting")
+    expect(t.userBuildUsage(8)).toBe(sessionMs)
+  })
+
+  it("refuses an extension once the person's total would go over, even with the project's share low", async () => {
+    const t = setup({ plan: "free" })
+    const handle = await buildRunning(t)
+    await t.state.addUserBuildUsage(7, PLANS.free.siteBuildDailyMs - sessionMs - extendByMs + 1, t.day())
+    t.advance(sessionMs - SITE_PREVIEW_LIMITS.extendWhenMs + MIN)
+    expect(await t.runner.openForBuild(build)).toBe("running")
+    expect(handle.extended).toEqual([])
+    expect(await t.buildUsage(A)).toBe(sessionMs)
+  })
+
+  it("a refund gives back to both the project and the person, and leaves preview untouched", async () => {
+    const t = setup()
+    await buildRunning(t)
+    t.advance(3 * MIN)
+    await t.runner.stop(A)
+    expect(await t.buildUsage(A)).toBe(3 * MIN)
+    expect(t.userBuildUsage(7)).toBe(3 * MIN)
+    expect(await t.projectUsage(A)).toBe(0)
+    expect(t.userUsage(7)).toBe(0)
+  })
+
+  it("a refused build start gives back to both", async () => {
+    const t = setup({ selfcheckAnswer: { body: JSON.stringify({ egressBlocked: false, envKeys: 0 }) } })
+    await t.runner.openForBuild(build)
+    await t.settle()
+    expect(await t.buildUsage(A)).toBe(0)
+    expect(t.userBuildUsage(7)).toBe(0)
+  })
+
+  it("a preview session never counts on the build allowance", async () => {
+    const t = setup()
+    await t.runner.open(preview)
+    await t.settle()
+    expect(t.userBuildUsage(7)).toBe(0)
+    expect(t.userUsage(7)).toBe(sessionMs)
   })
 })
 
@@ -349,6 +421,11 @@ describe("exec", () => {
     [["A=1", "sh", "-c", "id"]],
     [["A=1", "rm", "-rf", "/"]],
     [["A=1", "env"]],
+    [["A=1", "node", "x.mjs"]],
+    [["PATH=/tmp/evil", "node", "x.mjs"]],
+    [["NODE_OPTIONS=--require=/tmp/x.js", "node", "x.mjs"]],
+    [["LD_PRELOAD=/tmp/x.so", "node", "x.mjs"]],
+    [["APPX_DIST_DIR=.next-build", "HOME=/tmp", "node_modules/.bin/next", "build"]],
   ])("refuses env %j: it only runs env KEY=VALUE command", async (args) => {
     const t = setup()
     const handle = await buildRunning(t)
@@ -360,10 +437,10 @@ describe("exec", () => {
     const t = setup()
     const handle = await buildRunning(t)
     await t.runner.exec(A, "env", ["APPX_DIST_DIR=.next-build", "node_modules/.bin/next", "build"], 1_000)
-    await t.runner.exec(A, "env", ["A=1", "B_2=x=y", "node", "appx/read-files.mjs", "app/page.tsx"], 1_000)
+    await t.runner.exec(A, "env", ["NODE_ENV=test", "CI=1", "NO_COLOR=1", "FORCE_COLOR=0", "node", "appx/read-files.mjs", "app/page.tsx"], 1_000)
     expect(handle.commands.map((command) => command.args)).toEqual([
       ["APPX_DIST_DIR=.next-build", "node_modules/.bin/next", "build"],
-      ["A=1", "B_2=x=y", "node", "appx/read-files.mjs", "app/page.tsx"],
+      ["NODE_ENV=test", "CI=1", "NO_COLOR=1", "FORCE_COLOR=0", "node", "appx/read-files.mjs", "app/page.tsx"],
     ])
   })
 
@@ -468,6 +545,22 @@ describe("the runners that aren't the VM", () => {
     expect(await runner.openForBuild(build)).toBe("unavailable")
     await expect(runner.request(A, "/")).rejects.toThrow(SiteNotRunningError)
     await expect(runner.exec(A, "node", ["x.mjs"], 1_000)).rejects.toThrow(SiteNotRunningError)
+  })
+
+  it("the disabled runner refuses a bad path or command with TypeError, as the VM's runner does", async () => {
+    vi.stubEnv("WEB_PROJECTS", "0")
+    const runner = getSiteRunner()
+    await expect(runner.request(A, "//evil.com")).rejects.toThrow(TypeError)
+    await expect(runner.exec(A, "rm", ["-rf", "/"], 1_000)).rejects.toThrow(TypeError)
+    await expect(runner.exec(A, "env", ["PATH=/x", "node"], 1_000)).rejects.toThrow(TypeError)
+  })
+
+  it("the lazy runner's fallback refuses a bad path or command with TypeError", async () => {
+    const runner = lazySiteRunner(async () => {
+      throw new Error("no SDK")
+    })
+    await expect(runner.request(A, "https://evil.com")).rejects.toThrow(TypeError)
+    await expect(runner.exec(A, "rm", ["-rf", "/"], 1_000)).rejects.toThrow(TypeError)
   })
 
   it("the lazy runner passes openForBuild, request and exec through", async () => {

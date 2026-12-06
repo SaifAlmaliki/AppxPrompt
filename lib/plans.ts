@@ -26,7 +26,10 @@ export const PLANS: Record<
     nativePublish: boolean
     /** How long a website's live preview may run per UTC day: for one project, and across all of a person's projects. */
     sitePreviewDailyMs: { project: number; user: number }
-    /** How long a person's website builds may run per UTC day. */
+    /**
+     * How long a person's website builds may keep sandboxes running per UTC day, across all their projects (their
+     * total in site_preview_usage.build_usage_ms). The preview allowance is separate.
+     */
     siteBuildDailyMs: number
   }
 > = {

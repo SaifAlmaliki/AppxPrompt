@@ -1,5 +1,5 @@
 {
-  "id": "88a3467a-2954-476a-878c-829730ace8e8",
+  "id": "6f6a6e4c-2ee2-45aa-96cf-c02fb656fe70",
   "prevId": "69eb5431-fbd4-452a-9afb-795cc888af3d",
   "version": "7",
   "dialect": "postgresql",
@@ -2148,6 +2148,13 @@
         },
         "usage_ms": {
           "name": "usage_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "build_usage_ms": {
+          "name": "build_usage_ms",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,

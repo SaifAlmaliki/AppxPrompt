@@ -86,6 +86,34 @@ describe("appx/read-files.mjs", () => {
     if (fileLink) expect(readFiles(siteDir, ["lib/evil.ts"]).files).toEqual({})
   })
 
+  it("does not follow a safe-looking link to a file inside the site that isn't one of its own", () => {
+    const { siteDir } = site()
+    mkdirSync(path.join(siteDir, "node_modules/pkg"), { recursive: true })
+    writeFileSync(path.join(siteDir, "node_modules/pkg/index.ts"), "MODULE")
+    mkdirSync(path.join(siteDir, ".env-files"))
+    writeFileSync(path.join(siteDir, ".env-files/keys.ts"), "SECRET")
+    writeFileSync(path.join(siteDir, ".env.local"), "SECRET=1")
+    writeFileSync(path.join(siteDir, "top.ts"), "TOP")
+    symlinkSync(path.join(siteDir, "node_modules/pkg"), path.join(siteDir, "lib/pkg"), "junction")
+    symlinkSync(path.join(siteDir, ".env-files"), path.join(siteDir, "lib/env"), "junction")
+    symlinkSync(siteDir, path.join(siteDir, "lib/root"), "junction")
+    symlinkSync(path.join(siteDir, "appx"), path.join(siteDir, "lib/kit"), "junction")
+    // An honest link within the site's own files still reads.
+    symlinkSync(path.join(siteDir, "app/about"), path.join(siteDir, "components/about"), "junction")
+    expect(
+      readFiles(siteDir, ["lib/pkg/index.ts", "lib/env/keys.ts", "lib/root/top.ts", "lib/kit/launcher.ts", "components/about/page.tsx"])
+        .files,
+    ).toEqual({ "components/about/page.tsx": "عن\n" })
+    let fileLink = false
+    try {
+      symlinkSync(path.join(siteDir, ".env.local"), path.join(siteDir, "lib/settings.ts"), "file")
+      fileLink = true
+    } catch {
+      // Windows without the symlink privilege: the junctions above cover it.
+    }
+    if (fileLink) expect(readFiles(siteDir, ["lib/settings.ts"]).files).toEqual({})
+  })
+
   it("skips a folder that looks like a file", () => {
     const { siteDir } = site()
     mkdirSync(path.join(siteDir, "components/folder.tsx"))

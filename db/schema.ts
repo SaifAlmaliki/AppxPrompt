@@ -295,7 +295,10 @@ export const siteSandboxes = pgTable(
     lastFailedAt: timestamp("last_failed_at"),
     /** The UTC day `buildUsageMs` counts, as YYYY-MM-DD. */
     buildUsageDay: text("build_usage_day"),
-    /** How long builds have kept this sandbox running on `buildUsageDay`. */
+    /**
+     * How long builds have kept this project's sandbox running on `buildUsageDay`. The allowance is checked against
+     * the person's total in `site_preview_usage.build_usage_ms`; this is the project's share of it.
+     */
     buildUsageMs: integer("build_usage_ms").default(0).notNull(),
     /** Which allowance paid for the current session, so unused time goes back to it. */
     chargedTo: text("charged_to").$type<"preview" | "build">().default("preview").notNull(),
@@ -307,7 +310,10 @@ export const siteSandboxes = pgTable(
   (table) => [index("site_sandboxes_deadline_at_idx").on(table.deadlineAt)]
 );
 
-/** How long a person's website previews have run on one UTC day (YYYY-MM-DD), across all their projects. */
+/**
+ * How long a person's website previews (`usageMs`) and website builds (`buildUsageMs`) have kept sandboxes running on
+ * one UTC day (YYYY-MM-DD), across all their projects.
+ */
 export const sitePreviewUsage = pgTable(
   "site_preview_usage",
   {
@@ -316,6 +322,7 @@ export const sitePreviewUsage = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     day: text("day").notNull(),
     usageMs: integer("usage_ms").default(0).notNull(),
+    buildUsageMs: integer("build_usage_ms").default(0).notNull(),
   },
   (table) => [primaryKey({ columns: [table.userId, table.day] })]
 );

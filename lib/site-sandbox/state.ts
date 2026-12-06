@@ -56,8 +56,10 @@ export interface SiteSandboxStore {
    * for another day than the counted one changes nothing. Returns the counted total.
    */
   addProjectUsage(projectId: string, ms: number, day: string): Promise<number>
-  /** The same as `addProjectUsage`, for the project's build allowance. */
+  /** The same as `addProjectUsage`, for the project's share of build usage. */
   addBuildUsage(projectId: string, ms: number, day: string): Promise<number>
+  /** The person's build total across all their projects for `day`, never below zero, which the allowance is checked on. */
+  addUserBuildUsage(userId: number, ms: number, day: string): Promise<number>
   /** The person's total across all their projects for `day`, never below zero. Returns it. */
   addUserUsage(userId: number, ms: number, day: string): Promise<number>
   /** Projects other than `exceptProjectId` with a VM whose session hasn't ended at `now`, or a start in flight. */
@@ -199,6 +201,18 @@ export const dbSiteSandboxStore: SiteSandboxStore = {
       })
       .returning({ usageMs: sitePreviewUsage.usageMs })
     return row.usageMs
+  },
+
+  async addUserBuildUsage(userId, ms, day) {
+    const [row] = await db
+      .insert(sitePreviewUsage)
+      .values({ userId, day, usageMs: 0, buildUsageMs: Math.max(0, ms) })
+      .onConflictDoUpdate({
+        target: [sitePreviewUsage.userId, sitePreviewUsage.day],
+        set: { buildUsageMs: sql`greatest(0, ${sitePreviewUsage.buildUsageMs} + ${ms})` },
+      })
+      .returning({ buildUsageMs: sitePreviewUsage.buildUsageMs })
+    return row.buildUsageMs
   },
 
   async countRunning(now, exceptProjectId) {

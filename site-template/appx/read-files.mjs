@@ -16,7 +16,8 @@ export const READ_FILES_MAX_BYTES = 60_000
 const SITE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 /**
- * The file's content, or null when it isn't a regular file inside the site, following links only to check that.
+ * The file's content, or null unless it is a regular file inside the site that, with links resolved, is still one of
+ * the site's own files: a safe-looking link can't reach node_modules, appx, a dot file or anything outside.
  * @param {string} root the site folder, links resolved
  * @param {string} relative
  */
@@ -24,6 +25,7 @@ function readInside(root, relative) {
   try {
     const real = fs.realpathSync(path.join(root, ...relative.split("/")))
     if (!real.startsWith(root + path.sep)) return null
+    if (!isSafeSitePath(path.relative(root, real).split(path.sep).join("/"))) return null
     if (!fs.statSync(real).isFile()) return null
     return fs.readFileSync(real, "utf8")
   } catch {

@@ -9,7 +9,7 @@ import { PLANS, type PlanId } from "@/lib/plans"
 import type { SitePreviewStatus } from "@/lib/site-preview-protocol"
 import {
   checkSiteExec,
-  isSiteRequestPath,
+  checkSiteRequestPath,
   SITE_BUILD_LIMITS,
   SITE_PREVIEW_LIMITS,
   type SiteExecResult,
@@ -169,13 +169,14 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
   }
 
   /**
-   * Gives `ms` back to the allowance that paid: the project's and the person's preview allowances, or the project's
-   * build allowance. Best effort, and never below zero.
+   * Gives `ms` back to the allowance that paid, the preview or the build one, on both the project's count and the
+   * person's. Best effort, and never below zero.
    */
   async function refund(projectId: string, userId: number, ms: number, onDay: string, chargedTo: SiteSessionCharge = "preview") {
     if (ms <= 0) return
     if (chargedTo === "build") {
       await state.addBuildUsage(projectId, -ms, onDay).catch(() => {})
+      await state.addUserBuildUsage(userId, -ms, onDay).catch(() => {})
       return
     }
     await state.addProjectUsage(projectId, -ms, onDay).catch(() => {})
@@ -208,16 +209,29 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     }
   }
 
+  /**
+   * Counts `ms` of build time on the project and on the person, and answers whether the person's total for `onDay`
+   * stays within their plan's build allowance. Over it, both counts are given back. Throws only before charging
+   * anything, or with what it charged given back.
+   */
+  async function takeBuild(projectId: string, userId: number, ms: number, onDay: string) {
+    const allowance = PLANS[await deps.userPlan(userId)].siteBuildDailyMs
+    await state.addBuildUsage(projectId, ms, onDay)
+    let userTotal: number
+    try {
+      userTotal = await state.addUserBuildUsage(userId, ms, onDay)
+    } catch (error) {
+      await state.addBuildUsage(projectId, -ms, onDay).catch(() => {})
+      throw error
+    }
+    if (userTotal <= allowance) return true
+    await refund(projectId, userId, ms, onDay, "build")
+    return false
+  }
+
   function buildCharge(projectId: string, userId: number): Charge {
     return {
-      async take(ms, onDay) {
-        const allowance = PLANS[await deps.userPlan(userId)].siteBuildDailyMs
-        if ((await state.addBuildUsage(projectId, ms, onDay)) > allowance) {
-          await state.addBuildUsage(projectId, -ms, onDay).catch(() => {})
-          return false
-        }
-        return true
-      },
+      take: (ms, onDay) => takeBuild(projectId, userId, ms, onDay),
       giveBack: (ms, onDay) => refund(projectId, userId, ms, onDay, "build"),
     }
   }
@@ -556,28 +570,25 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
           return "starting"
         }
 
-        const allowance = PLANS[await deps.userPlan(userId)].siteBuildDailyMs
         const today = day()
-        const total = await state.addBuildUsage(projectId, sessionMs, today)
-        chargedOn = today
-        if (total > allowance) {
-          await state.addBuildUsage(projectId, -sessionMs, today).catch(() => {})
-          chargedOn = null
+        // Over the person's allowance, takeBuild has already given both counts back.
+        if (!(await takeBuild(projectId, userId, sessionMs, today))) {
           await state.releaseClaim(projectId, claim)
           return "unavailable"
         }
+        chargedOn = today
         inBackground(start(projectId, userId, today, claim, "build"))
         return "starting"
       } catch {
         console.warn("[site-sandbox] opening the VM for a build failed")
-        if (chargedOn) await state.addBuildUsage(projectId, -sessionMs, chargedOn).catch(() => {})
+        if (chargedOn) await refund(projectId, userId, sessionMs, chargedOn, "build")
         if (claim) await state.releaseClaim(projectId, claim).catch(() => {})
         return "unavailable"
       }
     },
 
     async request(projectId, path, init = {}) {
-      if (!isSiteRequestPath(path)) throw new TypeError("A site request path starts with one / and has no \\ or control characters.")
+      checkSiteRequestPath(path)
       const st = await state.get(projectId)
       const running = runningOf(st)
       if (!st || !running) throw new SiteNotRunningError()

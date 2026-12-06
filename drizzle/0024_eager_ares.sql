@@ -26,6 +26,7 @@ CREATE TABLE "site_pages" (
 --> statement-breakpoint
 ALTER TABLE "messages" ADD COLUMN "site_plan" jsonb;--> statement-breakpoint
 ALTER TABLE "projects" ADD COLUMN "title_by_owner" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "site_preview_usage" ADD COLUMN "build_usage_ms" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE "site_sandboxes" ADD COLUMN "build_usage_day" text;--> statement-breakpoint
 ALTER TABLE "site_sandboxes" ADD COLUMN "build_usage_ms" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE "site_sandboxes" ADD COLUMN "charged_to" text DEFAULT 'preview' NOT NULL;--> statement-breakpoint
