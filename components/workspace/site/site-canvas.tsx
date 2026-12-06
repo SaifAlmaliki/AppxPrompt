@@ -9,10 +9,16 @@ import type { Activity } from "@/lib/agent-protocol"
 import {
   CANVAS_FRAME,
   CANVAS_ZOOM,
+  FRAME_LOAD_TIMEOUT_MS,
   canvasFrames,
-  fitCanvasView,
-  frameKey,
+  fitCanvas,
+  frameInView,
+  frameKeyer,
   frameLoadQueue,
+  frameRadius,
+  needsFit,
+  opensOnClick,
+  siteDirection,
   zoomCanvasAt,
   type CanvasFrame,
   type CanvasView,
@@ -26,8 +32,6 @@ import { PageWireframe } from "@/components/workspace/site/page-wireframe"
 
 /** How far a press moves before it pans, so a click on a frame still opens it. */
 const PAN_THRESHOLD = 4
-/** A frame that hasn't loaded by then stops holding up the next one, which may be offscreen and waiting to be seen. */
-const LOAD_TIMEOUT_MS = 20_000
 
 /** The board's dots, as far apart as the mobile canvas's, and doubled when zoomed out so they never turn to a haze. */
 function dotSpacing(zoom: number) {
@@ -61,38 +65,65 @@ export function SiteCanvas({
   const t = useTranslations("canvas")
   const tSite = useTranslations("workspace.site.canvas")
   const viewportRef = React.useRef<HTMLDivElement>(null)
-  // Kept between renders, so panning neither hashes the code again nor redraws the frames.
-  const frames = React.useMemo(() => canvasFrames(plan, pages, previewUrl), [plan, pages, previewUrl])
+  const siteDir = siteDirection(plan)
+  // The grid is chosen only when the board fits itself, so a resize never reflows it.
+  const [grid, setGrid] = React.useState({ columns: Infinity, labelSpace: CANVAS_FRAME.label as number })
+  const frames = React.useMemo(
+    () => canvasFrames(plan, pages, previewUrl, grid.columns, grid.labelSpace),
+    [plan, pages, previewUrl, grid]
+  )
+  // Each page's code is hashed once per change: another page's code streaming in doesn't hash it again.
+  const [keyFor] = React.useState(() => frameKeyer())
   const keys = React.useMemo(() => {
     const codeById = new Map(pages.map((p) => [p.id, p.code]))
-    return frames.map((frame) => (frame.src ? frameKey(frame, codeById.get(frame.pageId) ?? null) : null))
-  }, [frames, pages])
+    return frames.map((frame) => (frame.src ? keyFor(frame, codeById.get(frame.pageId) ?? null) : null))
+  }, [frames, pages, keyFor])
   const layoutKey = frames.map((f) => f.pageId).join("|")
   const count = frames.length
 
   const [view, setView] = React.useState<CanvasView>({ x: 0, y: 0, zoom: 1 })
+  const [size, setSize] = React.useState<{ width: number; height: number } | null>(null)
   const [panning, setPanning] = React.useState(false)
   const pan = React.useRef<Pan | null>(null)
   const panned = React.useRef(false)
 
-  // Frames load one at a time; a frame whose code changed gets a new key, so it loads again.
+  // Frames load one at a time, and only those in view; a frame whose code changed gets a new key, so it loads again.
   const [settled, setSettled] = React.useState<ReadonlySet<string>>(() => new Set())
-  const loadable = frameLoadQueue(keys, settled)
+  const loadable = frameLoadQueue(
+    keys,
+    settled,
+    frames.map((frame) => frameInView(frame, view, size))
+  )
   const settle = React.useCallback((key: string) => {
     setSettled((current) => (current.has(key) ? current : new Set(current).add(key)))
   }, [])
 
   const fit = React.useCallback(() => {
     const el = viewportRef.current
-    if (el && el.clientWidth > 0) setView(fitCanvasView(count, { width: el.clientWidth, height: el.clientHeight }))
+    if (!el || el.clientWidth === 0) return
+    const next = fitCanvas(count, { width: el.clientWidth, height: el.clientHeight })
+    setView(next.view)
+    setGrid((current) =>
+      current.columns === next.columns && current.labelSpace === next.labelSpace
+        ? current
+        : { columns: next.columns, labelSpace: next.labelSpace }
+    )
   }, [count])
 
-  // Fit on mount, whenever the viewport resizes, and whenever the set of pages changes.
+  // Fit once the viewport has a size, and again only when the set of pages changes, as the mobile canvas does.
+  const fittedKey = React.useRef<string | null>(null)
   React.useEffect(() => {
     const el = viewportRef.current
     if (!el) return
-    fit()
-    const observer = new ResizeObserver(fit)
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = el
+      setSize((current) => (current?.width === width && current.height === height ? current : { width, height }))
+      if (!needsFit(fittedKey.current, layoutKey, width)) return
+      fittedKey.current = layoutKey
+      fit()
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
   }, [fit, layoutKey])
@@ -147,23 +178,29 @@ export function SiteCanvas({
   }
 
   const open = React.useCallback(
-    (frame: CanvasFrame) => {
-      // A drag that started on a frame pans the board, and doesn't open the page.
-      if (panned.current) return
+    (frame: CanvasFrame, event: React.MouseEvent) => {
+      // A drag that started on a frame pans the board, and doesn't open the page; Enter or Space always does.
+      if (!opensOnClick(event.detail, panned.current)) return
       onOpenPage({ path: frame.path })
     },
     [onOpenPage]
   )
 
-  // A frame reached with the keyboard is brought into view.
+  // A frame reached with the keyboard is brought into view, across and down.
   const reveal = React.useCallback((frame: CanvasFrame) => {
     const el = viewportRef.current
     if (!el) return
     setView((v) => {
       const left = v.x + frame.x * v.zoom
       const right = left + CANVAS_FRAME.width * v.zoom
-      if (left >= 0 && right <= el.clientWidth) return v
-      return { ...v, x: el.clientWidth / 2 - (frame.x + CANVAS_FRAME.width / 2) * v.zoom }
+      const top = v.y + frame.y * v.zoom - CANVAS_FRAME.label
+      const bottom = v.y + (frame.y + CANVAS_FRAME.height) * v.zoom
+      const x = left >= 0 && right <= el.clientWidth ? v.x : el.clientWidth / 2 - (frame.x + CANVAS_FRAME.width / 2) * v.zoom
+      const y =
+        top >= 0 && bottom <= el.clientHeight
+          ? v.y
+          : (el.clientHeight + CANVAS_FRAME.label) / 2 - (frame.y + CANVAS_FRAME.height / 2) * v.zoom
+      return x === v.x && y === v.y ? v : { ...v, x, y }
     })
   }, [])
 
@@ -207,6 +244,8 @@ export function SiteCanvas({
                 loadKey={key}
                 mayLoad={key !== null && loadable.has(key)}
                 zoom={view.zoom}
+                labelSpace={grid.labelSpace}
+                siteDir={siteDir}
                 onOpen={open}
                 onReveal={reveal}
                 onSettled={settle}
@@ -247,6 +286,8 @@ function sameFrameProps(a: React.ComponentProps<typeof PageFrameView>, b: React.
     a.loadKey === b.loadKey &&
     a.mayLoad === b.mayLoad &&
     a.zoom === b.zoom &&
+    a.labelSpace === b.labelSpace &&
+    a.siteDir === b.siteDir &&
     a.onOpen === b.onOpen &&
     a.onReveal === b.onReveal &&
     a.onSettled === b.onSettled &&
@@ -261,6 +302,8 @@ function PageFrameView({
   loadKey,
   mayLoad,
   zoom,
+  labelSpace,
+  siteDir,
   onOpen,
   onReveal,
   onSettled,
@@ -271,7 +314,11 @@ function PageFrameView({
   /** Whether this frame's turn to load has come. */
   mayLoad: boolean
   zoom: number
-  onOpen: (frame: CanvasFrame) => void
+  /** The board space above the frame for its name. */
+  labelSpace: number
+  /** The site's own direction, which its page is drawn in. */
+  siteDir: "rtl" | "ltr"
+  onOpen: (frame: CanvasFrame, event: React.MouseEvent) => void
   onReveal: (frame: CanvasFrame) => void
   onSettled: (key: string) => void
 }) {
@@ -281,21 +328,24 @@ function PageFrameView({
   const [started, setStarted] = React.useState(false)
   if (mayLoad && !started) setStarted(true)
   const live = Boolean(frame.src && loadKey && (mayLoad || started))
-  // Labels, marks and outlines keep their size on screen at any zoom.
+  // Labels, marks, outlines and corners keep their size on screen at any zoom.
   const unscale = 1 / zoom
+  // The name keeps its screen size, but never outgrows the space its row keeps for it when zoomed out.
+  const labelScale = Math.min(unscale, labelSpace / CANVAS_FRAME.label)
+  const radius = frameRadius(zoom)
 
   React.useEffect(() => {
     if (!live || !loadKey) return
-    const timer = setTimeout(() => onSettled(loadKey), LOAD_TIMEOUT_MS)
+    const timer = setTimeout(() => onSettled(loadKey), FRAME_LOAD_TIMEOUT_MS)
     return () => clearTimeout(timer)
   }, [live, loadKey, onSettled])
 
   return (
-    <div className="absolute" style={{ left: frame.x, top: frame.y - CANVAS_FRAME.label, width: CANVAS_FRAME.width }}>
-      <div className="relative" style={{ height: CANVAS_FRAME.label }}>
+    <div className="absolute" style={{ left: frame.x, top: frame.y - labelSpace, width: CANVAS_FRAME.width }}>
+      <div className="relative" style={{ height: labelSpace }}>
         <div
           className="absolute bottom-0 flex items-baseline gap-2 pb-2"
-          style={{ left: 0, width: CANVAS_FRAME.width * zoom, transform: `scale(${unscale})`, transformOrigin: "0 100%" }}
+          style={{ left: 0, width: CANVAS_FRAME.width / labelScale, transform: `scale(${labelScale})`, transformOrigin: "0 100%" }}
         >
           <p dir="auto" className="min-w-0 truncate text-[13px] font-medium text-foreground/80">
             {frame.name}
@@ -308,8 +358,10 @@ function PageFrameView({
 
       <div className="relative" style={{ height: CANVAS_FRAME.height }}>
         <div
-          className="absolute inset-0 overflow-hidden rounded-3xl bg-white"
+          dir={siteDir}
+          className="absolute inset-0 overflow-hidden bg-white"
           style={{
+            borderRadius: radius,
             boxShadow: `0 0 0 ${unscale}px rgba(15,23,42,0.08), 0 ${20 * unscale}px ${48 * unscale}px -${20 * unscale}px rgba(76,29,149,0.3)`,
           }}
         >
@@ -351,27 +403,28 @@ function PageFrameView({
               style={{ width: CANVAS_FRAME.width, height: CANVAS_FRAME.height }}
             />
           )}
-
-          {frame.status !== "done" && (
-            <div
-              className="pointer-events-none absolute top-1/2 left-1/2"
-              // Full size on screen, but never wider than the frame it sits in.
-              style={{ transform: `translate(-50%, -50%) scale(${Math.min(unscale, CANVAS_FRAME.width / 160)})` }}
-            >
-              <FrameMark status={frame.status} />
-            </div>
-          )}
         </div>
+
+        {/* Outside the page, so it reads in the interface's direction. */}
+        {frame.status !== "done" && (
+          <div
+            className="pointer-events-none absolute top-1/2 left-1/2"
+            // Full size on screen, but never wider than the frame it sits in.
+            style={{ transform: `translate(-50%, -50%) scale(${Math.min(unscale, CANVAS_FRAME.width / 160)})` }}
+          >
+            <FrameMark status={frame.status} />
+          </div>
+        )}
 
         <button
           type="button"
           aria-label={t("open", { name: frame.name })}
-          onClick={() => onOpen(frame)}
+          onClick={(event) => onOpen(frame, event)}
           onFocus={(event) => {
             if (event.currentTarget.matches(":focus-visible")) onReveal(frame)
           }}
-          className="absolute inset-0 cursor-pointer rounded-3xl outline-violet-500 transition-[outline-color] hover:outline-solid hover:outline-violet-300 focus-visible:outline-solid focus-visible:outline-violet-500"
-          style={{ outlineWidth: 2 * unscale, outlineOffset: 4 * unscale }}
+          className="absolute inset-0 cursor-pointer outline-violet-500 transition-[outline-color] hover:outline-solid hover:outline-violet-300 focus-visible:outline-solid focus-visible:outline-violet-500"
+          style={{ borderRadius: radius, outlineWidth: 2 * unscale, outlineOffset: 4 * unscale }}
         />
       </div>
     </div>
