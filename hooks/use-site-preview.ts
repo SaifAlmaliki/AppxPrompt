@@ -22,14 +22,18 @@ const tabVisible = () => document.visibilityState === "visible"
  * The owner's website preview: starts it, follows it while it starts, and keeps it alive while the tab
  * is seen. A hidden tab asks nothing, except to follow a start already in flight. A running preview keeps
  * its frame address, so a fresh token never reloads the page under the person, until that address is old
- * enough that its cookie would run out; then the next one replaces it.
+ * enough that its cookie would run out; then the next one replaces it. Turned off, it asks nothing at all.
  */
-export function useSitePreview(projectId: string): { status: SitePreviewStatus | null; reload(): void; retry(): void } {
+export function useSitePreview(
+  projectId: string,
+  enabled = true
+): { status: SitePreviewStatus | null; reload(): void; retry(): void } {
   const [status, setStatus] = React.useState<SitePreviewStatus | null>(null)
   const pollNow = React.useRef<(options?: { retry?: boolean }) => void>(() => {})
   const forceSwap = React.useRef(false)
 
   React.useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let inFlight = false
@@ -120,7 +124,7 @@ export function useSitePreview(projectId: string): { status: SitePreviewStatus |
       pollNow.current = () => {}
       document.removeEventListener("visibilitychange", onVisibilityChange)
     }
-  }, [projectId])
+  }, [projectId, enabled])
 
   /** Asks again now, and lets the answer give the frame a fresh address. */
   const reload = React.useCallback(() => {

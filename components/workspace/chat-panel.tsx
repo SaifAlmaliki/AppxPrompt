@@ -429,7 +429,7 @@ export function ChatPanel({
   )
 }
 
-function UserMessage({ content }: { content: string }) {
+export function UserMessage({ content }: { content: string }) {
   const t = useTranslations("chat")
   const elementLabel = useElementLabel()
   const { text: withoutFailure } = splitFailureMessage(content)
@@ -457,7 +457,7 @@ function UserMessage({ content }: { content: string }) {
   )
 }
 
-function AgentAvatar() {
+export function AgentAvatar() {
   return (
     <span
       aria-hidden
@@ -469,7 +469,7 @@ function AgentAvatar() {
 }
 
 /** What the agent is doing right now, with a shimmer so it reads as live. */
-function ActivityLine({ label }: { label: string }) {
+export function ActivityLine({ label }: { label: string }) {
   return (
     <p role="status" className="flex items-center gap-2 text-sm">
       <Spinner className="size-3.5 text-violet-600" aria-hidden />
@@ -481,7 +481,7 @@ function ActivityLine({ label }: { label: string }) {
 }
 
 /** The model's thinking, when it shares it. Open while it thinks, collapsible afterwards. */
-function Reasoning({ text, active }: { text: string; active: boolean }) {
+export function Reasoning({ text, active }: { text: string; active: boolean }) {
   const t = useTranslations("chat")
   const [open, setOpen] = React.useState(true)
   return (
@@ -506,7 +506,7 @@ function Reasoning({ text, active }: { text: string; active: boolean }) {
 }
 
 /** Plain-text replies, with "- " lines as bullets, numbered interview options, and **bold** spans. */
-function MessageText({
+export function MessageText({
   text,
   streaming,
   numberBullets,

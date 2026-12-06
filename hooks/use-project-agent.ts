@@ -193,7 +193,7 @@ function applyEvent(state: AgentState, event: AgentEvent): AgentState {
 const MAX_RECONNECTS = 5
 
 /** Reads a stream of events to its end. Returns whether the agent finished, rather than the connection dropping. */
-async function readEvents(body: NonNullable<Response["body"]>, onEvent: (event: AgentEvent) => void) {
+export async function readEvents(body: NonNullable<Response["body"]>, onEvent: (event: AgentEvent) => void) {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ""
   let finished = false

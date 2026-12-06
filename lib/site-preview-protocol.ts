@@ -1,5 +1,7 @@
 // What the website preview API answers. Shared by the client and the server, so nothing here imports runner code.
 
+import { PAGE_PATH } from "@/lib/site-protocol"
+
 export type SitePreviewStatus =
   | { state: "running"; url: string }
   | { state: "starting" }
@@ -57,6 +59,23 @@ export function isSafePreviewUrl(url: string, appOrigin: string): boolean {
     return false
   }
   return parsed.protocol === "https:" && parsed.origin !== appOrigin
+}
+
+/** The address the frame shows: a running preview's, on a safe origin. Anything else is never framed. */
+export function framedPreviewUrl(status: SitePreviewStatus | null, appOrigin: string): string | null {
+  return status?.state === "running" && isSafePreviewUrl(status.url, appOrigin) ? status.url : null
+}
+
+/** The enter address, sent on to a page's path. A path that isn't a page's sends it to "/". */
+export function withPreviewPath(url: string, path: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return url
+  }
+  parsed.searchParams.set("to", PAGE_PATH.test(path) ? path : "/")
+  return parsed.toString()
 }
 
 /** Under the preview cookie's lifetime, so an open frame gets a fresh one before it runs out. */
