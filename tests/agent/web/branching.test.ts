@@ -1,0 +1,417 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import type { AgentEvent } from "@/lib/agent-protocol"
+import type { SitePlan } from "@/lib/site-protocol"
+
+const s = vi.hoisted(() => ({
+  // What a select from each table answers, by table name.
+  rows: {} as Record<string, unknown[]>,
+  // What an insert or an update `returning` answers, by table name.
+  insertReturning: {} as Record<string, unknown[]>,
+  updateReturning: {} as Record<string, unknown[]>,
+  inserted: [] as { table: string; values: unknown }[],
+  updated: [] as { table: string; set: unknown }[],
+  // The events every BuildLog saved.
+  events: [] as AgentEvent[],
+}))
+
+vi.mock("@/db", async () => {
+  const schema = await import("@/db/schema")
+  const { getTableName } = await import("drizzle-orm")
+  type Table = Parameters<typeof getTableName>[0]
+
+  function query(kind: "select" | "insert" | "update" | "delete", table?: Table) {
+    let name = table ? getTableName(table) : ""
+    const link: Record<string, unknown> = {}
+    for (const method of ["where", "orderBy", "limit", "innerJoin", "for", "onConflictDoNothing", "onConflictDoUpdate", "returning"]) {
+      link[method] = () => link
+    }
+    link.from = (from: Table) => {
+      name = getTableName(from)
+      return link
+    }
+    link.set = (set: unknown) => {
+      s.updated.push({ table: name, set })
+      return link
+    }
+    link.values = (values: unknown) => {
+      s.inserted.push({ table: name, values })
+      if (name === "build_events") s.events.push(...(values as { event: AgentEvent }[]).map((row) => row.event))
+      return link
+    }
+    link.then = (resolve: (value: unknown[]) => unknown, reject: (error: unknown) => unknown) => {
+      const rows = kind === "select" ? s.rows[name] : kind === "insert" ? s.insertReturning[name] : kind === "update" ? s.updateReturning[name] : []
+      return Promise.resolve(rows ?? []).then(resolve, reject)
+    }
+    return link
+  }
+
+  const db = {
+    select: () => query("select"),
+    insert: (table: Table) => query("insert", table),
+    update: (table: Table) => query("update", table),
+    delete: (table: Table) => query("delete", table),
+    transaction: async (work: (tx: unknown) => unknown) => work(db),
+  }
+  return { ...schema, db }
+})
+
+vi.mock("@/lib/session", () => ({ getCurrentUser: vi.fn(async () => ({ id: 7, plan: "free", credits: 100 })) }))
+vi.mock("@/i18n/request", () => ({ requestLocale: async () => "en" }))
+vi.mock("@/lib/i18n/server", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/i18n/server")>()
+  return {
+    ...real,
+    serverT: async (namespace: "errors") => real.translatorFor("en", namespace),
+    errorResponse: async (key: string, status: number) => Response.json({ key }, { status }),
+  }
+})
+vi.mock("@/lib/jobs", () => ({
+  getJobRun: vi.fn(),
+  startJobRun: vi.fn(async () => "job1"),
+  verifyJobSignature: () => true,
+}))
+vi.mock("@/lib/agent/planner", () => ({ runPlannerTurn: vi.fn(async () => ({ confirmed: false, plan: null, changes: null })) }))
+vi.mock("@/lib/agent/web/planner", () => ({ runWebPlannerTurn: vi.fn(async () => ({ confirmed: false, plan: null, changes: null })) }))
+vi.mock("@/lib/agent/builder", () => ({ prepareScreens: vi.fn(async () => []), runBuildStep: vi.fn(async () => false) }))
+vi.mock("@/lib/agent/web/build-step", () => ({ runSiteBuildStep: vi.fn(async () => false) }))
+vi.mock("@/lib/agent/changes", () => ({ applyAppChanges: vi.fn() }))
+vi.mock("@/lib/agent/services-event", () => ({ emitServices: vi.fn() }))
+vi.mock("@/lib/services/store", () => ({ listServiceSummaries: vi.fn(async () => []) }))
+vi.mock("@/lib/server-routes/gate", () => ({ ifIntegrations: async () => [] }))
+vi.mock("@/lib/server-routes/store", () => ({
+  failWaitingServerRoutes: vi.fn(async () => []),
+  listServerRoutes: vi.fn(async () => []),
+  prepareServerRoutes: vi.fn(async () => []),
+}))
+vi.mock("@/lib/agent/web/pages-store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/agent/web/pages-store")>()
+  return {
+    ...real,
+    prepareSitePages: vi.fn(),
+    failWaitingSitePages: vi.fn(async () => []),
+    sitePageCostRows: vi.fn(async () => []),
+  }
+})
+vi.mock("@/lib/agent/web/build-state", () => ({ ensureSiteBuild: vi.fn(async () => {}) }))
+vi.mock("@/lib/generated-site/store", () => ({ listSiteFiles: vi.fn(async () => []), readSiteFiles: vi.fn(async () => []) }))
+vi.mock("@/lib/agent/builds", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/agent/builds")>()
+  return {
+    ...real,
+    startBuild: vi.fn(real.startBuild),
+    failBuild: vi.fn(real.failBuild),
+    // A build's stream is its own test (follow-build); these only check what starts it.
+    followBuild: vi.fn(async function* () {
+      yield { type: "done" } as AgentEvent
+    }),
+  }
+})
+
+import { POST as agentPOST } from "@/app/api/projects/[projectId]/agent/route"
+import { POST as workerPOST } from "@/app/api/jobs/build-step/route"
+import { prepareScreens, runBuildStep } from "@/lib/agent/builder"
+import { failBuild, startBuild } from "@/lib/agent/builds"
+import { runPlannerTurn } from "@/lib/agent/planner"
+import { ensureSiteBuild } from "@/lib/agent/web/build-state"
+import { runSiteBuildStep } from "@/lib/agent/web/build-step"
+import { failWaitingSitePages, prepareSitePages, sitePageCostRows } from "@/lib/agent/web/pages-store"
+import { runWebPlannerTurn } from "@/lib/agent/web/planner"
+import { listSiteFiles } from "@/lib/generated-site/store"
+import { failWaitingServerRoutes, prepareServerRoutes } from "@/lib/server-routes/store"
+import type { Project } from "@/db"
+
+import { rowsFrom, sitePlanFixture } from "./fixtures"
+
+const PROJECT_ID = "11111111-1111-4111-8111-111111111111"
+const BUILD = { id: "b1", projectId: PROJECT_ID, status: "active", lastSeq: 100, jobId: "job1", creditsCharged: 0 }
+
+function webProject(overrides: Partial<Project> = {}): Project {
+  return {
+    id: PROJECT_ID,
+    userId: 7,
+    title: "Harbour Physio",
+    status: "planning",
+    platform: "web",
+    plan: sitePlanFixture(),
+    chatLanguage: "en",
+    ...overrides,
+  } as Project
+}
+
+function mobileProject(overrides: Partial<Project> = {}): Project {
+  return webProject({ platform: "ios-android", plan: null, ...overrides })
+}
+
+function agent(body: unknown) {
+  return agentPOST(new Request("http://x", { method: "POST", body: JSON.stringify(body) }), {
+    params: Promise.resolve({ projectId: PROJECT_ID }),
+  })
+}
+
+function worker() {
+  return workerPOST(
+    new Request("http://x", {
+      method: "POST",
+      headers: { "x-cloudhike-signature": "ok", "x-cloudhike-run-id": "job1" },
+      body: JSON.stringify({ buildId: "b1", step: 1 }),
+    })
+  )
+}
+
+const inserts = (table: string) => s.inserted.filter((row) => row.table === table).map((row) => row.values)
+const updatedTables = () => s.updated.map((row) => row.table)
+
+beforeEach(() => {
+  vi.stubEnv("WEB_PROJECTS", "1")
+  vi.stubEnv("SANDBOX_PROVIDER", "vercel")
+  s.rows = {}
+  s.insertReturning = {}
+  // The build's lease holds, and the person can pay.
+  s.updateReturning = { builds: [BUILD], users: [{ credits: 100, monthlyCredits: 0 }] }
+  s.inserted = []
+  s.updated = []
+  s.events = []
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.clearAllMocks()
+})
+
+describe("agent route", () => {
+  it("sends a web project's message to the web planner only", async () => {
+    s.rows.projects = [webProject()]
+    const response = await agent({ action: "message", content: "A site for my physio clinic" })
+    expect(response.status).toBe(200)
+    await response.text()
+    expect(runWebPlannerTurn).toHaveBeenCalledTimes(1)
+    expect(runPlannerTurn).not.toHaveBeenCalled()
+  })
+
+  it("sends a mobile project's message to the mobile planner only", async () => {
+    s.rows.projects = [mobileProject()]
+    const response = await agent({ action: "message", content: "A habit tracker" })
+    expect(response.status).toBe(200)
+    await response.text()
+    expect(runPlannerTurn).toHaveBeenCalledTimes(1)
+    expect(runWebPlannerTurn).not.toHaveBeenCalled()
+  })
+
+  it("confirms a site plan with the page wording", async () => {
+    s.rows.projects = [webProject()]
+    s.insertReturning.builds = [BUILD]
+    s.insertReturning.messages = [{ id: "m2", role: "assistant", content: "On it!", plan: null }]
+    vi.mocked(prepareSitePages).mockResolvedValueOnce(rowsFrom(sitePlanFixture(), PROJECT_ID))
+
+    const response = await agent({ action: "confirm" })
+    expect(response.status).toBe(200)
+    await response.text()
+
+    const contents = inserts("messages").map((values) => (values as { content: string }).content)
+    expect(contents).toEqual(["Looks good, build it!", "On it! I'll build the 3 pages one at a time, starting with Home."])
+    const [, plan, firstEvents] = vi.mocked(startBuild).mock.calls[0]
+    expect(plan).toEqual(sitePlanFixture())
+    expect(firstEvents).toEqual([{ type: "site-message", message: { id: "m2", role: "assistant", content: "On it!", plan: null } }])
+  })
+
+  it("charges a site confirm for its unbuilt pages", async () => {
+    s.rows.projects = [webProject()]
+    s.insertReturning.builds = [BUILD]
+    s.insertReturning.messages = [{ id: "m2", role: "assistant", content: "On it!", plan: null }]
+    // The home page is built already, so only the other two are charged.
+    vi.mocked(sitePageCostRows).mockResolvedValueOnce([
+      { slug: "home", code: "export default function Home() {}" },
+      { slug: "services", code: null },
+      { slug: "admin", code: null },
+    ])
+    vi.mocked(prepareSitePages).mockResolvedValueOnce(rowsFrom(sitePlanFixture(), PROJECT_ID))
+
+    await (await agent({ action: "confirm" })).text()
+
+    expect(sitePageCostRows).toHaveBeenCalledWith(PROJECT_ID)
+    const [spent] = inserts("credit_transactions") as { amount: number; reason: string }[][]
+    expect(spent.map((row) => [row.amount, row.reason])).toEqual([[-20, "build"]])
+    expect(inserts("builds")).toEqual([expect.objectContaining({ creditsCharged: 20 })])
+  })
+
+  it("answers a site confirm short of credits as mobile does, before saving anything", async () => {
+    s.rows.projects = [webProject()]
+    s.updateReturning.users = []
+    const response = await agent({ action: "confirm" })
+    expect(response.status).toBe(402)
+    expect((await response.json()).code).toBe("credits")
+    expect(inserts("messages")).toEqual([])
+    expect(startBuild).not.toHaveBeenCalled()
+  })
+
+  it("answers a site confirm over the page limit with the upgrade prompt", async () => {
+    const plan = sitePlanFixture()
+    for (const id of ["team", "pricing", "contact"]) {
+      plan.pages.push({ id, name: id, path: `/${id}`, purpose: "", keyElements: [], kind: "marketing", access: "public" })
+    }
+    s.rows.projects = [webProject({ plan })]
+    const response = await agent({ action: "confirm" })
+    expect(response.status).toBe(403)
+    expect((await response.json()).code).toBe("screens")
+    expect(startBuild).not.toHaveBeenCalled()
+  })
+
+  it("starts a confirmed site plan from the web planner's turn, charged for its pages", async () => {
+    s.rows.projects = [webProject()]
+    s.insertReturning.builds = [BUILD]
+    vi.mocked(runWebPlannerTurn).mockResolvedValueOnce({ confirmed: true, plan: sitePlanFixture(), changes: null })
+    vi.mocked(prepareSitePages).mockResolvedValueOnce(rowsFrom(sitePlanFixture(), PROJECT_ID))
+
+    await (await agent({ action: "message", content: "Build it" })).text()
+
+    const [, plan, firstEvents] = vi.mocked(startBuild).mock.calls[0]
+    expect(plan).toEqual(sitePlanFixture())
+    expect(firstEvents).toEqual([])
+    expect(inserts("builds")).toEqual([expect.objectContaining({ creditsCharged: 30 })])
+  })
+
+  it("picks up a website's build on start", async () => {
+    s.rows.projects = [webProject({ status: "building" })]
+    s.insertReturning.builds = [BUILD]
+    vi.mocked(prepareSitePages).mockResolvedValueOnce(rowsFrom(sitePlanFixture(), PROJECT_ID))
+    await (await agent({ action: "start" })).text()
+    expect(vi.mocked(startBuild).mock.calls[0][1]).toEqual(sitePlanFixture())
+    expect(vi.mocked(startBuild).mock.calls[0][3]).toBeUndefined()
+  })
+
+  it("refuses every action on a website while websites are off, and still serves mobile", async () => {
+    vi.stubEnv("WEB_PROJECTS", "")
+    s.rows.projects = [webProject()]
+    for (const action of ["start", "message", "confirm"]) {
+      const response = await agent({ action, content: "Hello" })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ key: "webNotYet" })
+    }
+    expect(runWebPlannerTurn).not.toHaveBeenCalled()
+    expect(startBuild).not.toHaveBeenCalled()
+
+    s.rows.projects = [mobileProject()]
+    const response = await agent({ action: "message", content: "A habit tracker" })
+    expect(response.status).toBe(200)
+    await response.text()
+    expect(runPlannerTurn).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("site build copy", () => {
+  it("words the page count in both languages, with Western digits in Arabic", async () => {
+    const { translatorFor } = await import("@/lib/i18n/server")
+    expect(translatorFor("en", "status")("preparingSite", { count: 1 })).toBe("Getting 1 page ready to build")
+    expect(translatorFor("en", "status")("preparingSite", { count: 3 })).toBe("Getting 3 pages ready to build")
+    expect(translatorFor("ar", "agentMessages")("onItSite", { count: 1, name: "Home" })).toContain("صفحة واحدة")
+    expect(translatorFor("ar", "agentMessages")("onItSite", { count: 3, name: "Home" })).toContain("3 صفحات")
+  })
+})
+
+describe("startBuild and failBuild", () => {
+  it("startBuild prepares pages for a site plan and never touches screens", async () => {
+    const plan = sitePlanFixture()
+    s.insertReturning.builds = [BUILD]
+    vi.mocked(prepareSitePages).mockResolvedValueOnce(rowsFrom(plan, PROJECT_ID))
+    vi.mocked(listSiteFiles).mockResolvedValueOnce([
+      { path: "app/(marketing)/page.tsx", content: "home code" },
+      { path: "app/globals.css", content: "" },
+    ])
+
+    await startBuild(webProject(), plan)
+
+    expect(prepareSitePages).toHaveBeenCalledWith(PROJECT_ID, plan)
+    expect(ensureSiteBuild).toHaveBeenCalledWith("b1")
+    expect(prepareScreens).not.toHaveBeenCalled()
+    expect(prepareServerRoutes).not.toHaveBeenCalled()
+    expect(s.updated).toContainEqual({ table: "projects", set: { status: "building" } })
+
+    expect(s.events[0]).toEqual({ type: "status", key: "preparingSite", values: { count: 3 } })
+    expect(s.events).toContainEqual({ type: "project-status", status: "building" })
+    const pages = s.events.find((event) => event.type === "pages")
+    expect(pages).toBeDefined()
+    expect((pages as Extract<AgentEvent, { type: "pages" }>).pages.map((page) => [page.id, page.filePath, page.code])).toEqual([
+      ["home", "app/(marketing)/page.tsx", "home code"],
+      ["services", "app/(marketing)/services/page.tsx", null],
+      ["admin", "app/(admin)/admin/page.tsx", null],
+    ])
+    expect(s.events.some((event) => event.type === "screens" || event.type === "server-routes")).toBe(false)
+  })
+
+  it("failBuild fails waiting pages of a web build and emits page events", async () => {
+    const [, services, admin] = rowsFrom(sitePlanFixture(), PROJECT_ID)
+    s.rows.projects = [{ chatLanguage: "en", platform: "web" }]
+    vi.mocked(failWaitingSitePages).mockResolvedValueOnce([
+      { ...services, status: "failed" },
+      { ...admin, status: "failed" },
+    ])
+    vi.mocked(listSiteFiles).mockResolvedValueOnce([{ path: "app/(marketing)/services/page.tsx", content: "half a page" }])
+
+    await failBuild("b1")
+
+    expect(failWaitingSitePages).toHaveBeenCalledWith(PROJECT_ID)
+    expect(failWaitingServerRoutes).not.toHaveBeenCalled()
+    expect(updatedTables()).not.toContain("screens")
+    expect(s.updated).toContainEqual({ table: "projects", set: { status: "failed" } })
+
+    const pageEvents = s.events.filter((event) => event.type === "page") as Extract<AgentEvent, { type: "page" }>[]
+    expect(pageEvents.map((event) => [event.page.id, event.page.status, event.page.code])).toEqual([
+      ["services", "failed", "half a page"],
+      ["admin", "failed", null],
+    ])
+    expect(s.events.some((event) => event.type === "screen" || event.type === "server-route")).toBe(false)
+    expect(s.events.slice(-3)).toEqual([
+      { type: "project-status", status: "failed" },
+      { type: "error", message: expect.any(String) },
+      { type: "done" },
+    ])
+  })
+})
+
+describe("build-step worker", () => {
+  it("the worker runs runSiteBuildStep for a web project", async () => {
+    s.rows.projects = [webProject({ status: "building" })]
+    const response = await worker()
+    expect(await response.json()).toEqual({ more: false })
+    expect(runSiteBuildStep).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(runSiteBuildStep).mock.calls[0][1]).toEqual(webProject({ status: "building" }))
+    expect(runBuildStep).not.toHaveBeenCalled()
+    expect(s.events.at(-1)).toEqual({ type: "done" })
+  })
+
+  it("runs runBuildStep for a mobile project", async () => {
+    s.rows.projects = [mobileProject({ status: "building" })]
+    const response = await worker()
+    expect(await response.json()).toEqual({ more: false })
+    expect(runBuildStep).toHaveBeenCalledTimes(1)
+    expect(runSiteBuildStep).not.toHaveBeenCalled()
+  })
+
+  it("answers a web step that throws with an error, so Jobs retries it as a mobile one", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    s.rows.projects = [webProject({ status: "building" })]
+    vi.mocked(runSiteBuildStep).mockRejectedValueOnce(new Error("not implemented"))
+    const response = await worker()
+    expect(response.status).toBe(500)
+    expect(failBuild).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, () => void]>([
+    ["websites are off", () => vi.stubEnv("WEB_PROJECTS", "")],
+    ["the website has no plan", () => void (s.rows.projects = [webProject({ status: "building", plan: null })])],
+    [
+      "the website's plan isn't a site plan",
+      () => void (s.rows.projects = [webProject({ status: "building", plan: { appName: "x", screens: [] } as unknown as SitePlan })]),
+    ],
+  ])("fails the build and refuses, without a retry, when %s", async (_name, arrange) => {
+    s.rows.projects = [webProject({ status: "building" })]
+    arrange()
+    const response = await worker()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ refused: true })
+    expect(failBuild).toHaveBeenCalledWith("b1")
+    expect(runSiteBuildStep).not.toHaveBeenCalled()
+    expect(runBuildStep).not.toHaveBeenCalled()
+  })
+})

@@ -4,11 +4,16 @@ import { and, asc, eq, gt, sql, type SQL } from "drizzle-orm"
 import { buildEvents, builds, db, projects, screens, type Project } from "@/db"
 import { statusEvent, toProjectScreen, toProjectServerRoute, type AgentEvent, type AppPlan } from "@/lib/agent-protocol"
 import { prepareScreens } from "@/lib/agent/builder"
+import { ensureSiteBuild } from "@/lib/agent/web/build-state"
+import { failWaitingSitePages, prepareSitePages, toProjectPage, type SitePageRow } from "@/lib/agent/web/pages-store"
 import { refundCharge, refundUnfinishedBuild, type BuildCharge } from "@/lib/billing/credits"
+import { listSiteFiles } from "@/lib/generated-site/store"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { getJobRun, startJobRun } from "@/lib/jobs"
+import { isWebPlatform } from "@/lib/projects"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { failWaitingServerRoutes, prepareServerRoutes } from "@/lib/server-routes/store"
+import { isSitePlan, pageFilePath, type ProjectPage, type SitePlan } from "@/lib/site-protocol"
 
 export const BUILD_WORKER_PATH = "/api/jobs/build-step"
 
@@ -122,7 +127,7 @@ export async function activeBuild(projectId: string) {
  * Queues a build of `plan`, or returns the one already running. `firstEvents` open its stream.
  * `charge` is what was already paid for it. Picking up an interrupted build has none, as that was paid for when it began.
  */
-export async function startBuild(project: Project, plan: AppPlan, firstEvents: AgentEvent[] = [], charge?: BuildCharge) {
+export async function startBuild(project: Project, plan: AppPlan | SitePlan, firstEvents: AgentEvent[] = [], charge?: BuildCharge) {
   // Earlier builds' events are only useful while someone can still be reading them.
   await db.delete(builds).where(and(eq(builds.projectId, project.id), eq(builds.status, "finished")))
   const lease = randomUUID()
@@ -139,13 +144,17 @@ export async function startBuild(project: Project, plan: AppPlan, firstEvents: A
   const log = new BuildLog(build.id, lease)
   for (const event of firstEvents) log.emit(event)
   try {
-    log.emit(plan.pendingChanges ? statusEvent("preparingChanges") : statusEvent("preparingBuild", { count: plan.screens.length }))
-    const rows = await prepareScreens(project.id, plan)
-    const serverRows = await ifIntegrations(() => prepareServerRoutes(project.id, plan))
-    await db.update(projects).set({ status: "building" }).where(eq(projects.id, project.id))
-    log.emit({ type: "project-status", status: "building" })
-    log.emit({ type: "screens", screens: rows.map(toProjectScreen) })
-    log.emit({ type: "server-routes", routes: serverRows.map(toProjectServerRoute) })
+    if (isSitePlan(plan)) {
+      await prepareSiteBuild(project, plan, build.id, log)
+    } else {
+      log.emit(plan.pendingChanges ? statusEvent("preparingChanges") : statusEvent("preparingBuild", { count: plan.screens.length }))
+      const rows = await prepareScreens(project.id, plan)
+      const serverRows = await ifIntegrations(() => prepareServerRoutes(project.id, plan))
+      await db.update(projects).set({ status: "building" }).where(eq(projects.id, project.id))
+      log.emit({ type: "project-status", status: "building" })
+      log.emit({ type: "screens", screens: rows.map(toProjectScreen) })
+      log.emit({ type: "server-routes", routes: serverRows.map(toProjectServerRoute) })
+    }
     await log.flush()
 
     const jobId = await startJobRun({ path: BUILD_WORKER_PATH, body: { buildId: build.id, step: 1 }, retries: JOB_RETRIES })
@@ -156,6 +165,23 @@ export async function startBuild(project: Project, plan: AppPlan, firstEvents: A
     await failBuild(build.id, "buildStartFailed")
   }
   return build
+}
+
+/** A website's pages as the workspace shows them, each with its stored file's code, or null when it has none. */
+async function sitePagesWithCode(projectId: string, rows: SitePageRow[]): Promise<ProjectPage[]> {
+  const files = await listSiteFiles(projectId)
+  const contentByPath = new Map(files.map((file) => [file.path, file.content]))
+  return rows.map((row) => toProjectPage(row, contentByPath.get(pageFilePath(row)) ?? null))
+}
+
+/** A website's part of starting a build: its pages and its build state. Screens and server routes are left alone. */
+async function prepareSiteBuild(project: Project, plan: SitePlan, buildId: string, log: BuildLog) {
+  log.emit(statusEvent("preparingSite", { count: plan.pages.length }))
+  const rows = await prepareSitePages(project.id, plan)
+  await ensureSiteBuild(buildId)
+  await db.update(projects).set({ status: "building" }).where(eq(projects.id, project.id))
+  log.emit({ type: "project-status", status: "building" })
+  log.emit({ type: "pages", pages: await sitePagesWithCode(project.id, rows) })
 }
 
 /**
@@ -191,8 +217,24 @@ export async function failBuild(buildId: string, reason: "buildStopped" | "build
   const claimed = await takeLease(buildId, onlyIfJobId ? eq(builds.jobId, onlyIfJobId) : undefined)
   if (!claimed) return
   const { build, log } = claimed
-  const [owner] = await db.select({ chatLanguage: projects.chatLanguage }).from(projects).where(eq(projects.id, build.projectId))
+  const [owner] = await db
+    .select({ chatLanguage: projects.chatLanguage, platform: projects.platform })
+    .from(projects)
+    .where(eq(projects.id, build.projectId))
   const message = translatorFor(chatLocale(owner ?? { chatLanguage: null }), "agentMessages")(reason)
+
+  if (isWebPlatform(owner?.platform)) {
+    const stuckPages = await failWaitingSitePages(build.projectId)
+    await db.update(projects).set({ status: "failed" }).where(eq(projects.id, build.projectId))
+    await refundUnfinishedBuild(buildId).catch((error) => console.error(`Refunding build ${buildId} failed`, error))
+
+    for (const page of await sitePagesWithCode(build.projectId, stuckPages)) log.emit({ type: "page", page })
+    log.emit({ type: "status", label: null })
+    log.emit({ type: "project-status", status: "failed" })
+    log.emit({ type: "error", message })
+    await finishBuild(buildId, log)
+    return
+  }
 
   const stuck = await db
     .update(screens)

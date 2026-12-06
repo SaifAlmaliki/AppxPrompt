@@ -1,22 +1,24 @@
 import { and, desc, eq } from "drizzle-orm"
 
 import { db, messages, projectAssets, projects, type Project } from "@/db"
-import type { AgentEvent, AgentRequest, ElementContext } from "@/lib/agent-protocol"
+import type { AgentEvent, AgentRequest, AppPlan, ElementContext } from "@/lib/agent-protocol"
 import { storedUserMessage } from "@/lib/agent/server-failure"
 import { activeBuild, followBuild, startBuild } from "@/lib/agent/builds"
 import { applyAppChanges } from "@/lib/agent/changes"
 import { runPlannerTurn } from "@/lib/agent/planner"
 import { emitServices } from "@/lib/agent/services-event"
 import { getRun, startRun, type ProjectRun } from "@/lib/agent/runs"
+import { runWebPlannerTurn } from "@/lib/agent/web/planner"
 import { assertCanUseAgent, chargeForBuild, PlanLimitError, planLimitResponse, refundCharge, type BuildCharge } from "@/lib/billing/credits"
 import { requestLocale } from "@/i18n/request"
 import { detectChatLanguage } from "@/lib/i18n/chat-language"
 import { chatLocale, errorResponse, serverT, translatorFor, type ErrorKey, type ErrorValues, type Translator } from "@/lib/i18n/server"
-import { MAX_PROMPT_LENGTH, mobilePlanOf } from "@/lib/projects"
+import { isWebPlatform, MAX_PROMPT_LENGTH, mobilePlanOf } from "@/lib/projects"
 import { redactKeys } from "@/lib/services/key-patterns"
 import { listServiceSummaries } from "@/lib/services/store"
 import { getCurrentUser, type SessionUser } from "@/lib/session"
-import { mobileOnly } from "@/lib/web-projects/guard"
+import { isSitePlan, type SitePlan } from "@/lib/site-protocol"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 // Planning takes seconds. Following a build's stream can take a few minutes, and the build runs on CloudHike Jobs.
 // Hobby allows at most 300 seconds.
@@ -26,6 +28,12 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 function error(key: ErrorKey, status: number, values?: ErrorValues) {
   return errorResponse(key, status, {}, values)
+}
+
+/** The plan a build of the project would follow: a website's site plan, or a mobile project's app plan. */
+function buildPlanOf(project: Project): AppPlan | SitePlan | null {
+  if (isWebPlatform(project.platform)) return isSitePlan(project.plan) ? project.plan : null
+  return mobilePlanOf(project)
 }
 
 /**
@@ -45,8 +53,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     .from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
   if (!project) return error("projectNotFound", 404)
-  const refused = await mobileOnly(project)
-  if (refused) return refused
+  const web = isWebPlatform(project.platform)
+  if (web && !webProjectsEnabled()) return error("webNotYet", 409)
 
   const body = (await request.json().catch(() => null)) as AgentRequest | null
   if (!body || !["start", "message", "confirm"].includes(body.action)) return error("invalidRequest", 400)
@@ -73,19 +81,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
       if (cause instanceof PlanLimitError) return planLimitResponse(cause)
       throw cause
     }
-    const element = readElementContext(body.element)
+    // Picking an element and reporting a failed server call are mobile workspace features.
+    const element = web ? null : readElementContext(body.element)
     // From what the person wrote, before the element's code is added, which is Latin text of its own.
     const chatLanguage = detectChatLanguage(content, chatLocale(project))
     if (chatLanguage !== project.chatLanguage) {
       await db.update(projects).set({ chatLanguage }).where(eq(projects.id, project.id))
       project = { ...project, chatLanguage }
     }
-    await db.insert(messages).values({ projectId: project.id, role: "user", content: storedUserMessage(content, element, body.failure) })
+    await db.insert(messages).values({ projectId: project.id, role: "user", content: storedUserMessage(content, element, web ? null : body.failure) })
     return streamRun(startRun(project.id, (run) => respond(run, project, user, t), t("agentRunFailed")), request)
   }
 
   if (body.action === "confirm") {
-    const plan = mobilePlanOf(project)
+    const plan = buildPlanOf(project)
     if (!plan || (project.status !== "planning" && project.status !== "failed")) {
       return error("noPlanWaiting", 409)
     }
@@ -98,20 +107,34 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     }
     // The person's message is in the language of the interface, like the one shown while this request is sent.
     await db.insert(messages).values({ projectId: project.id, role: "user", content: translatorFor(await requestLocale(), "agentMessages")("confirm") })
-    const [reply] = await db
-      .insert(messages)
-      .values({
-        projectId: project.id,
-        role: "assistant",
-        content: translatorFor(chatLocale(project), "agentMessages")("onIt", { count: plan.screens.length, name: plan.screens[0].name }),
-      })
-      .returning({ id: messages.id, role: messages.role, content: messages.content, plan: messages.plan })
-    const started = await startBuild(project, plan, [{ type: "message", message: reply }], charge)
+    let opening: AgentEvent
+    if (isSitePlan(plan)) {
+      const [reply] = await db
+        .insert(messages)
+        .values({
+          projectId: project.id,
+          role: "assistant",
+          content: translatorFor(chatLocale(project), "agentMessages")("onItSite", { count: plan.pages.length, name: plan.pages[0].name }),
+        })
+        .returning({ id: messages.id, role: messages.role, content: messages.content, plan: messages.sitePlan })
+      opening = { type: "site-message", message: reply }
+    } else {
+      const [reply] = await db
+        .insert(messages)
+        .values({
+          projectId: project.id,
+          role: "assistant",
+          content: translatorFor(chatLocale(project), "agentMessages")("onIt", { count: plan.screens.length, name: plan.screens[0].name }),
+        })
+        .returning({ id: messages.id, role: messages.role, content: messages.content, plan: messages.plan })
+      opening = { type: "message", message: reply }
+    }
+    const started = await startBuild(project, plan, [opening], charge)
     return streamBuild(started.id, request)
   }
 
   // "start": pick up wherever the project is.
-  const plan = mobilePlanOf(project)
+  const plan = buildPlanOf(project)
   if (project.status === "building" && plan) {
     const started = await startBuild(project, plan)
     return streamBuild(started.id, request)
@@ -143,7 +166,8 @@ async function respond(run: ProjectRun, project: Project, user: SessionUser, t: 
     .select({ fileName: projectAssets.fileName })
     .from(projectAssets)
     .where(eq(projectAssets.projectId, project.id))
-  const { confirmed, plan, changes } = await runPlannerTurn(run, project, assets.map((a) => a.fileName), {
+  const planner = isWebPlatform(project.platform) ? runWebPlannerTurn : runPlannerTurn
+  const { confirmed, plan, changes } = await planner(run, project, assets.map((a) => a.fileName), {
     plan: user.plan,
     credits: user.credits,
   })
@@ -159,17 +183,18 @@ async function respond(run: ProjectRun, project: Project, user: SessionUser, t: 
     run.emit({ type: "error", message: cause.message })
     return
   }
-  const nextPlan = changes
+  // Only a mobile app's planner returns changes.
+  const changed = changes
     ? await applyAppChanges(project.id, changes).catch(async (cause) => {
         await refundCharge(project, charge)
         throw cause
       })
-    : plan!
+    : null
   if (changes && changes.removedServices.length > 0) {
     await emitServices((event) => run.emit(event), () => listServiceSummaries(project.id))
   }
   // Keeps this request's stream going through the build. `startRun` sends the final `done`.
-  const build = await startBuild(project, nextPlan, changes ? [{ type: "plan", plan: nextPlan }] : [], charge)
+  const build = await startBuild(project, changed ?? plan!, changed ? [{ type: "plan", plan: changed }] : [], charge)
   for await (const event of followBuild(build.id)) {
     if (event.type !== "done") run.emit(event)
   }

@@ -1724,6 +1724,7 @@
     "updatingComponent": "Updating {name}…",
     "preparingChanges": "Preparing your changes…",
     "preparingBuild": "{count, plural, one {Preparing to build # screen…} other {Preparing to build # screens…}}",
+    "preparingSite": "Getting {count, plural, one {# page} other {# pages}} ready to build",
     "designingScreen": "Designing {name} ({position, number, integer} of {total, number, integer})…",
     "writingScreen": "Writing {name} ({position, number, integer} of {total, number, integer})…",
     "rewritingScreen": "Rewriting {name} ({position, number, integer} of {total, number, integer})…",
@@ -1736,6 +1737,7 @@
   "agentMessages": {
     "confirm": "Looks good, build it!",
     "onIt": "On it! I'll build the {count, plural, one {# screen} other {# screens}} one at a time, starting with {name}.",
+    "onItSite": "On it! I'll build the {count, plural, one {# page} other {# pages}} one at a time, starting with {name}.",
     "planStarting": "Starting the build now.",
     "changesStarting": "On it! I'm making those changes now.",
     "planProposed": "Here's the plan. Confirm it to start building, or tell me what to change.",

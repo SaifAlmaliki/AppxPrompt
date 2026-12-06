@@ -3,9 +3,12 @@ import { eq } from "drizzle-orm"
 
 import { db, projects } from "@/db"
 import { runBuildStep } from "@/lib/agent/builder"
-import { BuildLostError, claimBuildStep, finishBuild, queueNextStep } from "@/lib/agent/builds"
+import { BuildLostError, claimBuildStep, failBuild, finishBuild, queueNextStep } from "@/lib/agent/builds"
+import { runSiteBuildStep } from "@/lib/agent/web/build-step"
 import { verifyJobSignature } from "@/lib/jobs"
-import { mobileOnly } from "@/lib/web-projects/guard"
+import { isWebPlatform } from "@/lib/projects"
+import { isSitePlan } from "@/lib/site-protocol"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 // Jobs decides when a step has run too long; this only has to outlast its longest timeout on the plan in use.
 // Hobby allows at most 300 seconds.
@@ -28,9 +31,13 @@ export async function POST(request: Request) {
 
   try {
     const [project] = await db.select().from(projects).where(eq(projects.id, build.projectId))
-    const refused = await mobileOnly(project)
-    if (refused) return refused
-    const more = await runBuildStep(log, project)
+    const web = isWebPlatform(project.platform)
+    // A website this server can't build fails now, as a retry would only refuse it again.
+    if (web && (!webProjectsEnabled() || !isSitePlan(project.plan))) {
+      await failBuild(buildId)
+      return NextResponse.json({ refused: true })
+    }
+    const more = web ? await runSiteBuildStep(log, project) : await runBuildStep(log, project)
     await log.flush()
     if (more) await queueNextStep(buildId, step)
     else await finishBuild(buildId, log)
