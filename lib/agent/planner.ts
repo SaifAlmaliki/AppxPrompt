@@ -1,15 +1,14 @@
-import { Agent, assistant, run, tool, user, type AgentInputItem, type RunStreamEvent, type Tool } from "@openai/agents"
+import { Agent, assistant, tool, user, type AgentInputItem, type Tool } from "@openai/agents"
 import { and, eq } from "drizzle-orm"
 import { z } from "zod"
 
 import { db, messages, projects, screens, type Project, type Screen, type ServerRoute } from "@/db"
-import { MAX_TABS, MIN_TABS, SCREEN_LAYOUTS, statusEvent, type AppPlan, type ChatMessage, type StatusKey } from "@/lib/agent-protocol"
+import { MAX_TABS, MIN_TABS, SCREEN_LAYOUTS, statusEvent, type AppPlan, type StatusKey } from "@/lib/agent-protocol"
 import { mergePlan, normalizeServerRoutes, planAppChanges, slugify, type AppChanges } from "@/lib/agent/changes"
 import { configureAgents, DEFAULT_SCREEN_COUNT, PLANNER_MODEL } from "@/lib/agent/config"
 import { plannerInstructions, type PlannerState } from "@/lib/agent/instructions"
 import { firstPlanGate, MAX_INTERVIEW_REPLIES, MIN_INTERVIEW_REPLIES } from "@/lib/agent/first-plan-gate"
-import { createLeakFilter, findLeakedToolCall } from "@/lib/agent/leaked-tool-call"
-import { endRunAtMaxTurns } from "@/lib/agent/max-turns"
+import { declinesInterview, leakedCallNudge, streamAgentRun, toInputItems } from "@/lib/agent/planner-run"
 import { createResearchTools, newResearchBudget, type ResearchBudget } from "@/lib/agent/research-tools"
 import type { ProjectRun } from "@/lib/agent/runs"
 import { canRetry, OUT_OF_TIME, outOfTime, PLANNER_HARD_STOP_MS, turnReply } from "@/lib/agent/turn-budget"
@@ -19,7 +18,6 @@ import { getBackendStatus, setUpBackend } from "@/lib/cloudhike/backend"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { buildCost, PLANS } from "@/lib/plans"
 import { isMobilePlatform, mobilePlanOf } from "@/lib/projects"
-import { expandNumberReply } from "@/lib/interview-choices"
 import { normalizeService, serviceDefinitionSchema } from "@/lib/services/definition"
 import { integrationsEnabled } from "@/lib/services/flags"
 import { ifIntegrations } from "@/lib/server-routes/gate"
@@ -244,11 +242,6 @@ function creditsMissing(ctx: PlannerContext, plan: AppPlan) {
   if (cost <= ctx.account.credits) return null
   ctx.run.emit({ type: "upgrade", reason: "credits" })
   return `This costs ${cost} credits and the person has ${ctx.account.credits}. ${UPGRADE_NOTE}`
-}
-
-/** True when the person wants a plan now, without more questions. */
-function declinesInterview(text: string) {
-  return /\b(just (build|plan|do it)|you decide|your call|skip (the )?questions|don'?t ask|do not ask|no questions|go ahead and (plan|build)|surprise me|whatever you think)\b/i.test(text)
 }
 
 const proposePlan = tool<typeof planSchema, PlannerContext>({
@@ -532,17 +525,6 @@ const TOOL_STATUS: Record<string, StatusKey> = {
   add_service_lesson: "savingLesson",
 }
 
-function toInputItems(thread: Pick<ChatMessage, "role" | "content" | "plan">[]): AgentInputItem[] {
-  return thread.map((message, index) => {
-    // A call written out as text did nothing, and seeing it would teach the model to do it again.
-    if (message.role === "assistant") return assistant(findLeakedToolCall(message.content).visible || "…")
-    const previous = thread.slice(0, index).findLast((item) => item.role === "assistant")
-    // "1" or "1, 3" means those interview options. The chat keeps the number; the model reads the option.
-    const content = previous ? expandNumberReply(message.content, previous.content, Boolean(previous.plan)) : message.content
-    return user(content)
-  })
-}
-
 /**
  * Answers the latest user message: understands the request, proposes or
  * revises the plan, confirms it, or changes the built app. Streams everything
@@ -650,101 +632,10 @@ export async function runPlannerTurn(
   return { confirmed: context.confirmed, plan: context.plan, changes: context.changes }
 }
 
-/** Model-facing, so English: why the last reply did nothing, and what to do instead. */
-function leakedCallNudge(tool: string | null) {
-  const call = tool ? `the ${tool} call` : "a tool call"
-  return `Your last reply wrote ${call} out as text instead of calling the tool, so nothing happened and the person didn't see it. Call the tool now, through the tool interface, with the arguments you meant. Don't repeat what you already told them.`
-}
-
-/**
- * One run of the planner, streamed to the person. A tool call the model writes out as text
- * never reaches the chat: `leaked` names it, and `toolRan` says whether any real call ran.
- * `before` is what the person has already seen, so new text starts a new paragraph.
- */
-async function streamPlannerRun(projectRun: ProjectRun, context: PlannerContext, input: AgentInputItem[], before: string, signal: AbortSignal) {
-  let text = ""
-  let responseHasText = false
-  let toolRan = false
-  const filter = createLeakFilter()
-  const announcedTools = new Set<string>()
-
-  const show = (shown: string) => {
-    if (!shown) return
-    text += shown
-    projectRun.emit({ type: "text-delta", delta: shown })
-  }
-
-  // A tool that hangs can keep the stream from ending, so the hard stop also ends the wait for the next event.
-  const hardStop = new Promise<"stopped">((resolve) => {
-    if (signal.aborted) resolve("stopped")
-    else signal.addEventListener("abort", () => resolve("stopped"), { once: true })
+/** One run of the planner, streamed to the person: see `streamAgentRun`. */
+function streamPlannerRun(projectRun: ProjectRun, context: PlannerContext, input: AgentInputItem[], before: string, signal: AbortSignal) {
+  return streamAgentRun(plannerAgentFor(context.integrations), projectRun, context, input, before, signal, {
+    maxTurns: MAX_PLANNER_TURNS,
+    toolStatus: TOOL_STATUS,
   })
-
-  try {
-    const result = await Promise.race([
-      run(plannerAgentFor(context.integrations), input, { stream: true, context, maxTurns: MAX_PLANNER_TURNS, errorHandlers: endRunAtMaxTurns, signal }),
-      hardStop,
-    ])
-    if (result === "stopped") return { text: text.trimEnd(), leaked: filter.leaked, toolRan, stopped: true }
-
-    const events = result[Symbol.asyncIterator]()
-    while (true) {
-      const next = await Promise.race([events.next(), hardStop])
-      if (next === "stopped") {
-        events.return?.().catch(() => {})
-        return { text: text.trimEnd(), leaked: filter.leaked, toolRan, stopped: true }
-      }
-      if (next.done) break
-      handle(next.value)
-    }
-    await Promise.race([result.completed, hardStop])
-  } catch (error) {
-    if (!signal.aborted) throw error
-    return { text: text.trimEnd(), leaked: filter.leaked, toolRan, stopped: true }
-  }
-  if (signal.aborted) return { text: text.trimEnd(), leaked: filter.leaked, toolRan, stopped: true }
-  show(filter.flush())
-
-  return { text: text.trimEnd(), leaked: filter.leaked, toolRan, stopped: false }
-
-  function handle(event: RunStreamEvent) {
-    if (event.type === "raw_model_stream_event") {
-      const data = event.data
-      if (data.type === "response_started") {
-        responseHasText = false
-        projectRun.emit(statusEvent(context.confirmed ? "startingBuild" : context.changes ? "startingChanges" : context.proposedPlan ? "summarizingPlan" : "thinking"))
-      } else if (data.type === "output_text_delta") {
-        // Text from separate model calls (before and after a tool call) becomes paragraphs.
-        const delta = !responseHasText && (before || text) ? `\n\n${data.delta}` : data.delta
-        if (!responseHasText) projectRun.emit({ type: "status", label: null })
-        responseHasText = true
-        show(filter.push(delta))
-      } else if (data.type === "model") {
-        // Raw Chat Completions chunks: reasoning and tool calls show up here first.
-        const delta = (data.event as RawChunk)?.choices?.[0]?.delta
-        if (typeof delta?.reasoning === "string" && delta.reasoning) {
-          projectRun.emit({ type: "reasoning-delta", delta: delta.reasoning })
-        }
-        for (const call of delta?.tool_calls ?? []) {
-          const name = call.function?.name
-          if (name && TOOL_STATUS[name] && !announcedTools.has(name)) {
-            announcedTools.add(name)
-            projectRun.emit(statusEvent(TOOL_STATUS[name]))
-          }
-        }
-      }
-    } else if (event.type === "run_item_stream_event" && event.name === "tool_output") {
-      toolRan = true
-      announcedTools.clear()
-    }
-  }
-}
-
-type RawChunk = {
-  choices?: {
-    delta?: {
-      reasoning?: unknown
-      tool_calls?: { function?: { name?: string } }[]
-    }
-  }[]
 }
