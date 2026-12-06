@@ -1,6 +1,7 @@
 // Plan rules shared by the pricing page and upgrade prompts (client) and the limits they enforce (server).
 
 import type { AppPlan } from "@/lib/agent-protocol"
+import type { SitePlan } from "@/lib/site-protocol"
 
 export const PLAN_IDS = ["free", "pro"] as const
 export type PlanId = (typeof PLAN_IDS)[number]
@@ -25,10 +26,26 @@ export const PLANS: Record<
     nativePublish: boolean
     /** How long a website's live preview may run per UTC day: for one project, and across all of a person's projects. */
     sitePreviewDailyMs: { project: number; user: number }
+    /** How long a person's website builds may run per UTC day. */
+    siteBuildDailyMs: number
   }
 > = {
-  free: { name: "Free", maxProjects: 2, maxScreens: 5, nativePublish: false, sitePreviewDailyMs: { project: 45 * 60_000, user: 45 * 60_000 } },
-  pro: { name: "Pro", maxProjects: null, maxScreens: 10, nativePublish: true, sitePreviewDailyMs: { project: 3 * 3_600_000, user: 5 * 3_600_000 } },
+  free: {
+    name: "Free",
+    maxProjects: 2,
+    maxScreens: 5,
+    nativePublish: false,
+    sitePreviewDailyMs: { project: 45 * 60_000, user: 45 * 60_000 },
+    siteBuildDailyMs: 60 * 60_000,
+  },
+  pro: {
+    name: "Pro",
+    maxProjects: null,
+    maxScreens: 10,
+    nativePublish: true,
+    sitePreviewDailyMs: { project: 3 * 3_600_000, user: 5 * 3_600_000 },
+    siteBuildDailyMs: 4 * 3_600_000,
+  },
 }
 
 /** Shown on the pricing page. Keep it the same as the Stripe price in `STRIPE_PRO_PRICE_ID`. */
@@ -68,17 +85,24 @@ export function topupPriceId(id: TopupId) {
 }
 export type CreditReason = (typeof CREDIT_REASONS)[number]
 
+/** What a build's cost is worked out from: an app's screens, or a website's pages, which cost the same. */
+export type CostPlan =
+  | Pick<AppPlan, "screens" | "pendingChanges" | "serverRoutes">
+  | Pick<SitePlan, "pages" | "pendingChanges" | "serverRoutes">
+
 /**
- * What a build of `plan` costs, in parts: each screen with no code yet, each planned server function or agent
- * with no code yet, and the round of changes if it's one (route edits are part of that round).
- * What a failed build didn't finish is refunded by this same sum, and trying again charges it again.
+ * What a build of `plan` costs, in parts: each screen (or page) with no code yet, each planned server function or
+ * agent with no code yet, and the round of changes if it's one (route edits are part of that round). `screens`
+ * holds a website's page cost. What a failed build didn't finish is refunded by this same sum, and trying again
+ * charges it again.
  */
 export function buildCostParts(
-  plan: Pick<AppPlan, "screens" | "pendingChanges" | "serverRoutes">,
+  plan: CostPlan,
   rows: { slug: string; code: string | null }[],
   serverRows: { path: string; code: string | null }[] = []
 ) {
-  const unbuiltScreens = plan.screens.filter((screen) => !rows.some((row) => row.slug === screen.id && row.code)).length
+  const items: { id: string }[] = "pages" in plan ? plan.pages : plan.screens
+  const unbuiltScreens = items.filter((item) => !rows.some((row) => row.slug === item.id && row.code)).length
   const unbuiltRoutes = (plan.serverRoutes ?? []).filter((route) => !serverRows.some((row) => row.path === route.path && row.code)).length
   return {
     screens: unbuiltScreens * SCREEN_CREDITS,
@@ -88,7 +112,7 @@ export function buildCostParts(
 }
 
 export function buildCost(
-  plan: Pick<AppPlan, "screens" | "pendingChanges" | "serverRoutes">,
+  plan: CostPlan,
   rows: { slug: string; code: string | null }[],
   serverRows: { path: string; code: string | null }[] = []
 ) {

@@ -1596,6 +1596,8 @@
     "projectLimit": "تتضمن الخطة المجانية {max, plural, zero {{max, number, integer} مشروع} one {مشروع واحد} two {مشروعين} few {{max, number, integer} مشاريع} many {{max, number, integer} مشروعًا} other {{max, number, integer} مشروع}}. انضم إلى Pro لمشاريع غير محدودة، أو احذف أحدها لتفسح المجال.",
     "screenLimit": "{plan, select, pro {تسمح خطة Pro} other {تسمح الخطة المجانية}} بما يصل إلى {max, plural, zero {{max, number, integer} شاشة} one {شاشة واحدة} two {شاشتين} few {{max, number, integer} شاشات} many {{max, number, integer} شاشة} other {{max, number, integer} شاشة}} لكل مشروع.",
     "screenLimitUpgrade": "{limit} انضم إلى Pro لبناء هذه الشاشة، أو أزل بعض الشاشات.",
+    "pageLimit": "تتيح خطة {plan, select, pro {Pro} other {Free}} {max, plural, one {صفحة واحدة} other {{max, number, integer} صفحات}} لكل موقع.",
+    "pageLimitUpgrade": "{limit} قم بالترقية إلى Pro لبناء هذا الموقع، أو احذف بعض الصفحات.",
     "fileTooBigToSave": "هذا الملف أكبر من أن يُحفظ.",
     "saveEditFailed": "تعذّر على الخادم حفظ تعديلك. حاول مرة أخرى.",
     "editRejected": "تعذّر حفظ هذا التعديل. {problem}",

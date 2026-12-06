@@ -4,10 +4,12 @@ import { and, count, eq, sql } from "drizzle-orm"
 
 import { builds, creditTransactions, db, projects, screens, users, type Project } from "@/db"
 import type { AppPlan } from "@/lib/agent-protocol"
+import { sitePageCostRows } from "@/lib/agent/web/pages-store"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { listServerRoutes } from "@/lib/server-routes/store"
 import { translatorFor, type Translator } from "@/lib/i18n/server"
-import { mobilePlanOf } from "@/lib/projects"
+import { isWebPlatform, mobilePlanOf } from "@/lib/projects"
+import { isSitePlan, type SitePlan } from "@/lib/site-protocol"
 import { EDIT_CREDITS, PLANS, PRO_MONTHLY_CREDITS, buildCostParts, buildCost, type CreditReason, type PlanId, type UpgradeReason } from "@/lib/plans"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -40,6 +42,11 @@ function projectLimitReached(maxProjects: number, t: ErrorsT) {
 /** English unless `t` says otherwise, since the agent's tool results, which the model reads, use it too. */
 export function screenLimitMessage(plan: PlanId, t: ErrorsT = translatorFor("en", "errors")) {
   return t("screenLimit", { plan, max: PLANS[plan].maxScreens })
+}
+
+/** A website's pages count like an app's screens. English unless `t` says otherwise, as above. */
+export function pageLimitMessage(plan: PlanId, t: ErrorsT = translatorFor("en", "errors")) {
+  return t("pageLimit", { plan, max: PLANS[plan].maxScreens })
 }
 
 /** Stops a chat with the agent, or a new project, that no change could come out of. */
@@ -109,14 +116,29 @@ export async function refundCredits(userId: number, amount: number, entry: { pro
 
 export type BuildCharge = { id: string; credits: number }
 
+/** What a project's screens, or a website's pages, have built so far, for working out a cost. */
+function costRows(projectId: string, site: boolean) {
+  if (site) return sitePageCostRows(projectId)
+  return db.select({ slug: screens.slug, code: screens.code }).from(screens).where(eq(screens.projectId, projectId))
+}
+
 /** Charges for what a build of `plan` still has to do, before anything about the build is saved. */
-export async function chargeForBuild(project: Pick<Project, "id" | "userId">, plan: AppPlan, userPlan: PlanId, t: ErrorsT): Promise<BuildCharge> {
-  const rows = await db.select({ slug: screens.slug, code: screens.code }).from(screens).where(eq(screens.projectId, project.id))
+export async function chargeForBuild(
+  project: Pick<Project, "id" | "userId">,
+  plan: AppPlan | SitePlan,
+  userPlan: PlanId,
+  t: ErrorsT
+): Promise<BuildCharge> {
+  const site = isSitePlan(plan)
+  const rows = await costRows(project.id, site)
   const serverRows = await ifIntegrations(() => listServerRoutes(project.id))
   // Someone who has downgraded keeps a bigger app they've built, but can't build more of it.
-  const hasUnbuilt = plan.screens.some((screen) => !rows.some((row) => row.slug === screen.id && row.code))
-  if (hasUnbuilt && plan.screens.length > PLANS[userPlan].maxScreens) {
-    throw new PlanLimitError("screens", t("screenLimitUpgrade", { limit: screenLimitMessage(userPlan, t) }))
+  const items: { id: string }[] = site ? plan.pages : plan.screens
+  const hasUnbuilt = items.some((item) => !rows.some((row) => row.slug === item.id && row.code))
+  if (hasUnbuilt && items.length > PLANS[userPlan].maxScreens) {
+    throw site
+      ? new PlanLimitError("screens", t("pageLimitUpgrade", { limit: pageLimitMessage(userPlan, t) }))
+      : new PlanLimitError("screens", t("screenLimitUpgrade", { limit: screenLimitMessage(userPlan, t) }))
   }
 
   const id = randomUUID()
@@ -139,22 +161,32 @@ export function refundCharge(project: Pick<Project, "id" | "userId">, charge: Bu
   return refundCredits(project.userId, charge.credits, { projectId: project.id, reference: `refund:${charge.id}` })
 }
 
+function costPlanOf(project: Project): AppPlan | SitePlan | null {
+  if (isWebPlatform(project.platform)) return isSitePlan(project.plan) ? project.plan : null
+  return mobilePlanOf(project)
+}
+
 /**
  * Gives back what a failed build was charged for and didn't finish, which trying
- * again charges again. Safe to call twice. Returns how much came back.
+ * again charges again, or with `all`, everything it was charged. Either way it's
+ * one refund per build (`refund:<buildId>`), so calling twice, in any mix, pays
+ * out once. Returns how much came back.
  */
-export async function refundUnfinishedBuild(buildId: string) {
+export async function refundUnfinishedBuild(buildId: string, opts: { all?: boolean } = {}) {
   const [build] = await db
     .select({ charged: builds.creditsCharged, project: projects })
     .from(builds)
     .innerJoin(projects, eq(projects.id, builds.projectId))
     .where(eq(builds.id, buildId))
-  const plan = build && mobilePlanOf(build.project)
+  const plan = build && costPlanOf(build.project)
   if (!build?.charged || !plan) return 0
 
-  const rows = await db.select({ slug: screens.slug, code: screens.code }).from(screens).where(eq(screens.projectId, build.project.id))
-  const serverRows = await ifIntegrations(() => listServerRoutes(build.project.id))
-  const amount = Math.min(build.charged, buildCost(plan, rows, serverRows))
+  let amount = build.charged
+  if (!opts.all) {
+    const rows = await costRows(build.project.id, isSitePlan(plan))
+    const serverRows = await ifIntegrations(() => listServerRoutes(build.project.id))
+    amount = Math.min(build.charged, buildCost(plan, rows, serverRows))
+  }
   const refunded = await refundCredits(build.project.userId, amount, { projectId: build.project.id, reference: `refund:${buildId}` })
   return refunded ? amount : 0
 }

@@ -1596,6 +1596,8 @@
     "projectLimit": "The Free plan includes {max, plural, one {# project} other {# projects}}. Upgrade to Pro for unlimited projects, or delete one to make room.",
     "screenLimit": "The {plan, select, pro {Pro} other {Free}} plan allows {max, plural, one {# screen} other {# screens}} per project.",
     "screenLimitUpgrade": "{limit} Upgrade to Pro to build this one, or remove some screens.",
+    "pageLimit": "The {plan, select, pro {Pro} other {Free}} plan allows {max, plural, one {# page} other {# pages}} per website.",
+    "pageLimitUpgrade": "{limit} Upgrade to Pro to build this one, or remove some pages.",
     "fileTooBigToSave": "This file is too large to save.",
     "saveEditFailed": "The server couldn't save your edit. Please try again.",
     "editRejected": "This edit can't be saved. {problem}",
