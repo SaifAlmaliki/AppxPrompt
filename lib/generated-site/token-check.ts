@@ -20,7 +20,7 @@ const PHYSICAL =
 
 const BANNED_LOOKS: readonly RegExp[] = [/backdrop-blur/g, /bg-clip-text/g, /bg-gradient-to-/g, /bg-linear-/g]
 const FIXED_WIDTH = /(?<![\w-])(?:min-)?w-\[(\d+(?:\.\d+)?)px\]/g
-const MAX_FIXED_WIDTH = 360
+export const MAX_FIXED_WIDTH = 360
 
 type Hit = { index: number; match: string }
 

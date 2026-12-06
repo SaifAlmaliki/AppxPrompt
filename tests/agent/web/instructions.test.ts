@@ -1,0 +1,307 @@
+import { describe, expect, it, vi } from "vitest"
+
+// The instructions read these when their module loads, so they're stubbed before any import.
+vi.hoisted(() => {
+  vi.stubEnv("IMAGEKIT_ENABLED", "")
+  vi.stubEnv("IMAGEKIT_PRIVATE_KEY", "")
+  vi.stubEnv("IMAGEKIT_URL_ENDPOINT", "")
+})
+
+import { MAX_INTERVIEW_REPLIES, MIN_CONFIDENCE, MIN_INTERVIEW_REPLIES } from "@/lib/agent/first-plan-gate"
+import { BANNED_LOOKS, BANNED_PHRASES, REVIEW_RUBRIC, SITE_STAND_IN_NOTE } from "@/lib/agent/web/content-rules"
+import * as web from "@/lib/agent/web/instructions"
+import {
+  SITE_ARCHITECTURE,
+  SITE_COMPONENT_INSTRUCTIONS,
+  SITE_FIX_INSTRUCTIONS,
+  SITE_FOUNDATION_INSTRUCTIONS,
+  SITE_PAGE_INSTRUCTIONS,
+  SITE_REVIEW_INSTRUCTIONS,
+  siteComponentPrompt,
+  siteFixPrompt,
+  siteFoundationPrompt,
+  sitePagePrompt,
+  siteReviewPrompt,
+  webPlannerInstructions,
+  type WebPlannerState,
+} from "@/lib/agent/web/instructions"
+import { headerLinkLimit } from "@/lib/agent/web/site-plan"
+import { DESIGN_DIRECTIONS, DIRECTION_IDS, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
+import { FOOTER_VARIANTS, HEADER_VARIANTS } from "@/lib/generated-site/generate/shell"
+import { SAMPLE_COPY } from "@/lib/generated-site/sample-copy"
+import { SECTION_LIBRARY, UI_KIT } from "@/lib/generated-site/sections"
+import { PLANS, SCREEN_CREDITS } from "@/lib/plans"
+import { siteComponentPath, type SitePlan } from "@/lib/site-protocol"
+
+import { sitePlanFixture } from "./fixtures"
+
+function state(overrides: Partial<WebPlannerState> = {}): WebPlannerState {
+  return {
+    status: "planning",
+    plan: null,
+    builtPages: 0,
+    assetNames: [],
+    account: { plan: "free", credits: 100 },
+    locale: "en",
+    ...overrides,
+  }
+}
+
+const plan: SitePlan = sitePlanFixture()
+
+const BUILDER_STRINGS = { SITE_COMPONENT_INSTRUCTIONS, SITE_PAGE_INSTRUCTIONS }
+
+describe("web planner instructions", () => {
+  const text = webPlannerInstructions(state({ plan: null, account: { plan: "free", credits: 100 } }))
+
+  it("plays a web designer and Next.js engineer, never a mobile one", () => {
+    expect(text).toMatch(/senior web designer and Next\.js engineer/)
+    expect(text).not.toMatch(/React Native|Expo/)
+    expect(text).toContain("A question and a plan never happen in the same turn.")
+  })
+
+  it("lists every design direction with its fonts, audience and themes", () => {
+    for (const id of DIRECTION_IDS) {
+      const direction = DESIGN_DIRECTIONS[id]
+      expect(text).toContain(direction.name)
+      expect(text).toContain(direction.description)
+      expect(text).toContain(direction.fonts.display.family)
+      expect(text).toContain(direction.fonts.text.family)
+      for (const suited of direction.suitedTo) expect(text).toContain(suited)
+      for (const theme of direction.themes) expect(text).toContain(`"${theme.id}"`)
+    }
+  })
+
+  it("gives Arabic sites their Arabic fonts and asks for Arabic", () => {
+    const arabic = webPlannerInstructions(state({ locale: "ar" }))
+    expect(arabic).toMatch(/Arabic/)
+    expect(arabic).toContain("Noto Kufi Arabic")
+    expect(text).not.toContain("Noto Kufi Arabic")
+  })
+
+  it("takes the page limit and cost from the plans", () => {
+    expect(text).toContain("5 pages")
+    expect(text).toContain(`${PLANS.free.maxScreens} pages`)
+    expect(text).toContain(`${SCREEN_CREDITS} credits`)
+    expect(webPlannerInstructions(state({ account: { plan: "pro", credits: 900 } }))).toContain(`${PLANS.pro.maxScreens} pages`)
+  })
+
+  it("bans the filler phrases and the banned looks", () => {
+    for (const phrase of ["Unlock your potential", "Elevate your experience", "Welcome to our website"]) expect(text).toContain(phrase)
+    for (const phrase of BANNED_PHRASES) expect(text.toLowerCase()).toContain(phrase)
+    for (const look of BANNED_LOOKS) expect(text).toContain(look)
+  })
+
+  it("interviews first, as mobile does", () => {
+    expect(text).toContain("Interviewing before the plan")
+    expect(text).toContain(`at least ${MIN_INTERVIEW_REPLIES}`)
+    expect(text).toContain(String(MAX_INTERVIEW_REPLIES))
+    expect(text).toContain(`${MIN_CONFIDENCE}%`)
+    for (const must of [
+      '"1. "',
+      "reply with a number",
+      "exactly one question",
+      "Don't call `propose_plan` or `confirm_plan` in a turn where you ask a question",
+      "opening hours",
+      '"1 and 3"',
+      "confidence",
+      "openDecisions",
+    ]) {
+      expect(text).toContain(must)
+    }
+    expect(webPlannerInstructions(state({ plan: sitePlanFixture() }))).toContain("Once a plan is on screen")
+  })
+
+  it("never invents the business's contact details", () => {
+    expect(webPlannerInstructions(state({ plan: null }))).toMatch(/never invented/)
+    expect(text).toContain("`contact`")
+  })
+
+  it("lists the header and footer layouts with their link limits, from the section library", () => {
+    for (const variant of HEADER_VARIANTS) {
+      expect(text).toContain(`"${variant}"`)
+      expect(text).toContain(`at most ${headerLinkLimit(variant)} links`)
+    }
+    for (const variant of FOOTER_VARIANTS) expect(text).toContain(`"${variant}"`)
+    expect(text).toContain("a two-tier masthead with the name in the middle (editorial and luxury)")
+    expect(text).toContain("keeps it to one quiet line (portfolios, luxury, bold brands)")
+    expect(text).toMatch(/null.{0,40}direction's own/)
+  })
+
+  it("plans no sign-in or signed-in pages, since sites have no visitor accounts yet", () => {
+    expect(text).toMatch(/sign-in is coming/i)
+    expect(text).toMatch(/never plan a signed-in page/i)
+    expect(text).toContain("`signIn` false")
+  })
+
+  it("keeps the paths the site reserves", () => {
+    for (const path of ['"/api"', '"/_next"', '"/opengraph-image"', '"/appx"']) expect(text).toContain(path)
+  })
+
+  it("keeps other people's records out of shared data", () => {
+    expect(text).toMatch(/never `shared`/)
+  })
+
+  it("says chat changes to a built site are coming", () => {
+    const built = webPlannerInstructions(state({ status: "ready", plan: sitePlanFixture(), builtPages: 3 }))
+    expect(built).toMatch(/coming update/)
+    expect(built).not.toMatch(/Ask exactly one question/)
+  })
+
+  it("names the reference files by name only", () => {
+    expect(webPlannerInstructions(state({ assetNames: ["menu.pdf"] }))).toContain("menu.pdf")
+  })
+})
+
+describe("site builder instructions", () => {
+  it.each(Object.entries(BUILDER_STRINGS))("%s teaches current Next.js and the site's architecture", (_, s) => {
+    for (const must of ['"use client"', "next/link", "next/image", "lib/site-config.ts", "lib/env.ts", "components/ui", "biome check", "focus-visible"]) {
+      expect(s).toContain(must)
+    }
+    expect(s).toContain(SITE_ARCHITECTURE)
+    expect(s).toContain("`preload`")
+    expect(s).toContain("`priority` is deprecated")
+  })
+
+  it("lists every section with its props, and every kit component", () => {
+    for (const entry of SECTION_LIBRARY) {
+      expect(SITE_ARCHITECTURE).toContain(entry.name)
+      expect(SITE_ARCHITECTURE).toContain(entry.props)
+    }
+    for (const entry of UI_KIT) expect(SITE_ARCHITECTURE).toContain(entry.name)
+    for (const group of ["app/(marketing)", "app/(app)", "app/(admin)", "components/sections", "lib/utils.ts", "lib/fonts.ts", "lib/schemas", "lib/backend", "server/"]) {
+      expect(SITE_ARCHITECTURE).toContain(group)
+    }
+  })
+
+  it("names every colour token", () => {
+    for (const s of Object.values(BUILDER_STRINGS)) for (const token of SITE_COLOR_TOKENS) expect(s).toContain(token)
+  })
+
+  it("teaches the page rules", () => {
+    expect(SITE_PAGE_INSTRUCTIONS).toContain("openGraph")
+    for (const must of ["Testimonials", "quotes the owner supplied", "omitted", SITE_STAND_IN_NOTE, "siteConfig.contact", "index: false"]) {
+      expect(SITE_PAGE_INSTRUCTIONS).toContain(must)
+    }
+    expect(SITE_PAGE_INSTRUCTIONS).toMatch(/never appear in a real site/)
+    expect(SITE_PAGE_INSTRUCTIONS).toMatch(/keep the note while any stand-in content remains/i)
+    for (const look of BANNED_LOOKS) expect(SITE_PAGE_INSTRUCTIONS).toContain(look)
+  })
+
+  it("asks the foundation for collections and at most six components as JSON", () => {
+    expect(SITE_FOUNDATION_INSTRUCTIONS).toContain('"collections"')
+    expect(SITE_FOUNDATION_INSTRUCTIONS).toContain('"components"')
+    expect(SITE_FOUNDATION_INSTRUCTIONS).toMatch(/at most 6/)
+  })
+
+  it("asks the reviewer for JSON fixes against the rubric", () => {
+    expect(SITE_REVIEW_INSTRUCTIONS).toContain('"fixes"')
+    for (const item of REVIEW_RUBRIC) expect(SITE_REVIEW_INSTRUCTIONS).toContain(item)
+  })
+
+  it("asks the fixer for the whole file", () => {
+    expect(SITE_FIX_INSTRUCTIONS).toMatch(/complete file/)
+  })
+
+  it("never mentions React Native or Expo in any exported string", () => {
+    for (const [name, value] of Object.entries(web)) {
+      if (typeof value === "string") expect(value, name).not.toMatch(/React Native|Expo/)
+    }
+  })
+})
+
+describe("site builder prompts", () => {
+  const pagePrompt = sitePagePrompt({ plan, page: plan.pages[1], components: [], styleReference: null })
+
+  it("gives the page its path, file and the site's pages", () => {
+    expect(pagePrompt).toContain(plan.pages[1].path)
+    expect(pagePrompt).toContain("app/(marketing)/services/page.tsx")
+    for (const page of plan.pages) expect(pagePrompt).toContain(page.path)
+  })
+
+  it("never has a public page link to an owner page", () => {
+    expect(pagePrompt).toContain('"/admin" (admin, owner) (an owner page: never link to it)')
+  })
+
+  it("carries no sample-site copy", () => {
+    expect(pagePrompt).not.toMatch(/Example Lane|EX0 0EX/)
+    expect(pagePrompt).not.toContain(SAMPLE_COPY.en.home.testimonials.items[0].quote)
+  })
+
+  it("says which contact details exist", () => {
+    expect(pagePrompt).toMatch(/no contact details/i)
+    const withContact = sitePagePrompt({
+      plan: { ...plan, contact: { phone: "0131 496 0000" } },
+      page: plan.pages[1],
+      components: [],
+      styleReference: null,
+    })
+    expect(withContact).toContain("siteConfig.contact.phone")
+    expect(withContact).not.toContain("siteConfig.contact.address")
+  })
+
+  it("passes the components and a style reference", () => {
+    const prompt = sitePagePrompt({
+      plan,
+      page: plan.pages[0],
+      components: [{ path: "components/booking/booking-form.tsx", content: "export function BookingForm() {}" }],
+      styleReference: "<HeroSplit />",
+    })
+    expect(prompt).toContain("components/booking/booking-form.tsx")
+    expect(prompt).toContain("export function BookingForm() {}")
+    expect(prompt).toContain("<HeroSplit />")
+  })
+
+  it("tells a component where it lives and what it may use", () => {
+    const component = { name: "BookingForm", feature: "booking", purpose: "The booking widget, saving to bookings." }
+    const prompt = siteComponentPrompt({ plan, component, earlier: [{ path: "components/shared/price-tag.tsx", content: "export function PriceTag() {}" }] })
+    expect(prompt).toContain(siteComponentPath(component))
+    expect(prompt).toContain(component.purpose)
+    expect(prompt).toContain("export function PriceTag() {}")
+    expect(prompt).toContain('"services"')
+  })
+
+  it("gives the foundation the business and its pages", () => {
+    const prompt = siteFoundationPrompt(plan)
+    expect(prompt).toContain(plan.siteName)
+    for (const page of plan.pages) expect(prompt).toContain(page.purpose)
+  })
+
+  it("gives the fixer the file and the problem", () => {
+    const prompt = siteFixPrompt({ path: "app/(marketing)/page.tsx", code: "export default 1", problem: "Type error: x" })
+    for (const must of ["app/(marketing)/page.tsx", "export default 1", "Type error: x"]) expect(prompt).toContain(must)
+  })
+
+  it("gives the reviewer the code, the reference and the leftover problems", () => {
+    const prompt = siteReviewPrompt({ plan, page: plan.pages[1], code: "<main />", styleReference: "<HeroSplit />", problems: ["3: bg-blue-500"] })
+    for (const must of [plan.pages[1].path, "<main />", "<HeroSplit />", "3: bg-blue-500"]) expect(prompt).toContain(must)
+  })
+
+  it("keeps React Native and Expo out of every prompt", () => {
+    const prompts = [
+      webPlannerInstructions(state({ plan, status: "ready", builtPages: 3 })),
+      pagePrompt,
+      siteFoundationPrompt(plan),
+      siteComponentPrompt({ plan, component: { name: "PriceTag", purpose: "A price." }, earlier: [] }),
+      siteFixPrompt({ path: "a", code: "b", problem: "c" }),
+      siteReviewPrompt({ plan, page: plan.pages[0], code: "x", styleReference: null, problems: [] }),
+    ]
+    for (const prompt of prompts) expect(prompt).not.toMatch(/React Native|Expo/)
+  })
+})
+
+describe("images", () => {
+  it("teaches ImageKit generation urls only when ImageKit is on", async () => {
+    expect(SITE_PAGE_INSTRUCTIONS).toContain("ImagePlaceholder")
+    expect(SITE_PAGE_INSTRUCTIONS).not.toContain("ik-genimg-prompt-")
+
+    vi.stubEnv("IMAGEKIT_ENABLED", "true")
+    vi.stubEnv("IMAGEKIT_PRIVATE_KEY", "private_test")
+    vi.stubEnv("IMAGEKIT_URL_ENDPOINT", "https://ik.imagekit.io/demo")
+    vi.resetModules()
+    const withImages = await import("@/lib/agent/web/instructions")
+    expect(withImages.SITE_PAGE_INSTRUCTIONS).toContain("https://ik.imagekit.io/demo/ik-genimg-prompt-")
+    expect(withImages.SITE_COMPONENT_INSTRUCTIONS).toContain("https://ik.imagekit.io/demo/ik-genimg-prompt-")
+    vi.unstubAllEnvs()
+  })
+})
