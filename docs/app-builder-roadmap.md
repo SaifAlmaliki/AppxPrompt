@@ -17,6 +17,8 @@
 
 - **Website projects, phase 2: design system.** Six design directions with five AA themes each, the UI kit and section library in the site template, the generated site files, and a sample site generated from a direction. See "Website design system (phase 2)" below.
 
+- **Website projects, phase 3: planning and building.** The web planner interviews the owner and proposes a site plan, and confirming it builds the site page by page on CloudHike Jobs, checked in the site's own VM. The workspace has the canvas, the live Code tab and the coming-soon header. See "Website planning and building (phase 3)" below. Migration 0024 must be applied first.
+
 - **Publish.** The Publish button exports `.aab`, `.apk`, or `.ipa` files. Nothing builds on Vercel, see "How publishing works" below.
 
 ## How plans and credits work
@@ -191,6 +193,49 @@
 - **Follow-ups.**
   - Pricing's narrow action column wraps a long button label onto two lines at 1280 px.
   - The feature quote is still very large on long quotes at lg.
+
+## Website planning and building (phase 3)
+
+- **Planning** (`lib/agent/web/planner.ts`, `lib/agent/web/site-plan.ts`). Website projects get their own planner on the shared streaming loop (`lib/agent/planner-run.ts`). It asks numbered-choice questions, one per reply, and a reply can be just the number. It doesn't plan until it's sure enough, or until the owner says something like "just build it" (the same first-plan gate as mobile). `propose_plan` saves a `SitePlan`: pages with paths and access, the header and footer links and their layouts, a design direction and theme, and the site's name, which becomes the project title unless the owner renamed it (`projects.title_by_owner`). The plan card shows the pages, the navigation sketch, the direction with its two fonts and five swatches, and the cost of 10 credits per page. Page limits are the screen limits (Free 5, Pro 10), and a bigger plan on Free opens the upgrade popup. `set_theme` switches the theme or direction and rewrites only the generated files. Mobile projects keep their own planner, and `tests/mobile-guard` pins its prompts, tools and turns.
+- **The step machine** (`lib/agent/web/build-step.ts`). Confirming charges the build (`chargeForBuild`), then each Jobs delivery runs one step, chosen from what's stored (`nextSiteStep`):
+  1. foundation: the collections with their sample records, and up to 6 of the site's own components
+  2. shell: the generated files from the plan, with no model call; files the plan no longer produces and the sample site's leftover pages are removed
+  3. each component, in order, so a page only imports what's already written
+  4. each page in three stages (`site_pages.stage`): write, check, review
+  5. the quality gate, one command per delivery, then up to 2 gate-fix rounds
+  6. finish: the project status, any refund, and the summary message
+  
+  A page's write streams to the Code tab. It goes through the validator (`validate-site-file.ts`): any problem gets one rewrite, a fatal one that remains means the page fails, and style problems go on to the review. Generated ImageKit images are filled in before saving. Without ImageKit, or when one fails, sites get an inline `data:image/svg+xml` placeholder instead of picsum, since `next/image` and the site's CSP accept it.
+- **The page check** (`lib/agent/web/page-check.ts`). The page is synced into the VM and requested as the owner, through the `x-appxprompt-internal` header with the preview cookie. It fails on a status other than 200, Next's error page, a Suspense boundary the server gave up on (except the bail-out to client rendering), or a dev-log error line that names the page's file or a file it imports. A failure gets a fix from the model and another check, up to 2 fix rounds, and then the page fails. Errors that only happen in the browser can't be seen here. When the VM is starting, a delivery waits up to 60 s for it. After 5 deliveries without a running VM the build stops waiting, and the count goes back to zero whenever a check or gate command actually runs.
+- **The review pass.** A design review of each checked page against the plan and the first finished page returns up to 6 fixes, and one rewrite applies them. The rewrite is kept only if it passes the page check, and otherwise the checked code stays. Either way the page is done.
+- **The quality gate** (`lib/agent/web/quality-gate.ts`, `site_builds`). Each command is one delivery (`site_builds.gate_step`), so each stays well under the worker's 300 s:
+  - format: `biome check --write` on the agent's files, 60 s, which saves what it changed
+  - lint: `biome check` on the agent's files, 60 s
+  - types: `tsc --noEmit` on the whole site, 120 s
+  - tests: `vitest run --passWithNoTests`, 90 s
+  
+  `next build` (220 s, plus cleanup) exists as a step, but builds don't run it. A failure goes to a gate fix of up to 3 of the agent's files that the output names, and then the gate starts again from format. If it still fails, every finished page that imports a named file fails too.
+- **Build allowance** (`PLANS[plan].siteBuildDailyMs`). This is VM time per person per UTC day, across all their projects: Free 1 hour and Pro 4 hours. It's separate from the preview allowance and counted in `site_preview_usage.build_usage_ms`. A build uses the preview's VM when one is running, and otherwise starts one charged to builds (`site_sandboxes.charged_to`). Once the allowance is used up, the VM answers "unavailable" and the build finishes with what it has.
+- **Refunds.** A failed build refunds the unbuilt pages through `refundUnfinishedBuild`, the same sum that trying again charges. When the gate failed but named none of the agent's files, the whole build is refunded (`all: true`). Only one refund is paid per build. VM time that isn't used goes back to whichever allowance paid for it. A Website build that arrives with `WEB_PROJECTS` off is refused, and its build is failed.
+- **The workspace** (`components/workspace/site/`). It uses the mobile shell: chat, canvas, and a Preview, Code and Activity panel, with the mobile layout's three-way switcher on small screens. The chat shows the plan card and the build's statuses (designing, writing, checking, fixing, reviewing, polishing) along with the file being written.
+  - **The live code view** (`lib/site-code-follow.ts`). It follows each file as it streams, keeps showing the last file written between files, and lands on the saved code at the end.
+  - **The canvas** (`lib/site-canvas.ts`). Each page is one 1280-px desktop frame, scaled into a fitted grid with the column count that gives the largest zoom. Labels keep their size on screen. A page shows its wireframe until it's done, and then the live page. Only frames in view load.
+  - **Header buttons** that are still "coming soon": Connect Backend (Phase 5), Services & keys (Phase 7), Publish (Phase 6), and Export's Download ZIP and Push to GitHub (Phase 8). Share works now.
+  - **Project cards** say Website or Mobile app.
+- **Phase 3 limits.**
+  - There's no editing by chat yet: after the build, the agent answers questions and can switch the theme or direction.
+  - No server functions or backend for sites. Data stays in the browser through the local provider.
+  - No visitor sign-in. `signIn` is always false, and signed-in pages are refused until Phase 5.
+  - Static paths only: `/`, or up to 3 lowercase segments, with no `[params]`.
+  - Owner (`/admin`) pages are allowed, but they show sample records and this browser's own submissions until owner sign-in exists. The admin layout has no auth check, so publishing must not ship before that gate does.
+- **Measured page-step times** (2026-12-06, a throwaway script on `@vercel/sandbox`, two runs on a warm 2-vCPU VM from the current snapshot with the sample site). The model calls (write, fix, review) aren't included, and they take up most of a step:
+  - the first compile of `/` (layout, kit and fonts) took 2.90–3.81 s, and 0.46 s after that
+  - syncing one file took 0.22–0.25 s
+  - a page check as `checkPage` does it (`wc`, the request, `wc`, `tail`) took 1.38–2.49 s on a page's first request, which compiles it (`/services`, `/about`, `/book`), and 1.05–1.24 s on the second request. The three execs are 0.54–0.88 s of that.
+  - format took 0.40 s and lint 0.25 s (7 files), `tsc --noEmit` 1.9–2.1 s and Vitest 0.6–1.1 s
+  - a page check right after the gate took 1.7 s
+  
+  This is far under the 60-second line where the step budget would need rethinking. The full chat-to-build check by hand waits for migration 0024 and a public Jobs URL.
 
 ## Remaining
 

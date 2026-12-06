@@ -154,13 +154,13 @@ The services and credentials tables (`drizzle/0014_*.sql`) and the chat-key reda
 
 Website projects run their preview in a Vercel Sandbox VM, so they use the same `SANDBOX_PROVIDER=vercel` setup as server functions. Until `WEB_PROJECTS=1` is set, nothing reads the new tables.
 
-1. Apply migrations `drizzle/0021_*.sql` (the `web` project platform) `drizzle/0022_*.sql` (`site_files`, `site_sandboxes`, `site_preview_usage`) and `drizzle/0023_*.sql` (`site_sandboxes.failure_count` and `last_failed_at`) **before** deploying this code, with `npm run db:push` or your own migration process.
+1. Apply migrations `drizzle/0021_*.sql` (the `web` project platform), `drizzle/0022_*.sql` (`site_files`, `site_sandboxes`, `site_preview_usage`), `drizzle/0023_*.sql` (`site_sandboxes.failure_count` and `last_failed_at`) and `drizzle/0024_*.sql` (website building: the `site_pages` and `site_builds` tables, `messages.site_plan`, `projects.title_by_owner`, and the build allowance's `build_usage_ms` in `site_preview_usage` with `build_usage_day`, `build_usage_ms` and `charged_to` in `site_sandboxes`) **before** deploying this code, with `npm run db:push` or your own migration process. There are no new env vars for building.
 2. Build the template snapshot with `node --env-file=.env scripts/build-site-template.mjs` (it needs `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` and `VERCEL_TOKEN`), and set the `SITE_TEMPLATE_SNAPSHOT_ID=...` it prints. Build a new one whenever `site-template/` changes.
 3. Deploy the code, then set `WEB_PROJECTS=1` when you want the feature on.
 
 A failed preview start is charged only the VM time it used. After one, the preview answers "unavailable" for 30 seconds (60 after a second in a row), and after 3 in a row until the owner presses "Try again" in the workspace. Each failure logs a fixed reason (`[site-sandbox] a start failed: ...`) without ids or values.
 
-`node --env-file=.env --import tsx scripts/measure-site-preview.mjs` times VM starts, and `node scripts/check-auth-cors.mjs <AUTH_URL>` checks whether sites in the browser can call CloudHike Auth. See "Website previews (phase 1)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md).
+`node --env-file=.env --import tsx scripts/measure-site-preview.mjs` times VM starts, and `node scripts/check-auth-cors.mjs <AUTH_URL>` checks whether sites in the browser can call CloudHike Auth. Builds run on CloudHike Jobs like mobile builds, so locally they need `JOBS_PUBLIC_URL` set to a tunnel. See "Website previews (phase 1)" and "Website planning and building (phase 3)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md).
 
 ## Project structure
 
