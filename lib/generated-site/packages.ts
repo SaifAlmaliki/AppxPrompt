@@ -21,6 +21,23 @@ export const SITE_ALLOWED_PACKAGES = [
 /** Packages only a site's tests may import. */
 export const SITE_TEST_PACKAGES = ["vitest"] as const
 
+/**
+ * The template's dev tools: its devDependencies. None of them can be imported, apart from SITE_TEST_PACKAGES in a
+ * test; `isAllowedSiteImport` already refuses them, so this only words the message.
+ */
+export const SITE_TOOLING_PACKAGES: readonly string[] = [
+  "@biomejs/biome",
+  "@tailwindcss/postcss",
+  "@types/node",
+  "@types/react",
+  "@types/react-dom",
+  "happy-dom",
+  "tailwindcss",
+  "tw-animate-css",
+  "typescript",
+  "vitest",
+]
+
 const SUBPATH_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/
 
 /**

@@ -200,6 +200,9 @@ export const UI_KIT: SiteLibraryEntry[] = [
   },
 ]
 
+/** Every file in the template's components/ui. */
+export const SITE_UI_KIT_FILES: readonly string[] = [...new Set(UI_KIT.map((entry) => entry.file))]
+
 const section = (file: string) => `components/sections/${file}.tsx`
 
 /**
@@ -338,3 +341,9 @@ export const SECTION_LIBRARY: SiteLibraryEntry[] = [
     client: true,
   },
 ]
+
+/** The section library's own helpers and shared types, which pages may import but which aren't sections. */
+const SECTION_HELPER_FILES = ["components/sections/form-parts.tsx", "components/sections/mobile-nav.tsx", "components/sections/nav-links.tsx", "components/sections/types.ts"]
+
+/** Every file in the template's components/sections. */
+export const SITE_SECTION_FILES: readonly string[] = [...new Set([...SECTION_LIBRARY.map((entry) => entry.file), ...SECTION_HELPER_FILES])]
