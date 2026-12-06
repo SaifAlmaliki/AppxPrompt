@@ -864,8 +864,8 @@
     "cost": "Uses {count, plural, one {# credit} other {# credits}}. Want changes? Tell me in the chat below.",
     "earlier": "Earlier version",
     "confirmed": "Confirmed",
-    "showDetails": "Show screen details",
-    "hideDetails": "Hide screen details"
+    "showDetails": "Show page details",
+    "hideDetails": "Hide page details"
   },
   "planCard": {
     "label": "App plan: {name}",

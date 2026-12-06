@@ -864,8 +864,8 @@
     "cost": "يستهلك {count, plural, zero {{count, number, integer} نقطة} one {نقطةً واحدةً} two {نقطتين} few {{count, number, integer} نقاط} many {{count, number, integer} نقطةً} other {{count, number, integer} نقطة}}. هل تريد تعديلات؟ أخبرني في المحادثة أدناه.",
     "earlier": "نسخة سابقة",
     "confirmed": "تم التأكيد",
-    "showDetails": "إظهار تفاصيل الشاشات",
-    "hideDetails": "إخفاء تفاصيل الشاشات"
+    "showDetails": "إظهار تفاصيل الصفحات",
+    "hideDetails": "إخفاء تفاصيل الصفحات"
   },
   "planCard": {
     "label": "خطة التطبيق: {name}",
