@@ -6,7 +6,7 @@ import { activeBuild } from "@/lib/agent/builds"
 import { getRun } from "@/lib/agent/runs"
 import { getProjectAccess } from "@/lib/project-access"
 import { errorResponse, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
-import { MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
+import { isWebPlatform, MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
 import { getCurrentUser } from "@/lib/session"
 import { deleteObjects } from "@/lib/storage"
 
@@ -60,6 +60,15 @@ export async function PATCH(request: Request, context: Context) {
   if (name.length > MAX_PROJECT_NAME_LENGTH) return error("nameTooLong", 400, { max: MAX_PROJECT_NAME_LENGTH })
   // A build saves the whole plan when it finishes, which would undo the new name.
   if (await isAgentWorking(project)) return error("agentBusyRename", 409)
+
+  if (isWebPlatform(project.platform)) {
+    // The site's own name is site content in its plan, so only the project's name changes, and plans stop renaming it.
+    await db
+      .update(projects)
+      .set({ title: name, titleByOwner: true })
+      .where(and(eq(projects.id, project.id), eq(projects.platform, "web")))
+    return NextResponse.json({ name })
+  }
 
   await db
     .update(projects)

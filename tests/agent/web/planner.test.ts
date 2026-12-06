@@ -1,0 +1,538 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+vi.hoisted(() => {
+  vi.stubEnv("APP_INTEGRATIONS", "")
+})
+
+const mocks = vi.hoisted(() => ({
+  /** What each table's select returns. */
+  rows: {} as Record<string, unknown[]>,
+  /** Every insert and update, in order. */
+  saved: [] as { op: string; table: string; values?: Record<string, unknown>; set?: Record<string, unknown>; where?: unknown }[],
+  /** What the model was given, and what its tools answered, per run. */
+  calls: [] as { input: unknown; toolOutputs: { name: string; output: string }[] }[],
+  /** One entry per `run(...)`: the model responses of that run. */
+  script: [] as Step[][][],
+  pageRows: [] as { slug: string; code: string | null }[],
+  sync: vi.fn(async () => true),
+  /** The plan mergeSitePlan merges into. */
+  stored: null as unknown,
+}))
+
+type Step = { text: string } | { call: string; args: unknown }
+
+vi.mock("@openai/agents", () => {
+  type Tool = { name: string; execute: (input: unknown, runContext: unknown) => Promise<string> }
+  const raw = (data: object) => ({ type: "raw_model_stream_event", data })
+  return {
+    Agent: class {
+      constructor(public config: { name: string; tools: Tool[] }) {}
+    },
+    assistant: (content: string) => ({ role: "assistant", content }),
+    user: (content: string) => ({ role: "user", content }),
+    tool: (config: object) => ({ type: "function", ...config }),
+    run: async (agent: { config: { tools: Tool[] } }, input: unknown, options: { context: unknown }) => {
+      const responses = mocks.script.shift() ?? []
+      const call = { input: structuredClone(input), toolOutputs: [] as { name: string; output: string }[] }
+      mocks.calls.push(call)
+      let finish: () => void = () => {}
+      const completed = new Promise<void>((resolve) => (finish = resolve))
+      async function* events() {
+        for (const response of responses) {
+          yield raw({ type: "response_started" })
+          const toolCalls: { call: string; args: unknown }[] = []
+          for (const step of response) {
+            if ("text" in step) yield raw({ type: "output_text_delta", delta: step.text })
+            else toolCalls.push(step)
+          }
+          for (const { call: name, args } of toolCalls) {
+            const output = await agent.config.tools.find((t) => t.name === name)!.execute(args, { context: options.context })
+            call.toolOutputs.push({ name, output })
+            yield { type: "run_item_stream_event", name: "tool_output", item: { name, output } }
+          }
+        }
+        finish()
+      }
+      return { [Symbol.asyncIterator]: events, completed }
+    },
+  }
+})
+
+vi.mock("@/db", async () => {
+  const schema = await import("@/db/schema")
+  const { getTableName, is, SQL } = await import("drizzle-orm")
+  const { PgDialect } = await import("drizzle-orm/pg-core")
+  type Table = Parameters<typeof getTableName>[0]
+  const dialect = new PgDialect()
+  const serialize = (value: unknown): unknown => {
+    if (is(value, SQL)) return dialect.sqlToQuery(value)
+    return value
+  }
+  function chain(rows: () => unknown[], record?: (method: string, arg: unknown) => unknown[] | void) {
+    let result: unknown[] | undefined
+    const link: Record<string, unknown> = {}
+    for (const name of ["from", "where", "orderBy", "limit", "values", "set", "returning"]) {
+      link[name] = (arg: unknown) => {
+        result = record?.(name, arg) ?? result
+        return link
+      }
+    }
+    link.then = (resolve: (value: unknown[]) => unknown, reject: (error: unknown) => unknown) =>
+      Promise.resolve(result ?? rows()).then(resolve, reject)
+    return link
+  }
+  return {
+    ...schema,
+    db: {
+      select: () => {
+        let table = ""
+        return chain(
+          () => mocks.rows[table] ?? [],
+          (method, arg) => {
+            if (method === "from") table = getTableName(arg as Table)
+          }
+        )
+      },
+      insert: (table: Table) => {
+        const write = { op: "insert", table: getTableName(table), values: {} as Record<string, unknown> }
+        mocks.saved.push(write)
+        return chain(
+          () => [],
+          (method, arg) => {
+            if (method === "values") write.values = arg as Record<string, unknown>
+            if (method === "returning") {
+              const row: Record<string, unknown> = { id: "message-1", ...write.values, plan: write.values.sitePlan ?? null }
+              return [Object.fromEntries(Object.keys(arg as object).map((key) => [key, row[key]]))]
+            }
+          }
+        )
+      },
+      update: (table: Table) => {
+        const write = { op: "update", table: getTableName(table), set: {} as Record<string, unknown>, where: null as unknown }
+        mocks.saved.push(write)
+        return chain(
+          () => [],
+          (method, arg) => {
+            if (method === "set") write.set = arg as Record<string, unknown>
+            if (method === "where") write.where = serialize(arg)
+          }
+        )
+      },
+    },
+  }
+})
+vi.mock("@/lib/agent/config", () => ({ configureAgents: vi.fn(), DEFAULT_SCREEN_COUNT: 3, PLANNER_MODEL: "planner-model" }))
+vi.mock("@/lib/agent/web/pages-store", () => ({ sitePageCostRows: vi.fn(async () => mocks.pageRows) }))
+vi.mock("@/lib/generated-site/store", () => ({ putSiteFiles: vi.fn(async () => {}) }))
+vi.mock("@/lib/site-sandbox/runner", () => ({ getSiteRunner: () => ({ sync: mocks.sync }) }))
+vi.mock("@/lib/agent/web/site-plan", async (importActual) => {
+  const actual = await importActual<typeof import("@/lib/agent/web/site-plan")>()
+  return {
+    ...actual,
+    mergeSitePlan: vi.fn(async (_projectId: string, changes: object) => {
+      mocks.stored = { ...(mocks.stored as object), ...changes }
+      return mocks.stored
+    }),
+  }
+})
+
+import type { Project } from "@/db"
+import type { AgentEvent } from "@/lib/agent-protocol"
+import { ProjectRun } from "@/lib/agent/runs"
+import { runWebPlannerTurn, webPlannerTools, type WebPlannerContext } from "@/lib/agent/web/planner"
+import { mergeSitePlan, sitePlanTitle, type SitePlanInput } from "@/lib/agent/web/site-plan"
+import { DESIGN_DIRECTIONS } from "@/lib/generated-site/directions"
+import { generatedSiteFiles } from "@/lib/generated-site/site-files"
+import { putSiteFiles } from "@/lib/generated-site/store"
+import { chatPieces } from "@/lib/interview-choices"
+import { MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
+import type { SitePlan } from "@/lib/site-protocol"
+
+const PROJECT_ID = "22222222-2222-4222-8222-222222222222"
+
+const PROJECT: Project = {
+  id: PROJECT_ID,
+  userId: 7,
+  title: "Website App",
+  prompt: "a site for my physiotherapy clinic",
+  platform: "web",
+  chatLanguage: "en",
+  status: "planning",
+  plan: null,
+  titleByOwner: false,
+  isPublic: false,
+  createdAt: new Date("2026-12-01T09:00:00.000Z"),
+  updatedAt: new Date("2026-12-01T09:00:00.000Z"),
+}
+
+type InputPage = SitePlanInput["pages"][number]
+
+const page = (id: string, path: string, extra: Partial<InputPage> = {}): InputPage => ({
+  id,
+  name: id,
+  path,
+  purpose: `The ${id} page`,
+  keyElements: ["hero"],
+  kind: "marketing",
+  access: "public",
+  ...extra,
+})
+
+function planInput(extra: Partial<SitePlanInput> = {}, pages = 3): SitePlanInput {
+  const paths = ["/", "/services", "/contact", "/about", "/pricing", "/faq"]
+  return {
+    siteName: "Harbour Physio",
+    tagline: "Physiotherapy in Leith",
+    summary: "A physiotherapy clinic in Leith.",
+    targetUsers: "Runners",
+    design: { direction: "calm-clinical", themeId: "linen" },
+    pages: paths.slice(0, pages).map((path, i) => page(i === 0 ? "home" : path.slice(1), path)),
+    navigation: { header: [{ label: "Home", path: "/" }], footer: [], signIn: false, headerVariant: null, footerVariant: null },
+    contact: { address: null, phone: null, email: null, hours: [] },
+    confidence: 97,
+    openDecisions: [],
+    ...extra,
+  }
+}
+
+type TestTool = { name: string; execute: (input: unknown, runContext: unknown) => Promise<string> }
+
+function toolNamed(name: string) {
+  return (webPlannerTools() as unknown as TestTool[]).find((t) => t.name === name)!
+}
+
+function context(extra: Partial<WebPlannerContext> = {}) {
+  const run = { emit: vi.fn() }
+  const ctx = {
+    project: PROJECT,
+    projectId: PROJECT_ID,
+    run,
+    pageRows: [],
+    status: "planning",
+    plan: null,
+    builtPages: 0,
+    assetNames: [],
+    account: { plan: "free", credits: 100 },
+    locale: "en",
+    proposedPlan: null,
+    confirmed: false,
+    changes: null,
+    priorAssistantReplies: 3,
+    latestUserMessage: "Runners, mostly.",
+    interviewBlocked: false,
+    turnStartedAt: Date.now(),
+    ...extra,
+  } as unknown as WebPlannerContext
+  return { ctx, emit: run.emit }
+}
+
+async function callTool(name: string, input: unknown, ctx: WebPlannerContext) {
+  return toolNamed(name).execute(input, { context: ctx })
+}
+
+const projectUpdates = () => mocks.saved.filter((write) => write.op === "update" && write.table === "projects")
+
+function savedPlan(): SitePlan {
+  const plan = projectUpdates()[0]?.set?.plan
+  if (!plan) throw new Error("no plan saved")
+  return plan as SitePlan
+}
+
+beforeEach(() => {
+  mocks.saved = []
+  mocks.calls = []
+  mocks.script = []
+  mocks.rows = {}
+  mocks.pageRows = []
+  mocks.stored = null
+  mocks.sync.mockClear()
+  vi.mocked(putSiteFiles).mockClear()
+  vi.mocked(mergeSitePlan).mockClear()
+})
+
+const names = (tools: { name: string }[]) => tools.map((t) => t.name)
+
+describe("webPlannerTools", () => {
+  it("has the website tools, in order", () => {
+    expect(names(webPlannerTools() as never)).toEqual(["propose_plan", "confirm_plan", "update_app", "set_theme", "setup_backend", "request_backend"])
+  })
+
+  it("answers that update_app, setup_backend and request_backend aren't available for websites yet", async () => {
+    for (const name of ["update_app", "setup_backend", "request_backend"]) {
+      expect(await callTool(name, { request: "Add a blog" }, context().ctx)).toBe(
+        "This isn't available for websites yet. Tell the person it arrives in a coming update."
+      )
+    }
+    expect(mocks.saved).toEqual([])
+  })
+})
+
+describe("propose_plan", () => {
+  it("saves a valid plan and emits site-plan", async () => {
+    const { ctx, emit } = context({ locale: "ar" })
+    const answer = await callTool("propose_plan", planInput(), ctx)
+    expect(answer).toMatch(/^Plan saved\./)
+    expect(projectUpdates()).toHaveLength(1)
+    expect(projectUpdates()[0].set).toMatchObject({ status: "planning" })
+    const plan = savedPlan()
+    expect(plan.locale).toBe("ar")
+    expect(plan.buildSteps).toBeUndefined()
+    expect(plan.serverRoutes).toEqual([])
+    expect(emit).toHaveBeenCalledWith({ type: "site-plan", plan })
+    expect(ctx.proposedPlan).toBe(plan)
+    expect(ctx.plan).toBe(plan)
+  })
+
+  it("only updates a website's row", async () => {
+    await callTool("propose_plan", planInput(), context().ctx)
+    const where = projectUpdates()[0].where as { sql: string; params: unknown[] }
+    expect(where.sql).toContain('"projects"."platform" = ')
+    expect(where.params).toEqual([PROJECT_ID, "web"])
+  })
+
+  it("refuses six pages on Free and opens the upgrade popup", async () => {
+    const { ctx, emit } = context()
+    const answer = await callTool("propose_plan", planInput({}, 6), ctx)
+    expect(answer).toMatch(/^Plan not saved:/)
+    expect(answer).toContain("5 pages per website")
+    expect(emit).toHaveBeenCalledWith({ type: "upgrade", reason: "screens" })
+    expect(mocks.saved).toEqual([])
+  })
+
+  it("passes a signed-in page's refusal back to the model", async () => {
+    const input = planInput()
+    input.pages.push(page("account", "/account", { kind: "app", access: "signed-in" }))
+    const answer = await callTool("propose_plan", input, context().ctx)
+    expect(answer).toBe(
+      'Plan not saved: "/account": Visitor sign-in is coming in a later update, so make this page public or leave it out. Fix it and call propose_plan again.'
+    )
+    expect(mocks.saved).toEqual([])
+  })
+
+  it("refuses before the interview is done", async () => {
+    const { ctx, emit } = context({ priorAssistantReplies: 0 })
+    const answer = await callTool("propose_plan", planInput(), ctx)
+    expect(answer).toMatch(/^Plan not saved\. Ask exactly one question now\./)
+    expect(ctx.interviewBlocked).toBe(true)
+    expect(mocks.saved).toEqual([])
+    expect(emit).not.toHaveBeenCalled()
+  })
+
+  it("refuses while building", async () => {
+    const answer = await callTool("propose_plan", planInput(), context({ status: "building" }).ctx)
+    expect(answer).toContain("being built")
+    expect(mocks.saved).toEqual([])
+  })
+
+  it("refuses once pages are built", async () => {
+    const answer = await callTool("propose_plan", planInput(), context({ builtPages: 1 }).ctx)
+    expect(answer).toBe("The site is already built. Changing it by chat arrives in a coming update.")
+    expect(mocks.saved).toEqual([])
+  })
+
+  it("names the project from the plan's site name", async () => {
+    const { ctx, emit } = context()
+    await callTool("propose_plan", planInput({ siteName: "  Physio   Clinic " }), ctx)
+    expect(projectUpdates()[0].set).toMatchObject({ title: "Physio Clinic", status: "planning" })
+    expect(emit).toHaveBeenCalledWith({ type: "project-title", title: "Physio Clinic" })
+  })
+
+  it("keeps a name the owner chose", async () => {
+    const { ctx, emit } = context({ project: { ...PROJECT, titleByOwner: true, title: "My Clinic" } })
+    await callTool("propose_plan", planInput({ siteName: "Physio Clinic" }), ctx)
+    expect(projectUpdates()[0].set).not.toHaveProperty("title")
+    expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "project-title" }))
+  })
+
+  it("doesn't rename to the name it already has", async () => {
+    const { ctx, emit } = context({ project: { ...PROJECT, title: "Harbour Physio" } })
+    await callTool("propose_plan", planInput(), ctx)
+    expect(projectUpdates()[0].set).not.toHaveProperty("title")
+    expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "project-title" }))
+  })
+})
+
+describe("sitePlanTitle", () => {
+  it("tidies the site name into a project name", () => {
+    expect(sitePlanTitle({ siteName: "  Physio   Clinic " })).toBe("Physio Clinic")
+    expect(sitePlanTitle({ siteName: "x".repeat(100) })).toHaveLength(MAX_PROJECT_NAME_LENGTH)
+    expect(sitePlanTitle({ siteName: `${"a".repeat(MAX_PROJECT_NAME_LENGTH - 1)} b` })).toBe("a".repeat(MAX_PROJECT_NAME_LENGTH - 1))
+    expect(sitePlanTitle({ siteName: "   " })).toBeNull()
+  })
+})
+
+function proposed(extra: Partial<SitePlan> = {}): SitePlan {
+  return { ...savedPlanFrom(planInput()), ...extra }
+}
+
+function savedPlanFrom(input: SitePlanInput): SitePlan {
+  // The same normalizer propose_plan uses, without a tool call.
+  return {
+    siteName: input.siteName,
+    tagline: input.tagline,
+    summary: input.summary,
+    targetUsers: input.targetUsers,
+    design: { direction: "calm-clinical", themeId: "linen", mode: "light" },
+    pages: input.pages.map((p) => ({ ...p })),
+    navigation: { header: [{ label: "Home", path: "/" }], footer: [], signIn: false },
+    collections: [],
+    components: [],
+    serverRoutes: [],
+    locale: "en",
+  }
+}
+
+describe("confirm_plan", () => {
+  it("checks credits with page costs on confirm", async () => {
+    const { ctx, emit } = context({ plan: proposed({ pages: proposed().pages.slice(0, 2) }), account: { plan: "free", credits: 10 } })
+    const answer = await callTool("confirm_plan", {}, ctx)
+    expect(answer).toMatch(/^Not started:/)
+    expect(answer).toContain("This costs 20 credits and the person has 10.")
+    expect(emit).toHaveBeenCalledWith({ type: "upgrade", reason: "credits" })
+    expect(ctx.confirmed).toBe(false)
+  })
+
+  it("counts built pages as paid for", async () => {
+    const plan = proposed({ pages: proposed().pages.slice(0, 2) })
+    const { ctx } = context({ plan, account: { plan: "free", credits: 10 }, pageRows: [{ slug: plan.pages[0].id, code: "export default function Home() {}" }] })
+    expect(await callTool("confirm_plan", {}, ctx)).toMatch(/^Confirmed\./)
+    expect(ctx.confirmed).toBe(true)
+  })
+
+  it("needs a plan, and not one already building", async () => {
+    expect(await callTool("confirm_plan", {}, context().ctx)).toContain("no plan")
+    expect(await callTool("confirm_plan", {}, context({ plan: proposed(), status: "building" }).ctx)).toContain("already built or being built")
+  })
+})
+
+describe("set_theme", () => {
+  const otherTheme = DESIGN_DIRECTIONS["calm-clinical"].themes.find((theme) => theme.id !== "linen")!
+
+  it("switches to another theme of the direction", async () => {
+    const plan = proposed()
+    mocks.stored = plan
+    const { ctx, emit } = context({ plan })
+    expect(await callTool("set_theme", { direction: null, themeId: otherTheme.id }, ctx)).toBe("Done. The whole site now uses this theme.")
+    expect(mergeSitePlan).toHaveBeenCalledWith(PROJECT_ID, { design: { direction: "calm-clinical", themeId: otherTheme.id, mode: otherTheme.mode } })
+    expect(ctx.plan?.design.themeId).toBe(otherTheme.id)
+    expect(emit).toHaveBeenCalledWith({ type: "site-plan", plan: ctx.plan })
+  })
+
+  it("switches to another direction and one of its themes", async () => {
+    const editorial = DESIGN_DIRECTIONS.editorial.themes[0]
+    mocks.stored = proposed()
+    const { ctx } = context({ plan: proposed() })
+    expect(await callTool("set_theme", { direction: "editorial", themeId: editorial.id }, ctx)).toBe("Done. The whole site now uses this theme.")
+    expect(ctx.plan?.design).toEqual({ direction: "editorial", themeId: editorial.id, mode: editorial.mode })
+  })
+
+  it("set_theme refuses a theme of another direction", async () => {
+    const editorial = DESIGN_DIRECTIONS.editorial.themes[0]
+    const { ctx, emit } = context({ plan: proposed() })
+    const answer = await callTool("set_theme", { direction: null, themeId: editorial.id }, ctx)
+    expect(answer).toMatch(/^Theme not saved:/)
+    for (const theme of DESIGN_DIRECTIONS["calm-clinical"].themes) expect(answer).toContain(theme.id)
+    expect(mergeSitePlan).not.toHaveBeenCalled()
+    expect(emit).not.toHaveBeenCalled()
+  })
+
+  it("refuses while the site is being built", async () => {
+    const { ctx } = context({ plan: proposed(), status: "building" })
+    expect(await callTool("set_theme", { direction: null, themeId: otherTheme.id }, ctx)).toBe(
+      "The site is being built right now, so theme changes wait until the build finishes."
+    )
+    expect(mergeSitePlan).not.toHaveBeenCalled()
+  })
+
+  it("set_theme rewrites generated files once the shell step has written them", async () => {
+    mocks.stored = proposed()
+    const before = context({ plan: proposed() })
+    await callTool("set_theme", { direction: null, themeId: otherTheme.id }, before.ctx)
+    expect(putSiteFiles).not.toHaveBeenCalled()
+    expect(mocks.sync).not.toHaveBeenCalled()
+    expect(before.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "site-files" }))
+
+    mocks.stored = proposed({ buildSteps: { foundation: true, shell: true } })
+    const after = context({ plan: proposed({ buildSteps: { foundation: true, shell: true } }) })
+    await callTool("set_theme", { direction: null, themeId: otherTheme.id }, after.ctx)
+    const files = generatedSiteFiles(after.ctx.plan!)
+    expect(putSiteFiles).toHaveBeenCalledWith(PROJECT_ID, files)
+    expect(mocks.sync).toHaveBeenCalledWith(PROJECT_ID, files)
+    expect(after.emit).toHaveBeenCalledWith({ type: "site-files", put: files, removed: [] })
+  })
+})
+
+describe("runWebPlannerTurn", () => {
+  async function turn(script: Step[][][], thread: { role: string; content: string; plan: SitePlan | null }[], project: Project = PROJECT) {
+    mocks.script = script
+    mocks.rows = { messages: thread }
+    const run = new ProjectRun()
+    const events: AgentEvent[] = []
+    run.subscribe((event) => events.push(event))
+    const result = await runWebPlannerTurn(run, project, [], { plan: "free", credits: 100 })
+    const message = mocks.saved.find((write) => write.op === "insert" && write.table === "messages")
+    return { events, result, message, tools: mocks.calls.flatMap((call) => call.toolOutputs) }
+  }
+
+  it("refuses a mobile project", async () => {
+    await expect(runWebPlannerTurn(new ProjectRun(), { ...PROJECT, platform: "ios" }, [], { plan: "free", credits: 100 })).rejects.toThrow()
+  })
+
+  it("asks first on a new website instead of planning", async () => {
+    const question = "Who comes to the clinic most?\n\n1. Runners\n2. Desk workers\n3. Older patients"
+    const { events, result, message, tools } = await turn(
+      [[[{ call: "propose_plan", args: planInput() }], [{ text: question }]]],
+      [{ role: "user", content: "a site for my physiotherapy clinic", plan: null }]
+    )
+    expect(tools[0].output).toMatch(/^Plan not saved\. Ask exactly one question now\./)
+    expect(projectUpdates().filter((write) => write.set && "plan" in write.set)).toEqual([])
+    expect(events.map((e) => e.type)).not.toContain("site-plan")
+    expect(events.map((e) => e.type)).not.toContain("project-title")
+    expect(message?.values).toMatchObject({ projectId: PROJECT_ID, role: "assistant", content: question, sitePlan: null })
+    const reply = events.find((e) => e.type === "site-message")
+    expect(reply).toEqual({ type: "site-message", message: { id: "message-1", role: "assistant", content: question, plan: null } })
+    expect(chatPieces(question, true).some((piece) => piece.type === "choices")).toBe(true)
+    expect(result).toEqual({ confirmed: false, plan: null, changes: null })
+  })
+
+  it("plans at once when the person says to just build it", async () => {
+    const { events, result, message } = await turn(
+      [[[{ call: "propose_plan", args: planInput() }], [{ text: "Here's the plan." }]]],
+      [{ role: "user", content: "just build it", plan: null }]
+    )
+    const plan = savedPlan()
+    expect(events).toContainEqual({ type: "site-plan", plan })
+    expect(events).toContainEqual({ type: "project-title", title: "Harbour Physio" })
+    expect(message?.values).toMatchObject({ content: "Here's the plan.", sitePlan: plan })
+    expect(result.plan).toEqual(plan)
+  })
+
+  it("falls back to the site plan copy when the model says nothing after a plan", async () => {
+    const { message } = await turn([[[{ call: "propose_plan", args: planInput() }]]], [{ role: "user", content: "just build it", plan: null }])
+    expect(message?.values?.content).toBe("Here's the plan for your site. Confirm it to start building, or tell me what to change.")
+  })
+
+  it("writes the fallback in the chat's language", async () => {
+    const { message } = await turn([[[{ call: "propose_plan", args: planInput() }]]], [{ role: "user", content: "just build it", plan: null }], {
+      ...PROJECT,
+      chatLanguage: "ar",
+    })
+    expect(message?.values?.content).toBe("هذه خطة موقعك. أكّدها لبدء البناء، أو أخبرني بما تريد تغييره.")
+  })
+
+  it("reads a number reply as the option", async () => {
+    await turn(
+      [[[{ text: "Thanks. What are your opening hours?" }]]],
+      [
+        { role: "user", content: "a site for my physiotherapy clinic", plan: null },
+        { role: "assistant", content: "How do people book?\n\n1. Online booking\n2. Phone only", plan: null },
+        { role: "user", content: "1", plan: null },
+      ]
+    )
+    expect(mocks.calls[0].input).toEqual([
+      { role: "user", content: "a site for my physiotherapy clinic" },
+      { role: "assistant", content: "How do people book?\n\n1. Online booking\n2. Phone only" },
+      { role: "user", content: "Online booking" },
+    ])
+  })
+})

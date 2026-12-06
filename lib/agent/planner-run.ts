@@ -13,7 +13,8 @@ export function declinesInterview(text: string) {
   return /\b(just (build|plan|do it)|you decide|your call|skip (the )?questions|don'?t ask|do not ask|no questions|go ahead and (plan|build)|surprise me|whatever you think)\b/i.test(text)
 }
 
-export function toInputItems(thread: Pick<ChatMessage, "role" | "content" | "plan">[]): AgentInputItem[] {
+/** The chat as the model reads it. `plan` is an app's or a website's: only whether a message has one matters. */
+export function toInputItems(thread: (Pick<ChatMessage, "role" | "content"> & { plan?: unknown })[]): AgentInputItem[] {
   return thread.map((message, index) => {
     // A call written out as text did nothing, and seeing it would teach the model to do it again.
     if (message.role === "assistant") return assistant(findLeakedToolCall(message.content).visible || "…")

@@ -8,7 +8,7 @@ import { db, projects } from "@/db"
 import { slugify } from "@/lib/agent/changes"
 import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/generated-site/directions"
 import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, type HeaderVariant } from "@/lib/generated-site/generate/shell"
-import { isWebPlatform } from "@/lib/projects"
+import { isWebPlatform, MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
 import {
   isReservedPageSegment,
   isSitePlan,
@@ -260,6 +260,12 @@ export function normalizeSitePlan(input: SitePlanInput, opts: { maxPages: number
     serverRoutes: [],
     locale: opts.locale,
   }
+}
+
+/** The project name a plan gives its website: the site name, tidied to fit a project name. Null when it's empty. */
+export function sitePlanTitle(plan: Pick<SitePlan, "siteName">): string | null {
+  const title = plan.siteName.trim().replace(/\s+/g, " ").slice(0, MAX_PROJECT_NAME_LENGTH).trim()
+  return title || null
 }
 
 /** Changes these top-level values of the saved site plan and leaves the rest, such as a theme switched meanwhile. */
