@@ -27,6 +27,23 @@ Phases and their plans (all in `docs/superpowers/plans/`):
 - The website workspace keeps the mobile workspace's shell from Phase 3 on (spec §6): `SiteWorkspaceHeader`, three `ResizablePanel`s (chat, canvas, Preview / Code / Activity) and the Chat / Canvas / Preview bar below `lg`. A header control whose feature hasn't shipped is a "Coming soon for websites" placeholder (`workspace.site.comingSoon`); the phase that ships it passes the real control as the header's `actions` slot (`backend`: Phase 5, `publish`: Phase 6, `services`: Phase 7, `export`: Phase 8), so the layout never changes and no mobile file changes for it beyond an `export` (Phase 5's `BackendButton`).
 - Each phase ends with `npx tsc --noEmit` and `npm test` passing, and with the roadmap (`docs/app-builder-roadmap.md`) updated for what it shipped.
 
+## Known plan corrections (2026-12-06, from Phase 2's final review)
+
+Every phase's pre-flight scan applies these before Task 1. Each overrides the plan text it names.
+
+1. **Phase 5 Task 4 (`insertOnce` → 409):** Phase 2's `jsonError` (`lib/generated-site/generate/server.ts`) has no branch for `RecordConflictError`. Task 4 adds that mapping to the `server/http.ts` generator (`RecordConflictError` → 409 `{ code: "conflict", field }`, never the value) and adds the file to its Files list, so the "through jsonError → 409 conflict" assertion can pass.
+2. **Phase 3 Task 7 (validator reuses `token-check.ts`):** `bannedLookProblems`' fixed-width pattern also matches breakpoint-prefixed widths (`md:w-[720px]`). The validator filters out hits that carry a breakpoint prefix (`sm:` … `2xl:`), so the existing `md:w-[720px]` → `[]` assertion stands; only unprefixed fixed widths fail.
+3. **Phase 7 Task 4 (`BookingRequest.website` honeypot):** the field is **optional** (`website?: string`) so stored booking records still fit the type in the sample site's `sameDetails`; the server treats a missing value as empty.
+4. **Phase 3 Task 9 + Phase 5 (`lib/site-hosts.json` at preview start):** the runner regenerates it with `siteHostsFile(plan.backend)` (Phase 5's signature), and Phase 5's task that changes the signature also updates the runner's call, so the preview keeps CloudHike Auth's origin in `connect-src`.
+5. **Phase 4 Task 7 (ServiceList md wrapping):** assert each element's classes (e.g. the name has both `md:col-span-8` and `lg:col-span-4`) instead of two source-order regexes, which can't both pass.
+6. **Phase 6 Task 6 (loopback frame-ancestor):** the text is reworded: with `publish: true`, loopback origins are never emitted (non-https app URLs are dropped). Publishing **throws** a clear error when `NEXT_PUBLIC_APP_URL` isn't https, and the test asserts that throw.
+
+Also apply (lower priority):
+- `RESERVED_TYPE_NAMES` (Phase 3) must not refuse natural business type names: `Event`, `Comment` and `Notification` are allowed. The generator avoids the clash with DOM globals by suffixing generated record types (`EventRecord`), or the deny-list keeps only names that break `lib/types.ts` in practice.
+- The sample's `STAND_IN_NOTE` text is only for sample copy. Phase 3's instruction is "keep the note while any stand-in content remains; remove it once every quote, person and detail is the owner's", not "keep it on every page".
+- Phase 7's booking widget shows `labels.taken` only for a slot conflict (`field: "time"`). A reused-key conflict, where the details differ, shows the generic error and starts a new key.
+- This contract's Phase 5 line ("returns the caller's first record") and Phase 7 line ("key kept across retries") now read with the details check: identical repeat → original record; different details → 409; the key is renewed after "taken" or a success.
+
 ## The site template's base: `Skolaczk/next-starter`
 
 *(Owner's decision.)* `site-template/` starts from [Skolaczk/next-starter](https://github.com/Skolaczk/next-starter) (MIT, about 1k stars), copied in at a pinned commit, with `LICENSE.md` kept as `site-template/LICENSE-next-starter.md` and the commit recorded in `site-template/README.md`. It's adapted as follows:
