@@ -131,6 +131,25 @@ describe("pageLimitMessage", () => {
     expect(pageLimitMessage("free")).toBe("The Free plan allows 5 pages per website.")
     expect(pageLimitMessage("pro", t)).toBe("The Pro plan allows 10 pages per website.")
   })
+
+  it("names the plan and its page count in Arabic, with Western digits", () => {
+    const ar = translatorFor("ar", "errors")
+    const free = pageLimitMessage("free", ar)
+    expect(free).toContain("الخطة المجانية")
+    expect(free).toContain("5 صفحات")
+    expect(free).not.toMatch(/[٠-٩]/)
+    const pro = pageLimitMessage("pro", ar)
+    expect(pro).toContain("خطة Pro")
+    expect(pro).toContain("10 صفحات")
+    expect(pro).not.toMatch(/[٠-٩]/)
+  })
+
+  it("puts the limit in front of the Arabic upgrade sentence", () => {
+    const ar = translatorFor("ar", "errors")
+    expect(ar("pageLimitUpgrade", { limit: pageLimitMessage("free", ar) })).toBe(
+      "تسمح الخطة المجانية بما يصل إلى 5 صفحات لكل موقع. انضم إلى Pro لبناء هذا الموقع، أو أزل بعض الصفحات."
+    )
+  })
 })
 
 describe("refundUnfinishedBuild for a web build", () => {
@@ -166,6 +185,15 @@ describe("refundUnfinishedBuild for a web build", () => {
     expect(await refundUnfinishedBuild("b1", { all: true })).toBe(20)
     expect(await refundUnfinishedBuild("b1")).toBe(0)
     expect(state.ledger.map((entry) => entry.amount)).toEqual([20])
+  })
+
+  it("pays the whole charge with all: true after a partial refund that found nothing unfinished", async () => {
+    sitePageCostRows.mockResolvedValue([{ slug: "home", code: "x" }, { slug: "book", code: "y" }])
+    state.selects = [webBuild(20), webBuild(20)]
+    expect(await refundUnfinishedBuild("b1")).toBe(0)
+    expect(state.ledger).toEqual([])
+    expect(await refundUnfinishedBuild("b1", { all: true })).toBe(20)
+    expect(state.ledger).toEqual([expect.objectContaining({ reference: "refund:b1", amount: 20, reason: "refund" })])
   })
 
   it("refunds nothing for a build that charged nothing", async () => {
