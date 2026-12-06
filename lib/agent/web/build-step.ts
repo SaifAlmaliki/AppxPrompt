@@ -717,16 +717,22 @@ async function finishStep(c: Step) {
   }
 
   // The gate still failed after its fixes: each finished page that the output names, by its file or one it imports,
-  // failed. What it names is read against the plan's own files, not what's stored or still done, so a finish run again
-  // after an interruption makes the same choice.
+  // failed. Which pages those are is saved before any is failed, so a finish run again after an interruption, when
+  // those pages and their files are gone, makes the same choice.
   const gateFailure = build.gatePassed ? null : build.gateFailure
-  const agentFiles = [...plan.pages.map((page) => pageFilePath(page)), ...plan.components.map(siteComponentPath)]
-  const named = gateFailure ? filesInOutput(gateFailure.output, agentFiles) : []
+  let blamed = gateFailure?.blamedPageIds ?? []
+  if (gateFailure && !gateFailure.blamedPageIds) {
+    const named = filesInOutput(gateFailure.output, agentWrittenPaths(c.files, plan))
+    blamed = c.pages
+      .filter((row) => row.status === "done" && pageRelevantFiles(pageFilePath(row), c.files).some((file) => named.includes(file)))
+      .map((row) => row.pageId)
+    await c.log.flush()
+    await deps.build.update(c.log.buildId, { gateFailure: { ...gateFailure, blamedPageIds: blamed } })
+  }
   if (gateFailure) {
     for (const row of c.pages) {
-      if (row.status !== "done") continue
+      if (row.status !== "done" || !blamed.includes(row.pageId)) continue
       const path = pageFilePath(row)
-      if (!pageRelevantFiles(path, c.files).some((file) => named.includes(file))) continue
       await c.log.flush()
       failedNow.push(await deps.pages.save(project.id, row.pageId, { status: "failed" }, { remove: [path] }))
       removed.push(path)
@@ -744,7 +750,7 @@ async function finishStep(c: Step) {
   const done = pages.filter((row) => row.status === "done")
   const notDone = pages.filter((row) => row.status !== "done")
   const status: ProjectStatus = notDone.length === 0 && (build.gatePassed || done.length === 0) ? "ready" : "failed"
-  const gateUnblamed = gateFailure !== null && named.length === 0
+  const gateUnblamed = gateFailure !== null && blamed.length === 0
 
   await c.log.flush()
   await deps.setProjectStatus(project.id, status)

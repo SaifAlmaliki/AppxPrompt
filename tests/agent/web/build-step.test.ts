@@ -844,3 +844,68 @@ describe("fix round 1", () => {
     expect(prompt.trimEnd().endsWith("Reply with only the file.")).toBe(true)
   })
 })
+
+describe("the blame for a failed gate", () => {
+  const unused = () => {
+    const plan = twoPagePlan({ components: [{ name: "BookingForm", feature: "booking", purpose: "Books" }] })
+    return harness({
+      plan,
+      pages: rows(plan, { home: { status: "done", stage: "done" }, services: { status: "done", stage: "done" } }),
+      files: [
+        { path: HOME, content: homeCode },
+        { path: SERVICES, content: servicesCode },
+        { path: BOOKING, content: "export function BookingForm() {}\n" },
+      ],
+      build: { gateRounds: 2, gateFailure: { step: "lint", output: `${BOOKING}:1:1 lint/style/useConst` } },
+    })
+  }
+
+  it("refunds the whole build when the output names only a component no page imports", async () => {
+    const h = unused()
+    h.deps.refund.mockResolvedValue(20)
+    expect(await h.step()).toBe(false)
+    expect(h.deps.refund).toHaveBeenCalledTimes(1)
+    expect(h.deps.refund).toHaveBeenCalledWith("b1", { all: true })
+    expect(h.state.pages.map((row) => row.status)).toEqual(["done", "done"])
+    expect(h.deps.saveMessage.mock.calls[0][1]).toBe(
+      'The pages are written, but the site\'s code check still fails. I returned the 20 credits for what didn\'t finish. Say "try again" and I\'ll fix it.',
+    )
+  })
+
+  it("saves which pages are to blame before failing any, and keeps to it when finish runs again", async () => {
+    const plan = twoPagePlan({ components: [{ name: "BookingForm", feature: "booking", purpose: "Books" }] })
+    const withImport = `import { BookingForm } from "@/components/booking/booking-form"\n${servicesCode}`
+    const h = harness({
+      plan,
+      pages: rows(plan, { home: { status: "done", stage: "done" }, services: { status: "done", stage: "done" } }),
+      files: [
+        { path: HOME, content: homeCode },
+        { path: SERVICES, content: withImport },
+        { path: BOOKING, content: "export function BookingForm() {}\n" },
+      ],
+      build: { gateRounds: 2, gateFailure: { step: "types", output: `${BOOKING}(1,1): error TS7006` } },
+    })
+    h.deps.setProjectStatus.mockRejectedValueOnce(new Error("connection reset"))
+    await expect(h.step()).rejects.toThrow("connection reset")
+    expect(h.state.build.gateFailure).toEqual({ step: "types", output: `${BOOKING}(1,1): error TS7006`, blamedPageIds: ["services"] })
+    expect(h.deps.build.update.mock.invocationCallOrder[0]).toBeLessThan(h.deps.pages.save.mock.invocationCallOrder[0])
+
+    // The component's importer is gone now, but the saved blame still decides.
+    expect(await h.step()).toBe(false)
+    expect(h.deps.pages.save).toHaveBeenCalledTimes(1)
+    expect(h.deps.refund).toHaveBeenCalledTimes(1)
+    expect(h.deps.refund).toHaveBeenCalledWith("b1")
+  })
+
+  it("keeps a whole refund when finish runs again after an interruption", async () => {
+    const h = unused()
+    h.deps.saveMessage.mockRejectedValueOnce(new Error("connection reset"))
+    await expect(h.step()).rejects.toThrow("connection reset")
+    expect(h.state.build.gateFailure?.blamedPageIds).toEqual([])
+    expect(await h.step()).toBe(false)
+    expect(h.deps.refund.mock.calls).toEqual([
+      ["b1", { all: true }],
+      ["b1", { all: true }],
+    ])
+  })
+})

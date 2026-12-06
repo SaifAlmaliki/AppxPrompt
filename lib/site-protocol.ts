@@ -104,7 +104,12 @@ export type SiteChatMessage = Omit<ChatMessage, "plan"> & { plan?: SitePlan | nu
 
 /** The quality gate's commands, in the order they run. */
 export type GateStep = "format" | "lint" | "types" | "tests" | "build"
-export type GateFailure = { step: GateStep; output: string }
+export type GateFailure = {
+  step: GateStep
+  output: string
+  /** The pages the failure was blamed on, saved by the build's finish before it fails them, so a finish run again agrees. */
+  blamedPageIds?: string[]
+}
 
 /** The file a build step is writing right now. `streamId` is what its `code-delta` events carry. */
 export type SiteWritingFile = { path: string; streamId: string; name: string; kind: "page" | "component" }
