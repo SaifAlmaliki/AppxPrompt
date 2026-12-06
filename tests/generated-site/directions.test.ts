@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -19,13 +19,15 @@ import {
 } from "@/lib/generated-site/directions"
 import { DIRECTION_THEMES, THEME_PAIRS } from "@/lib/generated-site/palettes"
 
-// The template's own Next (the one that loads the fonts), not the root's.
-const FONT_DATA = "site-template/node_modules/next/dist/compiled/@next/font/dist/google/font-data.json"
-const fontData = existsSync(FONT_DATA) ? JSON.parse(readFileSync(FONT_DATA, "utf8")) : null
+import { templateDependency } from "./template-deps"
 
-function googleFonts() {
-  if (!fontData) throw new Error(`${FONT_DATA} not found: run npm install in site-template first`)
-  return fontData
+// The template's own Next (the one that loads the fonts), not the root's.
+let fontData: Record<string, { weights: string[]; subsets: string[] }> | null = null
+
+function googleFonts(): Record<string, { weights: string[]; subsets: string[] }> {
+  return (fontData ??= JSON.parse(
+    readFileSync(templateDependency("next/dist/compiled/@next/font/dist/google/font-data.json"), "utf8"),
+  ))
 }
 
 const anyTheme = DESIGN_DIRECTIONS.editorial.themes[0]

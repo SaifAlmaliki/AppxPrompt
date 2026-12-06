@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest"
 
-import { isSitePlan, pageFilePath, ROUTE_GROUPS, SITE_LOCALES, SITE_PAGE_PATH, type SitePlan } from "@/lib/site-protocol"
+import {
+  isSitePlan,
+  type PageKind,
+  pageFilePath,
+  ROUTE_GROUPS,
+  SITE_LOCALES,
+  SITE_PAGE_PATH,
+  type SitePlan,
+} from "@/lib/site-protocol"
 
 const SAMPLE_SITE_PLAN: SitePlan = {
   siteName: "Olive & Thyme",
@@ -58,6 +66,10 @@ describe("pageFilePath", () => {
 
   it("maps every kind to a route group", () => {
     expect(ROUTE_GROUPS).toEqual({ marketing: "(marketing)", app: "(app)", admin: "(admin)" })
+  })
+
+  it.each(["", "page", "Marketing", "toString", "constructor", "__proto__"])("refuses the kind %j", (kind) => {
+    expect(() => pageFilePath({ path: "/about", kind: kind as PageKind })).toThrow(`Invalid page kind: ${kind}`)
   })
 })
 

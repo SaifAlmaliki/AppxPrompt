@@ -1,5 +1,5 @@
 // Generated files must compile inside the real site template: TypeScript with the template's own compiler and
-// packages, and every stylesheet with the template's Tailwind. Needs `npm install` in site-template/.
+// packages, and every stylesheet with the template's Tailwind. Needs `npm ci --prefix site-template` first.
 
 import { execFile } from "node:child_process"
 import {
@@ -14,7 +14,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs"
-import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -31,9 +30,9 @@ import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import type { SitePlan } from "@/lib/site-protocol"
 
 import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
+import { templateDependency, templateRequire } from "./template-deps"
 
 const TEMPLATE = resolve("site-template")
-const fromTemplate = createRequire(join(TEMPLATE, "package.json"))
 const run = promisify(execFile)
 
 // The kit and the header and footer sections are in place, so every generated file compiles; none may be skipped.
@@ -83,6 +82,7 @@ afterAll(() => {
 
 /** A copy of the template with `files` written over it, sharing the template's node_modules. */
 function templateCopy(files: SiteFile[]): string {
+  const packages = templateDependency(".")
   const dir = mkdtempSync(join(tmpdir(), "appx-site-compile-"))
   temps.push(dir)
   cpSync(TEMPLATE, dir, {
@@ -92,7 +92,7 @@ function templateCopy(files: SiteFile[]): string {
       return !/^(?:node_modules|\.next)(?:[\\/]|$)/.test(path) && !path.endsWith(".tsbuildinfo") && path !== "next-env.d.ts"
     },
   })
-  symlinkSync(join(TEMPLATE, "node_modules"), join(dir, "node_modules"), "junction")
+  symlinkSync(packages, join(dir, "node_modules"), "junction")
   writeFileSync(join(dir, "next-env.d.ts"), '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n')
   for (const file of files) {
     mkdirSync(dirname(join(dir, file.path)), { recursive: true })
@@ -102,7 +102,7 @@ function templateCopy(files: SiteFile[]): string {
 }
 
 async function typeCheck(dir: string): Promise<string> {
-  const tsc = join(TEMPLATE, "node_modules", "typescript", "bin", "tsc")
+  const tsc = templateDependency("typescript/bin/tsc")
   try {
     await run(process.execPath, [tsc, "--noEmit", "--incremental", "false", "-p", dir], { cwd: dir })
     return ""
@@ -172,7 +172,7 @@ describe("generated files in the site template", () => {
       css: string,
       options: { base: string; onDependency: (path: string) => void },
     ) => Promise<{ build: (candidates: string[]) => string }>
-    const { compile } = (await import(pathToFileURL(fromTemplate.resolve("@tailwindcss/node")).href)) as { compile: Compile }
+    const { compile } = (await import(pathToFileURL(templateRequire.resolve("@tailwindcss/node")).href)) as { compile: Compile }
     const candidates = [
       "bg-background",
       "text-foreground",

@@ -7,6 +7,8 @@ import { ARABIC_FONTS, DESIGN_DIRECTIONS, DIRECTION_IDS } from "@/lib/generated-
 import { FONTS_WITHOUT_FALLBACK_METRICS, siteFontsFile, siteFontsFor } from "@/lib/generated-site/generate/fonts"
 import { SITE_LOCALES } from "@/lib/site-protocol"
 
+import { templateDependency } from "./template-deps"
+
 const require = createRequire(import.meta.url)
 const fontData = JSON.parse(
   readFileSync(require.resolve("next/dist/compiled/@next/font/dist/google/font-data.json"), "utf8"),
@@ -51,7 +53,7 @@ describe("siteFontsFile", () => {
 
   it("turns off the fallback adjustment for exactly the faces next/font has no metrics for", () => {
     // The template's own Next, the one that loads the fonts; it keys its metrics by camel-cased family.
-    const metrics = JSON.parse(readFileSync("site-template/node_modules/next/dist/server/capsize-font-metrics.json", "utf8"))
+    const metrics = JSON.parse(readFileSync(templateDependency("next/dist/server/capsize-font-metrics.json"), "utf8"))
     const key = (family: string) =>
       family.replace(/(?:^\w|[A-Z]|\b\w)/g, (word, i) => (i === 0 ? word.toLowerCase() : word.toUpperCase())).replace(/\s+/g, "")
     expect(key("IBM Plex Sans Arabic")).toBe("iBMPlexSansArabic")

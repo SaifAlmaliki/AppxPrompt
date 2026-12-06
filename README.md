@@ -130,6 +130,8 @@ Then set `JOBS_PUBLIC_URL` in `.env` to the tunnel's address. Planning works wit
 | `npm run db:push` | Applies the schema to the database |
 | `npm run db:studio` | Opens Drizzle Studio |
 
+Run `npm ci --prefix site-template` once before `npm test`. Some website tests use the template's own Next, TypeScript and Tailwind from `site-template/node_modules`. Without them, those tests fail with "run npm ci --prefix site-template first".
+
 ## Languages
 
 The interface is available in English and Arabic (right to left), with [next-intl](https://next-intl.dev). There are no locale URLs: the language is the `appxprompt-locale` cookie, set by the EN / ع toggle in the headers, and the first visit follows the browser's `Accept-Language`.

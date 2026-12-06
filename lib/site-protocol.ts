@@ -91,6 +91,7 @@ export const SITE_PAGE_PATH = /^\/$|^(?:\/(?:[a-z0-9][a-z0-9-]*|\[[a-z][A-Za-z0-
 /** The page's file: "/about" in marketing is "app/(marketing)/about/page.tsx". */
 export function pageFilePath(page: Pick<PlannedPage, "path" | "kind">): string {
   if (!SITE_PAGE_PATH.test(page.path)) throw new Error(`Invalid page path: ${page.path}`)
+  if (!Object.hasOwn(ROUTE_GROUPS, page.kind)) throw new Error(`Invalid page kind: ${page.kind}`)
   const group = ROUTE_GROUPS[page.kind]
   return page.path === "/" ? `app/${group}/page.tsx` : `app/${group}${page.path}/page.tsx`
 }
