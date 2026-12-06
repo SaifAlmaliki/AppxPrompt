@@ -347,3 +347,62 @@ const SECTION_HELPER_FILES = ["components/sections/form-parts.tsx", "components/
 
 /** Every file in the template's components/sections. */
 export const SITE_SECTION_FILES: readonly string[] = [...new Set([...SECTION_LIBRARY.map((entry) => entry.file), ...SECTION_HELPER_FILES])]
+
+/**
+ * What each kit and section file exports, values and types alike, so an import of a name a file doesn't have is caught
+ * before tsc runs. None has a default export. Kept equal to the template's files by a test.
+ */
+export const SITE_TEMPLATE_EXPORTS: Readonly<Record<string, readonly string[]>> = {
+  "components/ui/accordion.tsx": ["Accordion", "AccordionContent", "AccordionItem", "AccordionTrigger"],
+  "components/ui/badge.tsx": ["Badge", "badgeVariants"],
+  "components/ui/button.tsx": ["Button", "buttonVariants"],
+  "components/ui/calendar.tsx": ["Calendar", "CalendarDayButton"],
+  "components/ui/card.tsx": ["Card", "CardContent", "CardDescription", "CardFooter", "CardHeader", "CardTitle"],
+  "components/ui/checkbox.tsx": ["Checkbox"],
+  "components/ui/dialog.tsx": ["Dialog", "DialogClose", "DialogContent", "DialogDescription", "DialogFooter", "DialogHeader", "DialogTitle", "DialogTrigger"],
+  "components/ui/field.tsx": ["Field", "FieldControlProps"],
+  "components/ui/image-placeholder.tsx": ["ImagePlaceholder"],
+  "components/ui/input.tsx": ["Input"],
+  "components/ui/label.tsx": ["Label"],
+  "components/ui/native-select.tsx": ["NativeSelect"],
+  "components/ui/section-heading.tsx": ["SectionHeading"],
+  "components/ui/separator.tsx": ["Separator"],
+  "components/ui/sheet.tsx": ["Sheet", "SheetClose", "SheetContent", "SheetDescription", "SheetFooter", "SheetHeader", "SheetTitle", "SheetTrigger"],
+  "components/ui/skeleton.tsx": ["Skeleton"],
+  "components/ui/skip-link.tsx": ["SkipLink"],
+  "components/ui/textarea.tsx": ["Textarea"],
+  "components/ui/theme-provider.tsx": ["ThemeProvider"],
+  "components/ui/theme-toggle.tsx": ["ThemeToggle"],
+  "components/sections/booking-widget.tsx": ["BookingRequest", "BookingWidget", "BookingWidgetProps"],
+  "components/sections/contact-section.tsx": ["ContactRequest", "ContactSection", "ContactSectionProps"],
+  "components/sections/cta-band.tsx": ["CtaBand", "CtaBandProps"],
+  "components/sections/faq.tsx": ["Faq", "FaqProps"],
+  "components/sections/feature-grid.tsx": ["FeatureGrid", "FeatureGridProps"],
+  "components/sections/form-parts.tsx": [
+    "FieldProblem",
+    "FieldProblems",
+    "FormStatus",
+    "SubmitButton",
+    "SubmitState",
+    "pageLocale",
+    "problemMessage",
+    "textFieldProblems",
+    "useFieldProblems",
+    "useMounted",
+    "useSubmission",
+  ],
+  "components/sections/gallery.tsx": ["Gallery", "GalleryProps"],
+  "components/sections/hero-editorial.tsx": ["HeroEditorial", "HeroEditorialProps"],
+  "components/sections/hero-media.tsx": ["HeroMedia", "HeroMediaProps"],
+  "components/sections/hero-split.tsx": ["HeroSplit", "HeroSplitProps"],
+  "components/sections/hero-statement.tsx": ["HeroStatement", "HeroStatementProps"],
+  "components/sections/mobile-nav.tsx": ["MobileNav", "closeWhenWide"],
+  "components/sections/nav-links.tsx": ["NavLinks"],
+  "components/sections/pricing.tsx": ["Pricing", "PricingProps"],
+  "components/sections/service-list.tsx": ["ServiceList", "ServiceListProps"],
+  "components/sections/site-footer.tsx": ["SiteFooter", "SiteFooterProps"],
+  "components/sections/site-header.tsx": ["HEADER_NAV_LIMITS", "SiteHeader", "SiteHeaderProps", "barNavFrom"],
+  "components/sections/team.tsx": ["Team", "TeamProps"],
+  "components/sections/testimonials.tsx": ["Testimonials", "TestimonialsProps"],
+  "components/sections/types.ts": ["HeadingLevel", "NavLink", "SectionImage"],
+}

@@ -7,7 +7,7 @@ import { parse } from "@babel/parser"
 import { BANNED_PHRASES } from "@/lib/agent/web/content-rules"
 import { isSafeSitePath, type SiteFile, TEMPLATE_OWNED } from "@/lib/generated-site/files"
 import { isAllowedSiteImport, SITE_ALLOWED_PACKAGES, SITE_TOOLING_PACKAGES } from "@/lib/generated-site/packages"
-import { SECTION_LIBRARY, SITE_SECTION_FILES, SITE_UI_KIT_FILES, UI_KIT } from "@/lib/generated-site/sections"
+import { SECTION_LIBRARY, SITE_SECTION_FILES, SITE_TEMPLATE_EXPORTS, SITE_UI_KIT_FILES, UI_KIT } from "@/lib/generated-site/sections"
 import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { bannedLookProblems, literalColorProblems, MAX_FIXED_WIDTH, physicalClassProblems } from "@/lib/generated-site/token-check"
 import { type PlannedPage, pageFilePath, type SiteComponent, type SitePlan, siteComponentPath } from "@/lib/site-protocol"
@@ -87,20 +87,35 @@ function pathProblem(path: string, plan: SitePlan): string | null {
 
 // ---- Imports ----
 
-type Import = { source: string; line: number; typeOnly: boolean }
+/** One name an import takes: `default`, a named export, or the whole module (`*`). */
+type ImportedName = { imported: string; local: string }
+
+type Import = { source: string; line: number; typeOnly: boolean; names: ImportedName[] }
+
+function importedNames(node: Node): ImportedName[] {
+  if (node.type === "ExportAllDeclaration") return []
+  return (node.specifiers ?? []).map((specifier: Node): ImportedName => {
+    const local = specifier.local?.name ?? ""
+    if (specifier.type === "ImportDefaultSpecifier") return { imported: "default", local }
+    if (specifier.type === "ImportNamespaceSpecifier" || specifier.type === "ExportNamespaceSpecifier") return { imported: "*", local }
+    // `import { a as b }` takes `imported`; `export { a as b } from` takes `local`.
+    const taken = specifier.type === "ImportSpecifier" ? specifier.imported : specifier.local
+    return { imported: taken?.type === "StringLiteral" ? taken.value : (taken?.name ?? ""), local }
+  })
+}
 
 function importsOf(program: Node): Import[] {
   const found: Import[] = []
   walk(program, (node) => {
     const typeOnly = node.importKind === "type" || node.exportKind === "type"
     if ((node.type === "ImportDeclaration" || node.type === "ExportAllDeclaration" || node.type === "ExportNamedDeclaration") && node.source) {
-      found.push({ source: node.source.value, line: lineOf(node), typeOnly })
+      found.push({ source: node.source.value, line: lineOf(node), typeOnly, names: importedNames(node) })
     } else if (node.type === "ImportExpression" && node.source?.type === "StringLiteral") {
-      found.push({ source: node.source.value, line: lineOf(node), typeOnly: false })
+      found.push({ source: node.source.value, line: lineOf(node), typeOnly: false, names: [] })
     } else if (node.type === "CallExpression" && node.arguments[0]?.type === "StringLiteral") {
       const callee = node.callee
       if (callee.type === "Import" || (callee.type === "Identifier" && callee.name === "require")) {
-        found.push({ source: node.arguments[0].value, line: lineOf(node), typeOnly: false })
+        found.push({ source: node.arguments[0].value, line: lineOf(node), typeOnly: false, names: [] })
       }
     }
   })
@@ -153,9 +168,61 @@ function serverOnlyChain(path: string, files: Map<string, string | null>, seen =
   return null
 }
 
+/** Every name a module exports ("default" for its default export), or null when that can't be told from its code. */
+function exportsOf(program: Node): string[] | null {
+  const names: string[] = []
+  for (const node of program.body as Node[]) {
+    if (node.type === "ExportAllDeclaration" || node.type === "TSExportAssignment") return null
+    if (node.type === "ExportDefaultDeclaration") names.push("default")
+    if (node.type !== "ExportNamedDeclaration") continue
+    const declaration = node.declaration
+    if (declaration?.id?.name) names.push(declaration.id.name)
+    for (const declarator of declaration?.declarations ?? []) {
+      // A destructured export names what it takes apart, which isn't worth following.
+      if (declarator.id?.type !== "Identifier") return null
+      names.push(declarator.id.name)
+    }
+    for (const specifier of node.specifiers ?? []) {
+      const name = exportedName(specifier)
+      if (name) names.push(name)
+    }
+  }
+  return names
+}
+
+/** What a site file exports: the template's from SITE_TEMPLATE_EXPORTS, the others' from their code. */
+function moduleExports(path: string, files: Map<string, string | null>): readonly string[] | null {
+  if (Object.hasOwn(SITE_TEMPLATE_EXPORTS, path)) return SITE_TEMPLATE_EXPORTS[path]
+  const code = files.get(path)
+  if (!code || !/\.tsx?$/.test(path)) return null
+  try {
+    return exportsOf(parseModule(code))
+  } catch {
+    return null
+  }
+}
+
+/** Imports of names the file doesn't export, such as a default import of a section. */
+function importNameProblems(source: string, names: ImportedName[], exported: readonly string[]): string[] {
+  const problems: string[] = []
+  for (const { imported, local } of names) {
+    if (imported === "*" || exported.includes(imported)) continue
+    const named = exported.filter((name) => name !== "default")
+    if (named.length === 0) {
+      problems.push(`${source} has no ${imported === "default" ? "default export" : `export ${imported}`} and no named exports either, so don't import from it.`)
+    } else if (imported === "default") {
+      const suggestion = named.find((name) => name === local) ?? named.find((name) => /^[A-Z]/.test(name) && !name.endsWith("Props")) ?? named[0]
+      problems.push(`${source} has no default export; import { ${suggestion} } from it.`)
+    } else {
+      problems.push(`${source} has no export ${imported}, so import one it has: ${named.join(", ")}.`)
+    }
+  }
+  return problems
+}
+
 function importProblems(imports: Import[], files: Map<string, string | null>, path: string, isClient: boolean): string[] {
   const problems: string[] = []
-  for (const { source, typeOnly } of imports) {
+  for (const { source, typeOnly, names } of imports) {
     if (source.startsWith("node:")) {
       problems.push(`It imports ${source}, a Node.js module that the site's pages and components can't use, so remove it.`)
     } else if (source.startsWith(".")) {
@@ -168,6 +235,8 @@ function importProblems(imports: Import[], files: Map<string, string | null>, pa
         )
         continue
       }
+      const exported = moduleExports(resolved, files)
+      if (exported) problems.push(...importNameProblems(source, names, exported))
       if (!isClient || typeOnly) continue
       if (isServerOnly(source, resolved)) {
         problems.push(`It's a client component ("use client"), so it can't import ${source}, which is server-only; pass what it needs in as props from a Server Component instead.`)
@@ -193,6 +262,22 @@ function importProblems(imports: Import[], files: Map<string, string | null>, pa
   return [...new Set(problems)]
 }
 
+const PAGE_MODULE = /^@\/app\/(?:.+\/)?page(?:\.tsx?)?$/
+
+/** Pages are routes, not modules to share: what two files need belongs in a component. */
+function pageImportProblems(imports: Import[]): string[] {
+  return [
+    ...new Set(
+      imports
+        .filter(({ source }) => PAGE_MODULE.test(source))
+        .map(
+          ({ source, line }) =>
+            `${line}: It imports the page ${source}, but pages aren't shared, so move what both need into a component under components/<feature>/ and import that.`,
+        ),
+    ),
+  ]
+}
+
 // ---- Exports ----
 
 const exportedName = (specifier: Node): string | undefined =>
@@ -216,10 +301,18 @@ function hasDefaultExport(program: Node): boolean {
 
 type ClassText = { line: number; text: string }
 
-/** The string parts of an expression, leaving out object keys, types and nested JSX. */
-function stringsIn(value: unknown, out: Node[] = []): Node[] {
+/** Calls whose object arguments name classes by their keys: `cn({ "ms-2": active })`. cva's keys are variant names. */
+const CLASS_KEY_CALLS: ReadonlySet<string> = new Set(["cn", "clsx"])
+
+const isClassKeyCall = (node: Node) => node.callee?.type === "Identifier" && CLASS_KEY_CALLS.has(node.callee.name)
+
+/**
+ * The string parts of an expression, leaving out types and nested JSX. Object keys are left out too, except inside a
+ * `cn(` or `clsx(` call (`classKeys`), where they're classes.
+ */
+function stringsIn(value: unknown, out: Node[] = [], classKeys = false): Node[] {
   if (Array.isArray(value)) {
-    for (const item of value) stringsIn(item, out)
+    for (const item of value) stringsIn(item, out, classKeys)
     return out
   }
   if (!isNode(value)) return out
@@ -228,15 +321,20 @@ function stringsIn(value: unknown, out: Node[] = []): Node[] {
     return out
   }
   if (value.type === "JSXElement" || value.type === "JSXFragment") return out
+  if (value.type === "CallExpression") return stringsIn(value.arguments, out, isClassKeyCall(value))
+  if (value.type === "ObjectProperty" && classKeys && !value.computed && ["StringLiteral", "Identifier"].includes(value.key.type)) {
+    out.push(value.key)
+  }
   for (const key of Object.keys(value)) {
     if (SKIPPED_KEYS.has(key) || key === "typeAnnotation" || key === "typeParameters" || key === "typeArguments") continue
     if (value.type === "ObjectProperty" && key === "key") continue
-    stringsIn(value[key], out)
+    stringsIn(value[key], out, classKeys)
   }
   return out
 }
 
-const stringValue = (node: Node): string => (node.type === "TemplateElement" ? (node.value.cooked ?? node.value.raw) : node.value)
+const stringValue = (node: Node): string =>
+  node.type === "TemplateElement" ? (node.value.cooked ?? node.value.raw) : node.type === "Identifier" ? node.name : node.value
 
 /** A class split into its variants and its utility: "md:hover:-ml-2" is ["md", "hover"] and "-ml-2". */
 function splitClass(token: string): { prefix: string; utility: string; variants: string[] } {
@@ -405,7 +503,22 @@ function imageHosts(generated: SiteFile[]): string[] {
   }
 }
 
-/** next/image refuses a remote source its config doesn't list, and the site's config lists only its image host. */
+const IMAGE_KEYS: ReadonlySet<string> = new Set(["image", "images"])
+
+/** Whether a type annotation is SectionImage, SectionImage[] or Array<SectionImage>. */
+function namesSectionImage(type: Node | null | undefined): boolean {
+  if (!type) return false
+  if (type.type === "TSArrayType") return namesSectionImage(type.elementType)
+  if (type.type !== "TSTypeReference" || type.typeName?.type !== "Identifier") return false
+  if (type.typeName.name === "SectionImage") return true
+  const parameters = (type.typeArguments ?? type.typeParameters)?.params
+  return type.typeName.name === "Array" && namesSectionImage(parameters?.[0])
+}
+
+/**
+ * The site's image hosts are the only remote ones it shows: next/image refuses others (next.config.ts's
+ * remotePatterns), and the Content-Security-Policy's img-src blocks them for a plain <img> or an unoptimized Image.
+ */
 function remoteImageProblem(url: string, line: number, hosts: string[]): string | null {
   if (!/^https?:\/\//i.test(url)) return null
   let parsed: URL
@@ -416,8 +529,8 @@ function remoteImageProblem(url: string, line: number, hosts: string[]): string 
   }
   if (parsed.protocol === "https:" && hosts.includes(parsed.host)) return null
   return hosts.length > 0
-    ? `${line}: The image ${url} isn't on ${hosts.join(" or ")}, the site's only image host, so Next.js won't show it; use an image from there instead.`
-    : `${line}: The image ${url} is on another site, which the site's images don't allow, so Next.js won't show it; leave the image out and use ImagePlaceholder instead.`
+    ? `${line}: The image ${url} isn't on ${hosts.join(" or ")}, the site's only image host, so it won't load; use an image from there instead.`
+    : `${line}: The image ${url} is on another site, which the site doesn't load images from, so leave the image out and use ImagePlaceholder instead.`
 }
 
 function hasHighlightedTier(expression: Node | undefined | null, consts: Map<string, Node>): boolean {
@@ -463,6 +576,21 @@ function styleProblems(program: Node, kind: SiteFileKind, page: PlannedPage | un
     return binding ? binding.source === source && binding.name === "default" : name === fallback
   }
 
+  // Objects passed as an image: an `image` or `images` prop or field, or a value typed as SectionImage.
+  const imageObjects = new Set<Node>()
+  const addImages = (value: Node | null | undefined) => {
+    let image = unwrap(value)
+    if (image?.type === "Identifier") image = unwrap(consts.get(image.name))
+    const candidates: (Node | null | undefined)[] = image?.type === "ArrayExpression" ? image.elements.map(unwrap) : [image]
+    for (const candidate of candidates) if (candidate?.type === "ObjectExpression") imageObjects.add(candidate)
+  }
+  walk(program, (node) => {
+    if (node.type === "ObjectProperty" && IMAGE_KEYS.has(propertyName(node) ?? "")) addImages(node.value)
+    else if (node.type === "JSXAttribute" && IMAGE_KEYS.has(node.name.name) && node.value?.type === "JSXExpressionContainer") addImages(node.value.expression)
+    else if (node.type === "VariableDeclarator" && namesSectionImage(node.id.typeAnnotation?.typeAnnotation)) addImages(node.init)
+    else if ((node.type === "TSSatisfiesExpression" || node.type === "TSAsExpression") && namesSectionImage(node.typeAnnotation)) addImages(node.expression)
+  })
+
   const seenStrings = new Set<number>()
   const headings: Heading[] = []
 
@@ -489,12 +617,12 @@ function styleProblems(program: Node, kind: SiteFileKind, page: PlannedPage | un
         openingElement(node, line)
         break
       case "CallExpression":
-        if (node.callee.type === "Identifier" && ["cn", "clsx", "cva"].includes(node.callee.name)) checkTokens(classTexts(node.arguments, line))
+        if (node.callee.type === "Identifier" && ["cn", "clsx", "cva"].includes(node.callee.name)) checkTokens(classTexts(node, line))
         break
       case "ObjectProperty": {
         const key = propertyName(node)
         if (key === "fontFamily") add(`${line}: fontFamily sets its own font, so use the font-display or font-sans class instead.`)
-        if (key === "src" && node.value.type === "StringLiteral") {
+        if (key === "src" && node.value.type === "StringLiteral" && parent && imageObjects.has(parent)) {
           const problem = remoteImageProblem(node.value.value, line, hosts)
           if (problem) add(problem)
         }
@@ -584,7 +712,7 @@ function styleProblems(program: Node, kind: SiteFileKind, page: PlannedPage | un
     if ((name === "img" || isImage) && !spread && !attribute(opening, "alt")) {
       add(`${line}: An <${name}> has no alt, so add alt text that says what the picture shows, or alt="" when it's decorative.`)
     }
-    if (isImage && !attribute(opening, "unoptimized")) {
+    if (isImage || name === "img") {
       const src = literalString(attribute(opening, "src"))
       const problem = src === undefined ? null : remoteImageProblem(src, line, hosts)
       if (problem) add(problem)
@@ -727,10 +855,11 @@ export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: st
     fatal.push(`It has no named export ${component.name}, so export the component as \`export function ${component.name}(…)\`, the name pages import.`)
   }
   const generated = generatedSiteFiles(ctx.plan)
-  fatal.push(...importProblems(importsOf(program), siteModules(ctx, generated), file.path, isClient))
+  const imports = importsOf(program)
+  fatal.push(...importProblems(imports, siteModules(ctx, generated), file.path, isClient))
 
   const page = kind === "page" ? plannedPage(file.path, ctx.plan) : undefined
-  return { fatal, style: styleProblems(program, kind, page, imageHosts(generated), isClient) }
+  return { fatal, style: [...styleProblems(program, kind, page, imageHosts(generated), isClient), ...pageImportProblems(imports)] }
 }
 
 /** The contract's form: every problem, fatal first. */

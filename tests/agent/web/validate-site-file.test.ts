@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs"
 
+import { parse } from "@babel/parser"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
@@ -11,7 +12,8 @@ import {
 } from "@/lib/agent/web/validate-site-file"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { SITE_TOOLING_PACKAGES } from "@/lib/generated-site/packages"
-import { SECTION_LIBRARY, SITE_SECTION_FILES, SITE_UI_KIT_FILES } from "@/lib/generated-site/sections"
+import { samplePlan, sampleSiteFiles } from "@/lib/generated-site/sample-site"
+import { SECTION_LIBRARY, SITE_SECTION_FILES, SITE_TEMPLATE_EXPORTS, SITE_UI_KIT_FILES } from "@/lib/generated-site/sections"
 import type { SitePlan } from "@/lib/site-protocol"
 
 import { sitePlanFixture } from "./fixtures"
@@ -356,7 +358,7 @@ describe("fatal problems", () => {
 
   it("resolves @/ imports among the site's files", () => {
     expect(fatal(page(`import type { NavLink } from "@/components/sections/types"`))).toEqual([])
-    expect(fatal(page(`import { Field } from "@/components/sections/form-parts"`))).toEqual([])
+    expect(fatal(page(`import { SubmitButton } from "@/components/sections/form-parts"`))).toEqual([])
     expect(fatal(page(`import { Card } from "@/components/ui/card"`))).toEqual([])
     expect(fatal(page(`import type { Service } from "@/lib/types"`))).toEqual([])
     expect(fatal(page(`import { serviceSchema } from "@/lib/schemas/services"`))).toEqual([])
@@ -369,7 +371,7 @@ describe("fatal problems", () => {
 
   it("keeps server-only code out of client components", () => {
     expect(fatal(clientComponent(`import "server-only"`))[0]).toMatch(/client component/)
-    expect(fatal(clientComponent(`import { fetchJson } from "@/server/http"`))[0]).toMatch(/client component/)
+    expect(fatal(clientComponent(`import { fetchWithTimeout } from "@/server/http"`))[0]).toMatch(/client component/)
     expect(fatal(clientComponent(`import { useCollection } from "@/lib/backend"`))).toEqual([])
     expect(fatal(clientComponent(`import { siteConfig } from "@/lib/site-config"`))).toEqual([])
     expect(fatal(component(`import { env } from "@/lib/env"`))).toEqual([])
@@ -567,6 +569,149 @@ describe("pricing", () => {
     })
     expect(styleText(file(""))).toMatch(/highlightLabel/)
     expect(style(file(`highlightLabel="Most popular"`))).toEqual([])
+  })
+})
+
+describe("imported names", () => {
+  const withComponent = {
+    plan,
+    existing: [{ path: "components/contact/contact-form.tsx", content: "export type ContactFormProps = {};\nexport function ContactForm() {}" }],
+  }
+
+  it("refuses a default import of a file without a default export", () => {
+    expect(fatal(page(`import HeroSplit from "@/components/sections/hero-split"`))).toEqual([
+      "@/components/sections/hero-split has no default export; import { HeroSplit } from it.",
+    ])
+    expect(fatal(page(`import Form from "@/components/contact/contact-form"`), withComponent)[0]).toMatch(
+      /no default export; import \{ ContactForm \}/,
+    )
+  })
+
+  it("refuses names a file doesn't export", () => {
+    expect(fatal(page(`import { CardBody } from "@/components/ui/card"`))[0]).toMatch(/has no export CardBody, so import one it has: Card, /)
+    expect(fatal(page(`import type { Image } from "@/components/sections/types"`))[0]).toMatch(/no export Image/)
+    expect(fatal(page(`import { ContactFrom } from "@/components/contact/contact-form"`), withComponent)[0]).toMatch(/no export ContactFrom/)
+    expect(fatal(page(`import { sitConfig } from "@/lib/site-config"`))[0]).toMatch(/no export sitConfig/)
+  })
+
+  it("passes names the file has", () => {
+    expect(fatal(page(`import { Card, CardTitle } from "@/components/ui/card"`))).toEqual([])
+    expect(fatal(page(`import * as Cards from "@/components/ui/card"`))).toEqual([])
+    expect(fatal(page(`import type { NavLink, SectionImage } from "@/components/sections/types"`))).toEqual([])
+    expect(fatal(page(`import { type ContactFormProps, ContactForm as Form } from "@/components/contact/contact-form"`), withComponent)).toEqual([])
+    expect(fatal(component(`import { siteConfig } from "@/lib/site-config"`))).toEqual([])
+  })
+
+  it("doesn't judge a file whose exports can't be told", () => {
+    const existing = [
+      { path: "components/contact/contact-form.tsx", content: `export * from "@/components/ui/card";` },
+      { path: "components/shared/broken.tsx", content: "export function (" },
+    ]
+    expect(fatal(page(`import { Anything } from "@/components/contact/contact-form"`), { plan, existing })).toEqual([])
+    expect(fatal(page(`import Broken from "@/components/shared/broken"`), { plan, existing })).toEqual([])
+  })
+
+  it("keeps SITE_TEMPLATE_EXPORTS equal to the template's files", () => {
+    const parsed: Record<string, string[]> = {}
+    for (const dir of ["components/ui", "components/sections"]) {
+      for (const name of readdirSync(`site-template/${dir}`)) {
+        const program = parse(readFileSync(`site-template/${dir}/${name}`, "utf8"), { sourceType: "module", plugins: ["typescript", "jsx"] })
+          .program
+        const names: string[] = []
+        for (const node of program.body) {
+          if (node.type === "ExportDefaultDeclaration") names.push("default")
+          if (node.type === "ExportAllDeclaration") names.push(`* from ${node.source.value}`)
+          if (node.type !== "ExportNamedDeclaration") continue
+          const declaration = node.declaration
+          if (declaration && "id" in declaration && declaration.id?.type === "Identifier") names.push(declaration.id.name)
+          if (declaration?.type === "VariableDeclaration") {
+            for (const declarator of declaration.declarations) if (declarator.id.type === "Identifier") names.push(declarator.id.name)
+          }
+          for (const specifier of node.specifiers) {
+            names.push(specifier.exported.type === "Identifier" ? specifier.exported.name : specifier.exported.value)
+          }
+        }
+        parsed[`${dir}/${name}`] = names.sort()
+      }
+    }
+    const listed = Object.fromEntries(Object.entries(SITE_TEMPLATE_EXPORTS).map(([path, names]) => [path, [...names].sort()]))
+    expect(listed).toEqual(parsed)
+  })
+})
+
+describe("page imports", () => {
+  const existing = [{ path: "app/(marketing)/services/page.tsx", content: goodMarketingPage.content }]
+
+  it("refuses importing a page", () => {
+    const checked = siteFileCheck(page(`import TreatmentsPage from "@/app/(marketing)/services/page"`), { plan, existing })
+    expect(checked.fatal).toEqual([])
+    expect(checked.style.join()).toMatch(/pages aren't shared/)
+  })
+
+  it("passes importing a component", () => {
+    const withComponent = [...existing, { path: "components/contact/contact-form.tsx", content: "export function ContactForm() {}" }]
+    expect(style(page(`import { ContactForm } from "@/components/contact/contact-form"`), { plan, existing: withComponent })).toEqual([])
+  })
+})
+
+describe("remote images beyond next/image's own check", () => {
+  it("checks a plain img and an unoptimized Image against the CSP's hosts", () => {
+    vi.stubEnv("IMAGEKIT_URL_ENDPOINT", "https://ik.imagekit.io/demo")
+    expect(styleText(page(`<img src="https://images.example.com/a.jpg" alt="A room" />`))).toMatch(/images\.example\.com/)
+    expect(styleText(page(`<Image unoptimized src="https://images.example.com/a.jpg" alt="A room" width={1} height={1} />`))).toMatch(
+      /images\.example\.com/,
+    )
+    expect(style(page(`<img src="https://ik.imagekit.io/demo/a.jpg" alt="A room" />`))).toEqual([])
+    expect(style(page(`<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="" />`))).toEqual([])
+  })
+
+  it("checks src only in objects passed as an image", () => {
+    const remote = "https://images.example.com/a.jpg"
+    expect(styleText(page(`<Gallery title="Rooms" images={[{ src: "${remote}", alt: "", width: 1, height: 1 }]} />`))).toMatch(/images\.example/)
+    expect(styleText(page(`<Team title="Us" members={[{ name: "A", role: "B", image: { src: "${remote}", alt: "", width: 1, height: 1 } }]} />`))).toMatch(
+      /images\.example/,
+    )
+    const typed = page("<p>x</p>").content.replace(
+      "export const metadata",
+      `const photo: SectionImage = { src: "${remote}", alt: "", width: 1, height: 1 };\n\nexport const metadata`,
+    )
+    expect(styleText({ path: "app/(marketing)/page.tsx", content: typed })).toMatch(/images\.example/)
+    const named = page(`<HeroSplit title="x" lede="y" primary={l} image={photo} />`).content.replace(
+      "export const metadata",
+      `const photo = { src: "${remote}", alt: "", width: 1, height: 1 };\n\nexport const metadata`,
+    )
+    expect(styleText({ path: "app/(marketing)/page.tsx", content: named })).toMatch(/images\.example/)
+    const other = page("<p>x</p>").content.replace("export const metadata", `const video = { src: "${remote}" };\n\nexport const metadata`)
+    expect(style({ path: "app/(marketing)/page.tsx", content: other })).toEqual([])
+  })
+})
+
+describe("class names as clsx keys", () => {
+  it("checks the keys of cn and clsx objects", () => {
+    expect(styleText(page(`<div className={cn("p-2", { "ml-2": active })} />`))).toMatch(/ms-2/)
+    expect(styleText(component(`const classes = clsx({ "bg-blue-500": loud })`))).toMatch(/bg-blue-500/)
+    expect(styleText(page(`<button type="button" className={cn({ "h-9": compact })}>x</button>`))).toMatch(/44 px/)
+  })
+
+  it("leaves cva's keys and ordinary objects alone", () => {
+    expect(style(page(`<div className={cn("p-2", { "ms-2": active })} />`))).toEqual([])
+    expect(style(component(`const v = cva("p-2", { variants: { tone: { "text-left": "p-1" } } })`))).toEqual([])
+    expect(style(component(`const labels = { "ml-2": "x" }`))).toEqual([])
+  })
+})
+
+describe("the sample site", () => {
+  it.each(["en", "ar"] as const)("passes every page and component (%s)", (locale) => {
+    const sample = samplePlan("Harbour Physio", { locale })
+    const features: Record<string, string> = { BookingForm: "booking", ContactForm: "contact" }
+    const samplePlanWithFeatures: SitePlan = {
+      ...sample,
+      components: sample.components.map((entry) => ({ ...entry, feature: features[entry.name] })),
+    }
+    const files = sampleSiteFiles("Harbour Physio", { locale })
+    const written = files.filter((file) => siteFileKind(file.path, samplePlanWithFeatures) !== null)
+    expect(written).toHaveLength(7)
+    for (const file of written) expect(siteFileProblems(file, { plan: samplePlanWithFeatures, existing: files }), file.path).toEqual([])
   })
 })
 
