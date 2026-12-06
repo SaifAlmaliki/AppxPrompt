@@ -24,6 +24,8 @@ export type SiteAgentState = {
   files: SiteFile[]
   /** The file a build step is writing, with its code streamed so far. */
   writing: (SiteWritingFile & { code: string }) | null
+  /** The file written last, kept on screen between files: as streamed, then as stored once its save lands. */
+  lastWritten: { path: string; code: string } | null
 }
 
 export type SiteAgentAction =
@@ -98,11 +100,27 @@ function withFiles(state: SiteAgentState, put: SiteFile[], removed: string[]): S
   const files = state.files.filter((file) => !gone.has(file.path)).map((file) => saved.get(file.path) ?? file)
   const kept = new Set(files.map((file) => file.path))
   for (const file of saved.values()) if (!kept.has(file.path)) files.push(file)
-  const pages = state.pages.some((p) => saved.has(p.filePath))
-    ? state.pages.map((p) => (saved.has(p.filePath) ? { ...p, code: saved.get(p.filePath)!.content } : p))
+  const pages = state.pages.some((p) => saved.has(p.filePath) || gone.has(p.filePath))
+    ? state.pages.map((p) =>
+        saved.has(p.filePath) ? { ...p, code: saved.get(p.filePath)!.content } : gone.has(p.filePath) ? { ...p, code: null } : p
+      )
     : state.pages
   const writing = state.writing && (saved.has(state.writing.path) || gone.has(state.writing.path)) ? null : state.writing
-  return { ...state, files, pages, writing }
+  return { ...state, files, pages, writing, lastWritten: lastWrittenAfter(state, writing !== state.writing, saved, gone) }
+}
+
+/** The last written file stays on screen once it's saved, now as stored, and goes when it's removed. */
+function lastWrittenAfter(
+  state: SiteAgentState,
+  writingEnded: boolean,
+  saved: Map<string, SiteFile>,
+  gone: Set<string>
+): SiteAgentState["lastWritten"] {
+  // A write whose save lands before its end becomes the last written file too.
+  const shown = writingEnded ? state.writing : state.lastWritten
+  if (!shown || gone.has(shown.path)) return null
+  const stored = saved.get(shown.path)
+  return stored ? { path: shown.path, code: stored.content } : state.lastWritten
 }
 
 function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
@@ -121,7 +139,7 @@ function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
       return { ...state, plan: event.plan }
     case "project-status":
       // Whatever the status, no write is still going: a failed delivery may lose the write's end.
-      return { ...state, status: event.status, writing: null }
+      return { ...state, status: event.status, writing: null, lastWritten: null }
     case "project-title":
       return { ...state, title: event.title }
     case "pages":
@@ -129,10 +147,14 @@ function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
     case "page":
       return { ...state, pages: state.pages.map((p) => (p.id === event.page.id ? event.page : p)) }
     case "site-writing":
-      if (!event.file) return state.writing ? { ...state, writing: null } : state
+      if (!event.file) {
+        if (!state.writing) return state
+        return { ...state, writing: null, lastWritten: { path: state.writing.path, code: state.writing.code } }
+      }
       return {
         ...state,
         writing: { ...event.file, code: "" },
+        lastWritten: null,
         // A page's code starts again, as a rewrite starts it over.
         pages: event.file.kind === "page" ? withPageCode(state.pages, event.file.streamId, () => "") : state.pages,
       }

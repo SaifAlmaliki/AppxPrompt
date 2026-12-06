@@ -6,6 +6,7 @@ import { ArrowDownIcon, Code2Icon } from "lucide-react"
 
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 import type { SiteFile } from "@/lib/generated-site/files"
+import type { SiteAgentState } from "@/lib/site-agent-state"
 import {
   activeCodePath,
   atBottom,
@@ -36,17 +37,17 @@ export function SiteCodeView({
   onSelect,
 }: {
   files: SiteFile[]
-  state: CodeFollowState
+  state: CodeFollowState & Pick<SiteAgentState, "lastWritten">
   selection: string | null
   onSelect(selection: string | null): void
 }) {
   const t = useTranslations("preview.code")
   const tSite = useTranslations("workspace.site.code")
-  const shown = codeViewFiles(files, state.writing)
+  const shown = codeViewFiles(files, state.writing ?? state.lastWritten)
   // Code deltas change the code, not the paths, so the tree is built again only when a file comes or goes.
   const pathsKey = shown.map((file) => file.path).join("\n")
   const tree = React.useMemo(() => (pathsKey ? buildFileTree(pathsKey.split("\n")) : []), [pathsKey])
-  const activePath = activeCodePath(shown, state, selection)
+  const activePath = activeCodePath(shown, state, selection, state.lastWritten)
   const active = shown.find((file) => file.path === activePath)
 
   if (!active) {

@@ -29,6 +29,7 @@ export function useSiteAgent(
     reasoning: "",
     error: null,
     writing: null,
+    lastWritten: null,
   })
   const busyRef = React.useRef(false)
   const openUpgrade = useUpgradeDialog()

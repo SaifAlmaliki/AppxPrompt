@@ -47,6 +47,27 @@ describe("following the file being written", () => {
     expect(activeCodePath([{ path: "a.tsx" }, { path: "b.tsx" }], ready, "b.tsx")).toBe("b.tsx")
     expect(activeCodePath([{ path: "a.tsx" }, { path: page.path }], building, null)).toBe(page.path)
     expect(activeCodePath([], ready, null)).toBeNull()
+    expect(activeCodePath([{ path: "a.tsx" }, { path: "b.tsx" }], ready, "gone.tsx", null)).toBe("a.tsx")
+  })
+
+  it("stays on the last written file between files", () => {
+    const files = [{ path: "a.tsx" }, { path: "b.tsx" }, { path: page.path }]
+    const between = { status: "building" as const, writing: null }
+    const last = { path: "b.tsx" }
+    expect(activeCodePath(files, between, null, last)).toBe("b.tsx")
+    // The person's pick and the file being written still come first.
+    expect(activeCodePath(files, between, "a.tsx", last)).toBe("a.tsx")
+    expect(activeCodePath(files, building, null, last)).toBe(page.path)
+    // A pick that's gone falls to what's being written, then the last written file.
+    expect(activeCodePath(files, building, "gone.tsx", last)).toBe(page.path)
+    expect(activeCodePath(files, between, "gone.tsx", last)).toBe("b.tsx")
+    // A last written file that's gone falls to the first.
+    expect(activeCodePath(files, between, null, { path: "gone.tsx" })).toBe("a.tsx")
+  })
+
+  it("shows the last written file's code until its save lands", () => {
+    expect(codeViewFiles([{ path: "b.tsx", content: "old" }], { path: "b.tsx", code: "streamed" })).toEqual([{ path: "b.tsx", code: "streamed" }])
+    expect(isWriting("b.tsx", { status: "building", writing: null })).toBe(false)
   })
 
   it("counts the last few pixels as the bottom", () => {

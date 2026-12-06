@@ -27,18 +27,28 @@ export function selectCodeFile(path: string, state: CodeFollowState): string | n
   return isWriting(path, state) ? null : path
 }
 
-/** The stored files, with the file being written shown as streamed so far (added if it's new). */
-export function codeViewFiles(files: SiteFile[], writing: SiteAgentState["writing"]): { path: string; code: string }[] {
+/**
+ * The stored files, with the file being written shown as streamed so far (added if it's new). The view passes the
+ * last written file when nothing is being written, so its streamed code stays until its save lands.
+ */
+export function codeViewFiles(files: SiteFile[], writing: { path: string; code: string } | null): { path: string; code: string }[] {
   const shown = files.map((file) => ({ path: file.path, code: writing?.path === file.path ? writing.code : file.content }))
   if (writing && !files.some((file) => file.path === writing.path)) shown.push({ path: writing.path, code: writing.code })
   return shown
 }
 
-/** The file to show: the followed one when it's there, else the first. */
-export function activeCodePath(files: { path: string }[], state: CodeFollowState, manualSelection: string | null): string | null {
-  const target = followTarget(state, manualSelection)
-  if (target !== null && files.some((file) => file.path === target)) return target
-  return files[0]?.path ?? null
+/**
+ * The file to show: the person's pick, else the file being written, else the last written file, each only while
+ * it's among the files; else the first. So between files the view stays on the one just written.
+ */
+export function activeCodePath(
+  files: { path: string }[],
+  state: CodeFollowState,
+  manualSelection: string | null,
+  lastWritten: { path: string } | null = null
+): string | null {
+  const candidates = [manualSelection, writingPath(state), lastWritten?.path ?? null]
+  return candidates.find((path) => path !== null && files.some((file) => file.path === path)) ?? files[0]?.path ?? null
 }
 
 /** Whether the content is scrolled to (or within a few pixels of) its end. */

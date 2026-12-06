@@ -20,6 +20,7 @@ const initial: SiteAgentState = {
   error: null,
   files: [],
   writing: null,
+  lastWritten: null,
 }
 
 function p(id: string): ProjectPage {
@@ -187,6 +188,36 @@ describe("siteAgentReducer, the file being written", () => {
     for (const status of ["building", "ready", "failed"] as const) {
       expect(siteAgentReducer(w, ev({ type: "project-status", status })).writing).toBeNull()
     }
+  })
+
+  it("keeps the last written file until the next write, through its save", () => {
+    const w = siteAgentReducer(withPages, ev({ type: "site-writing", file: form }))
+    const d = siteAgentReducer(w, ev({ type: "code-delta", screenId: form.streamId, delta: "streamed" }))
+    const ended = siteAgentReducer(d, ev({ type: "site-writing", file: null }))
+    expect(ended.writing).toBeNull()
+    expect(ended.lastWritten).toEqual({ path: form.path, code: "streamed" })
+    // Another file's save leaves it; its own save shows the stored code, on the same path.
+    const other = siteAgentReducer(ended, ev({ type: "site-files", put: [{ path: "lib/x.ts", content: "" }], removed: [] }))
+    expect(other.lastWritten).toBe(ended.lastWritten)
+    const saved = siteAgentReducer(ended, ev({ type: "site-files", put: [{ path: form.path, content: "stored" }], removed: [] }))
+    expect(saved.lastWritten).toEqual({ path: form.path, code: "stored" })
+    const next = siteAgentReducer(saved, ev({ type: "site-writing", file: homeFile }))
+    expect(next.lastWritten).toBeNull()
+    expect(next.writing).toEqual({ ...homeFile, code: "" })
+  })
+
+  it("drops the last written file when it's removed or the status changes", () => {
+    const ended = siteAgentReducer(siteAgentReducer(withPages, ev({ type: "site-writing", file: form })), ev({ type: "site-writing", file: null }))
+    expect(ended.lastWritten).not.toBeNull()
+    expect(siteAgentReducer(ended, ev({ type: "site-files", put: [], removed: [form.path] })).lastWritten).toBeNull()
+    expect(siteAgentReducer(ended, ev({ type: "project-status", status: "ready" })).lastWritten).toBeNull()
+  })
+
+  it("clears a removed page's code", () => {
+    const withCode = { ...withPages, pages: [p("home"), { ...p("book"), code: "book page" }] }
+    const removed = siteAgentReducer(withCode, ev({ type: "site-files", put: [], removed: ["app/(marketing)/book/page.tsx"] }))
+    expect(removed.pages[1].code).toBeNull()
+    expect(removed.pages[0]).toBe(withCode.pages[0])
   })
 
   it("clears the file being written when the stream ends", () => {
