@@ -58,6 +58,7 @@ export type ProjectSummary = {
   name: string
   description: string
   status: ProjectStatus
+  platform: ProjectPlatform
   isPublic: boolean
   /** Whether any screen has code to run. */
   hasPreview: boolean

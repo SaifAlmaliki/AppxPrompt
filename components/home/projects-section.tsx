@@ -7,7 +7,7 @@ import { Loader2Icon, PlusIcon, RotateCwIcon } from "lucide-react"
 
 import { useProjectPreview } from "@/hooks/use-project-preview"
 import { useAuth } from "@/lib/auth-client"
-import type { ProjectSummary } from "@/lib/projects"
+import { isWebPlatform, type ProjectSummary } from "@/lib/projects"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useUpgradeDialog } from "@/components/billing/upgrade-dialog"
@@ -85,7 +85,7 @@ function WorkspaceCard({
   onSetPublic: (isPublic: boolean) => void
 }) {
   const { ref, near, seen } = useNearScreen<HTMLElement>()
-  const state = useProjectPreview(project.id, seen && project.hasPreview)
+  const state = useProjectPreview(project.id, seen && project.hasPreview && !isWebPlatform(project.platform))
 
   return (
     <ProjectCard

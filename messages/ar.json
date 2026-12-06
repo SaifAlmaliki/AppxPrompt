@@ -149,7 +149,10 @@
       "edited": "آخر تعديل {time}",
       "noPreview": "سيظهر تطبيقك هنا بعد بنائه",
       "previewUnavailable": "المعاينة غير متاحة",
-      "preview": "معاينة {name}"
+      "preview": "معاينة {name}",
+      "website": "موقع ويب",
+      "mobileApp": "تطبيق جوال",
+      "noSitePreview": "يظهر موقعك هنا بعد بنائه"
     },
     "menu": {
       "actions": "إجراءات {name}",

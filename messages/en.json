@@ -149,7 +149,10 @@
       "edited": "Edited {time}",
       "noPreview": "Your app appears here once it's built",
       "previewUnavailable": "Preview unavailable",
-      "preview": "{name} preview"
+      "preview": "{name} preview",
+      "website": "Website",
+      "mobileApp": "Mobile app",
+      "noSitePreview": "Your website appears here once it's built"
     },
     "menu": {
       "actions": "Actions for {name}",

@@ -4,13 +4,14 @@ import * as React from "react"
 import { formatDistanceToNowStrict } from "date-fns"
 import { ar } from "date-fns/locale/ar"
 import { useLocale, useTranslations } from "next-intl"
-import { ClockIcon, GlobeIcon, ImageOffIcon, SparklesIcon } from "lucide-react"
+import { ClockIcon, GlobeIcon, ImageOffIcon, MonitorIcon, SmartphoneIcon, SparklesIcon } from "lucide-react"
 
 import { demoStorageId, type useProjectPreview } from "@/hooks/use-project-preview"
-import { STATUS_STYLES, type ProjectSummary } from "@/lib/projects"
+import { isWebPlatform, STATUS_STYLES, type ProjectSummary } from "@/lib/projects"
 import type { ElementEdits } from "@/lib/preview-protocol"
 import { cn } from "@/lib/utils"
 import { Skeleton } from "@/components/ui/skeleton"
+import { SiteCardFrame } from "@/components/home/site-card-frame"
 import { AppFrame } from "@/components/workspace/app-frame"
 
 const NO_EDITS: ElementEdits = {}
@@ -63,6 +64,7 @@ export const ProjectCard = React.forwardRef<
 >(function ProjectCard({ project, state, running, action, menu }, ref) {
   const t = useTranslations("projects")
   const locale = useLocale()
+  const isSite = isWebPlatform(project.platform)
 
   return (
     <article
@@ -76,10 +78,27 @@ export const ProjectCard = React.forwardRef<
           style={project.accentColor ? { backgroundColor: project.accentColor } : undefined}
         />
         <div aria-hidden className="absolute -bottom-12 -start-8 size-32 rounded-full bg-white/60 blur-xl" />
-        <div className="relative mt-7 aspect-[9/19] w-40 shrink-0 overflow-hidden rounded-[1.75rem] border-[5px] border-neutral-900 bg-white shadow-xl shadow-black/15 transition-transform duration-500 group-hover:-translate-y-2">
-          <CardScreen project={project} state={state} running={running} />
-        </div>
+        {isSite ? (
+          <SiteCardFrame name={project.name} initials={initials(project.name)} built={project.status === "ready"} />
+        ) : (
+          <div className="relative mt-7 aspect-[9/19] w-40 shrink-0 overflow-hidden rounded-[1.75rem] border-[5px] border-neutral-900 bg-white shadow-xl shadow-black/15 transition-transform duration-500 group-hover:-translate-y-2">
+            <CardScreen project={project} state={state} running={running} />
+          </div>
+        )}
         <div className="pointer-events-none absolute top-2.5 start-2.5 flex flex-col items-start gap-1">
+          <span className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-medium text-foreground/70 backdrop-blur-md">
+            {isSite ? (
+              <>
+                <MonitorIcon className="size-3" />
+                {t("card.website")}
+              </>
+            ) : (
+              <>
+                <SmartphoneIcon className="size-3" />
+                {t("card.mobileApp")}
+              </>
+            )}
+          </span>
           {project.isPublic && project.role === "owner" && (
             <span className="inline-flex items-center gap-1 rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-medium text-emerald-700 backdrop-blur-md">
               <GlobeIcon className="size-3" />
