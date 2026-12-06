@@ -14,6 +14,11 @@ export default defineConfig({
   test: {
     environment: "node",
     passWithNoTests: true,
-    exclude: [...configDefaults.exclude, "**/.next/**", "appx/**"],
+    exclude: [
+      ...configDefaults.exclude,
+      "**/.next/**",
+      "**/.next-*/**",
+      "appx/**",
+    ],
   },
 });

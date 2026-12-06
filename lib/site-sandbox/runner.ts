@@ -1,10 +1,14 @@
 // Where a website project's live preview runs: `next dev` in a disposable VM started from the template snapshot.
 // The Vercel Sandbox implementation lives in vercel-site-runner.ts, and anything else answers "unavailable".
 
-import type { SiteFile } from "@/lib/generated-site/files"
+import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
 import type { PlanId } from "@/lib/plans"
 import type { SitePreviewStatus } from "@/lib/site-preview-protocol"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
+
+export type SiteRequestInit = { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string }
+export type SiteResponse = { status: number; headers: Record<string, string>; body: string }
+export type SiteExecResult = { exitCode: number; stdout: string; stderr: string }
 
 export interface SiteRunner {
   /**
@@ -15,6 +19,48 @@ export interface SiteRunner {
   /** Writes the files into the running VM. False when no VM is running. */
   sync(projectId: string, files: SiteFile[]): Promise<boolean>
   stop(projectId: string): Promise<void>
+  /**
+   * The same VM for a build, charged to the project's build allowance instead of the preview one. Never waits for a
+   * start. "starting" also covers a lost claim, the platform ceiling and a backoff after a failed start; "unavailable"
+   * is the build allowance used up, `maxFailedStarts` failed starts in a row, or website projects off.
+   */
+  openForBuild(input: { projectId: string; userId: number }): Promise<"running" | "starting" | "unavailable">
+  /**
+   * Fetches a path of the running site as its owner sees it, without following redirects. Throws TypeError for a path
+   * that isn't a plain absolute path, and SiteNotRunningError without a running VM.
+   */
+  request(projectId: string, path: string, init?: SiteRequestInit): Promise<SiteResponse>
+  /**
+   * Runs one of SITE_EXEC_COMMANDS in the site folder and waits for it. Internal: only AppxPrompt's own code calls it,
+   * never the model. Throws TypeError for a command or args `checkSiteExec` refuses, and SiteNotRunningError without a VM.
+   */
+  exec(projectId: string, cmd: SiteExecCommand, args: string[], timeoutMs: number): Promise<SiteExecResult>
+}
+
+/**
+ * What `exec` may run. Not a sandbox: `node` runs anything. The arg checks catch our own mistakes.
+ * - `env` is only for `env KEY=VALUE… command…`, never bare `env` (it would print the process env), nor with flags.
+ * - `rm` only takes site file paths, or `-rf` on a `.next-*` build folder.
+ */
+export const SITE_EXEC_COMMANDS = [
+  "node",
+  "node_modules/.bin/biome",
+  "node_modules/.bin/tsc",
+  "node_modules/.bin/vitest",
+  "env",
+  "rm",
+  "tail",
+  "wc",
+] as const
+export type SiteExecCommand = (typeof SITE_EXEC_COMMANDS)[number]
+
+export const SITE_BUILD_LIMITS = { requestTimeoutMs: 30_000, maxBodyBytes: 200_000, maxOutputBytes: 64_000 }
+
+export class SiteNotRunningError extends Error {
+  constructor(message = "The project's VM isn't running.") {
+    super(message)
+    this.name = "SiteNotRunningError"
+  }
 }
 
 export const SITE_PREVIEW_LIMITS = {
@@ -35,14 +81,66 @@ export const SITE_PREVIEW_LIMITS = {
   healthRetryMs: 1_000,
 }
 
+/** Starts with exactly one `/`, with no backslash or control character, so it can only name a path on the VM's domain. */
+export function isSiteRequestPath(path: string): boolean {
+  return typeof path === "string" && /^\/(?!\/)/.test(path) && !/[\\\u0000-\u001f\u007f-\u009f]/.test(path)
+}
+
+const ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/
+/** What `env` may run after its assignments: the other commands, and `next build` for the gate's build step. */
+const ENV_COMMANDS: readonly string[] = [...SITE_EXEC_COMMANDS.filter((cmd) => cmd !== "env"), "node_modules/.bin/next"]
+/** A build folder of its own, such as `.next-build`: never `.next`, which the running next dev owns. */
+const DIST_DIR = /^\.next-[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+/** Throws TypeError for a command `exec` must not run. */
+export function checkSiteExec(cmd: string, args: string[]): void {
+  if (!(SITE_EXEC_COMMANDS as readonly string[]).includes(cmd)) throw new TypeError("exec can't run that command.")
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) throw new TypeError("exec takes a list of strings.")
+  if (cmd === "env") {
+    let i = 0
+    while (i < args.length && ENV_ASSIGNMENT.test(args[i])) i++
+    const command = args[i]
+    if (i === 0 || command === undefined || !ENV_COMMANDS.includes(command)) {
+      throw new TypeError("env only runs as `env KEY=VALUE… command…`.")
+    }
+    if (command !== "node_modules/.bin/next") checkSiteExec(command, args.slice(i + 1))
+  }
+  if (cmd === "rm") checkRm(args)
+}
+
+function checkRm(args: string[]) {
+  let recursive = false
+  let options = true
+  const paths: string[] = []
+  for (const arg of args) {
+    if (options && arg === "--") options = false
+    else if (options && arg.startsWith("-")) {
+      if (arg === "-r" || arg === "-rf" || arg === "-fr") recursive = true
+      else if (arg !== "-f") throw new TypeError("rm takes only -f, -r and -rf.")
+    } else paths.push(arg)
+  }
+  if (paths.length === 0) throw new TypeError("rm needs a path.")
+  for (const path of paths) {
+    const allowed = recursive ? DIST_DIR.test(path) : isSafeSitePath(path) || DIST_DIR.test(path)
+    if (!allowed) throw new TypeError("rm only removes the site's own files, or -rf a .next-* build folder.")
+  }
+}
+
 const disabledRunner: SiteRunner = {
   open: async () => ({ state: "unavailable" }),
   sync: async () => false,
   stop: async () => {},
+  openForBuild: async () => "unavailable",
+  request: async () => {
+    throw new SiteNotRunningError()
+  },
+  exec: async () => {
+    throw new SiteNotRunningError()
+  },
 }
 
 /** Builds the real runner on first use, so nothing from the SDK or the database loads until it is needed. */
-function lazySiteRunner(factory: () => Promise<SiteRunner>): SiteRunner {
+export function lazySiteRunner(factory: () => Promise<SiteRunner>): SiteRunner {
   let real: Promise<SiteRunner> | null = null
   const load = async () => {
     const attempt = (real ??= factory())
@@ -61,6 +159,9 @@ function lazySiteRunner(factory: () => Promise<SiteRunner>): SiteRunner {
     stop: async (projectId) => {
       await (await load())?.stop(projectId)
     },
+    openForBuild: async (input) => (await load())?.openForBuild(input) ?? "unavailable",
+    request: async (projectId, path, init) => (await load() ?? disabledRunner).request(projectId, path, init),
+    exec: async (projectId, cmd, args, timeoutMs) => (await load() ?? disabledRunner).exec(projectId, cmd, args, timeoutMs),
   }
 }
 

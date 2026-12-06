@@ -23,6 +23,8 @@ function readSiteHosts(): SiteHosts {
 const hosts = readSiteHosts();
 
 const nextConfig: NextConfig = {
+  // AppxPrompt's quality gate builds into .next-build, so it never touches the running next dev's .next.
+  distDir: process.env.APPX_DIST_DIR || ".next",
   allowedDevOrigins: ["127.0.0.1"],
   poweredByHeader: false,
   // The preview runs in AppxPrompt's frame; compile and runtime errors still show.

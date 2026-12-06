@@ -7,14 +7,30 @@ import { Readable } from "node:stream"
 import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
 import { PLANS, type PlanId } from "@/lib/plans"
 import type { SitePreviewStatus } from "@/lib/site-preview-protocol"
-import { SITE_PREVIEW_LIMITS, type SiteRunner } from "@/lib/site-sandbox/runner"
-import type { SiteSandboxState, SiteSandboxStore } from "@/lib/site-sandbox/state"
+import {
+  checkSiteExec,
+  isSiteRequestPath,
+  SITE_BUILD_LIMITS,
+  SITE_PREVIEW_LIMITS,
+  type SiteExecResult,
+  SiteNotRunningError,
+  type SiteRunner,
+} from "@/lib/site-sandbox/runner"
+import type { SiteSandboxState, SiteSandboxStore, SiteSessionCharge } from "@/lib/site-sandbox/state"
 import { createSitePreviewToken, siteInternalSecret, sitePreviewEnterUrl, sitePreviewSecret } from "@/lib/site-sandbox/token"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 const INTERNAL_HEADER = "x-appxprompt-internal"
+/** The cookie site-template/appx/preview-auth.ts reads. */
+const PREVIEW_COOKIE = "appx_preview"
 /** Where the snapshot has the template, in `site/`. File writes and the launcher's cwd are under it. */
 const SANDBOX_HOME = "/vercel/sandbox"
 const SITE_PREFIX = "site/"
+const SITE_DIR = `${SANDBOX_HOME}/site`
+/** Generated from AppxPrompt's settings at every start, over whatever copy the project has stored. */
+const SITE_HOSTS_PATH = "lib/site-hosts.json"
+/** The platform kills a command this long after exec's own timeout, in case the signal doesn't reach it. */
+const EXEC_KILL_GRACE_MS = 5_000
 /** A session ending this soon is treated as over. */
 const SOON_MS = 5_000
 const HEALTH_TIMEOUT_MS = 3_000
@@ -23,12 +39,27 @@ const SELFCHECK_TIMEOUT_MS = 10_000
 /** Room for the last health poll (a sleep and a probe) and the save after the self-check, before the start claim ends. */
 const CLAIM_MARGIN_MS = 10_000
 
+/** The launcher's run, which returns once it has started. */
+export type SiteDetachedRun = { cmd: string; args: string[]; cwd?: string; detached: true; stdin: Readable }
+/** A run `exec` waits for (the SDK's non-detached form). `timeoutMs` has the platform kill it. */
+export type SiteWaitedRun = {
+  cmd: string
+  args: string[]
+  cwd: string
+  env?: Record<string, string>
+  signal?: AbortSignal
+  timeoutMs?: number
+  detached?: false
+}
+export type SiteCommandResult = { exitCode: number; stdout(): Promise<string>; stderr(): Promise<string> }
+
 export type SiteSandboxHandle = {
   /** Stored in site_sandboxes.sandbox_id. */
   name: string
   domain(port: number): string
   writeFiles(files: { path: string; content: Buffer }[]): Promise<void>
-  runCommand(params: { cmd: string; args: string[]; cwd?: string; detached: true; stdin: Readable }): Promise<unknown>
+  runCommand(params: SiteDetachedRun): Promise<unknown>
+  runCommand(params: SiteWaitedRun): Promise<SiteCommandResult>
   extendTimeout(ms: number): Promise<void>
   stop(): Promise<void>
   delete(): Promise<void>
@@ -41,6 +72,12 @@ export type SiteRunnerDeps = {
   sdk: SiteSandboxSdk
   state: SiteSandboxStore
   files(projectId: string): Promise<SiteFile[]>
+  /** Stores files in the project's site_files, as putSiteFiles does. */
+  saveFiles(projectId: string, files: SiteFile[]): Promise<void>
+  /** The content of lib/site-hosts.json from AppxPrompt's settings now, written at every start. */
+  siteHosts(projectId: string): Promise<string>
+  /** The plan whose build allowance a build start or extension is counted against. */
+  userPlan(userId: number): Promise<PlanId>
   /** Sent to the VM on stdin only. */
   credentials(projectId: string): Promise<Record<string, string>>
   allowedHosts(projectId: string): Promise<string[]>
@@ -72,6 +109,35 @@ function siteWrites(files: SiteFile[]) {
     .map((file) => ({ path: `${SANDBOX_HOME}/${SITE_PREFIX}${file.path}`, content: Buffer.from(file.content) }))
 }
 
+/** The last `max` bytes of `text`, starting on a whole character. */
+function lastBytes(text: string, max: number) {
+  const bytes = Buffer.from(text)
+  if (bytes.length <= max) return text
+  let start = bytes.length - max
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++
+  return bytes.subarray(start).toString("utf8")
+}
+
+/** The first `max` bytes of a response body, ending on a whole character. Stops reading there. */
+async function readCapped(response: Response, max: number) {
+  if (!response.body) return ""
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  while (size < max) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    size += value.byteLength
+  }
+  if (size >= max) await reader.cancel().catch(() => {})
+  // `stream: true` holds back a character cut at the end instead of decoding it as U+FFFD.
+  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, max), { stream: true })
+}
+
+/** An allowance a session's time is taken from and given back to. */
+type Charge = { take(ms: number, day: string): Promise<boolean>; giveBack(ms: number, day: string): Promise<void> }
+
 export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
   const { sdk, state } = deps
   const sleep = deps.sleep ?? sleepFor
@@ -102,16 +168,58 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     }
   }
 
-  /** Gives `ms` back to both allowances. Best effort, and never below zero. */
-  async function refund(projectId: string, userId: number, ms: number, onDay: string) {
+  /**
+   * Gives `ms` back to the allowance that paid: the project's and the person's preview allowances, or the project's
+   * build allowance. Best effort, and never below zero.
+   */
+  async function refund(projectId: string, userId: number, ms: number, onDay: string, chargedTo: SiteSessionCharge = "preview") {
     if (ms <= 0) return
+    if (chargedTo === "build") {
+      await state.addBuildUsage(projectId, -ms, onDay).catch(() => {})
+      return
+    }
     await state.addProjectUsage(projectId, -ms, onDay).catch(() => {})
     await state.addUserUsage(userId, -ms, onDay).catch(() => {})
   }
 
-  /** Gives back the part of a session's charge that the VM never used, on the day the project's usage was counted. */
+  /** Gives back the part of a session's charge that the VM never used, on the day that allowance was counted. */
   async function refundUnused(projectId: string, st: SiteSandboxState) {
-    if (st.deadlineAt) await refund(projectId, st.userId, st.deadlineAt.getTime() - deps.now(), st.usageDay ?? day())
+    if (!st.deadlineAt) return
+    const chargedTo = st.chargedTo ?? "preview"
+    const onDay = (chargedTo === "build" ? st.buildUsageDay : st.usageDay) ?? day()
+    await refund(projectId, st.userId, st.deadlineAt.getTime() - deps.now(), onDay, chargedTo)
+  }
+
+  function previewCharge(projectId: string, userId: number, plan: PlanId): Charge {
+    const allowance = PLANS[plan].sitePreviewDailyMs
+    return {
+      async take(ms, onDay) {
+        if ((await state.addProjectUsage(projectId, ms, onDay)) > allowance.project) {
+          await state.addProjectUsage(projectId, -ms, onDay).catch(() => {})
+          return false
+        }
+        if ((await state.addUserUsage(userId, ms, onDay)) > allowance.user) {
+          await refund(projectId, userId, ms, onDay)
+          return false
+        }
+        return true
+      },
+      giveBack: (ms, onDay) => refund(projectId, userId, ms, onDay),
+    }
+  }
+
+  function buildCharge(projectId: string, userId: number): Charge {
+    return {
+      async take(ms, onDay) {
+        const allowance = PLANS[await deps.userPlan(userId)].siteBuildDailyMs
+        if ((await state.addBuildUsage(projectId, ms, onDay)) > allowance) {
+          await state.addBuildUsage(projectId, -ms, onDay).catch(() => {})
+          return false
+        }
+        return true
+      },
+      giveBack: (ms, onDay) => refund(projectId, userId, ms, onDay, "build"),
+    }
   }
 
   async function discard(name: string, handle?: SiteSandboxHandle) {
@@ -179,22 +287,31 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
   }
 
   /**
-   * Runs in the background holding the start claim `claim`, with a session already charged on `chargedOn`. Never throws.
-   * If the claim is gone by the end (it ran out and another start took over, `stop` ended it, or the project was
-   * deleted), the VM is discarded rather than saved.
+   * Runs in the background holding the start claim `claim`, with a session already charged to `chargedTo` on
+   * `chargedOn`. Never throws. If the claim is gone by the end (it ran out and another start took over, `stop` ended
+   * it, or the project was deleted), the VM is discarded rather than saved.
    */
-  async function start(projectId: string, userId: number, chargedOn: string, claim: Date) {
+  async function start(projectId: string, userId: number, chargedOn: string, claim: Date, chargedTo: SiteSessionCharge) {
     let handle: SiteSandboxHandle | null = null
     let startedAt = 0
     /** What the start was doing, logged when it fails: a fixed phrase, never a value. */
     let stage = "loading the site"
     let claimGone = false
     try {
-      const [files, credentials, hosts] = await Promise.all([
+      const [stored, credentials, hosts, siteHosts] = await Promise.all([
         deps.files(projectId),
         deps.credentials(projectId),
         deps.allowedHosts(projectId),
+        deps.siteHosts(projectId),
       ])
+      // The stored copy may come from older settings, and the site's CSP and image hosts are built from it.
+      const files = [...stored.filter((file) => file.path !== SITE_HOSTS_PATH), { path: SITE_HOSTS_PATH, content: siteHosts }]
+      if (stored.find((file) => file.path === SITE_HOSTS_PATH)?.content !== siteHosts) {
+        // The VM gets the fresh copy either way, so a failed save doesn't fail the start.
+        await deps
+          .saveFiles(projectId, [{ path: SITE_HOSTS_PATH, content: siteHosts }])
+          .catch(() => console.warn("[site-sandbox] saving the fresh site hosts failed"))
+      }
       const name = `site-${projectId.slice(0, 8)}-${deps.now().toString(36)}-${randomBytes(3).toString("hex")}`
       // The VM's timeout runs from its creation, so the session does too.
       startedAt = deps.now()
@@ -241,6 +358,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
         domain,
         sessionStartedAt: new Date(startedAt),
         deadlineAt: new Date(startedAt + sessionMs),
+        chargedTo,
       })
       if (!saved) {
         // Stop ended it, the project is gone, or another start took over: not the VM's failure.
@@ -260,7 +378,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
           await state.releaseClaim(projectId, claim).catch(() => {})
         }
       }
-      await refund(projectId, userId, sessionMs - used, chargedOn)
+      await refund(projectId, userId, sessionMs - used, chargedOn, chargedTo)
     }
   }
 
@@ -273,32 +391,26 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     return deps.now() < st.lastFailedAt.getTime() + backoff
   }
 
-  /** Extends a session that is about to end, when both allowances have room and the session stays under its maximum. */
-  async function extendIfNeeded(input: { projectId: string; userId: number; plan: PlanId }, running: Running) {
-    const { projectId, userId } = input
+  /**
+   * Extends a session that is about to end, when `charge` has room and the session stays under its maximum. `open`
+   * charges the preview allowances and `openForBuild` the build allowance, whichever paid for the session's start.
+   */
+  async function extendIfNeeded(projectId: string, running: Running, charge: Charge) {
     const now = deps.now()
     const deadline = running.deadlineAt.getTime()
     if (deadline - now >= SITE_PREVIEW_LIMITS.extendWhenMs) return
     const startedAt = running.sessionStartedAt?.getTime() ?? now
     if (deadline + extendByMs - startedAt > SITE_PREVIEW_LIMITS.maxSessionMs) return
-    const allowance = PLANS[input.plan].sitePreviewDailyMs
     const today = day()
     try {
-      if ((await state.addProjectUsage(projectId, extendByMs, today)) > allowance.project) {
-        await state.addProjectUsage(projectId, -extendByMs, today).catch(() => {})
-        return
-      }
-      if ((await state.addUserUsage(userId, extendByMs, today)) > allowance.user) {
-        await refund(projectId, userId, extendByMs, today)
-        return
-      }
+      if (!(await charge.take(extendByMs, today))) return
     } catch {
       return
     }
     const extended = new Date(deadline + extendByMs)
     // Only one of several opens near the deadline moves it, so only one extends and stays charged.
     if (!(await state.extendDeadline(projectId, running.sandboxId, running.deadlineAt, extended).catch(() => false))) {
-      await refund(projectId, userId, extendByMs, today)
+      await charge.giveBack(extendByMs, today)
       return
     }
     try {
@@ -306,7 +418,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
     } catch {
       // The platform refused (or the VM is gone): this session ends on time, and the next open starts another.
       await state.extendDeadline(projectId, running.sandboxId, extended, running.deadlineAt).catch(() => false)
-      await refund(projectId, userId, extendByMs, today)
+      await charge.giveBack(extendByMs, today)
     }
   }
 
@@ -333,7 +445,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
         const running = runningOf(current)
         if (current && running) {
           if (await runningHealthy(running.domain, projectId)) {
-            await extendIfNeeded(input, running)
+            await extendIfNeeded(projectId, running, previewCharge(projectId, userId, plan))
             return runningStatus(projectId, userId, running.domain)
           }
           await dropStale(projectId, current)
@@ -370,7 +482,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
           const userTotal = await state.addUserUsage(userId, sessionMs, today)
           charged.user = true
           if (userTotal <= allowance.user) {
-            inBackground(start(projectId, userId, today, claim))
+            inBackground(start(projectId, userId, today, claim, "preview"))
             return { state: "starting" }
           }
         }
@@ -410,6 +522,127 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
       if (await state.clearIfCurrent(projectId, st.sandboxId).catch(() => false)) await refundUnused(projectId, st)
       await discard(st.sandboxId)
     },
+
+    async openForBuild({ projectId, userId }) {
+      if (!webProjectsEnabled()) return "unavailable"
+      let claim: Date | null = null
+      let chargedOn: string | null = null
+      try {
+        const current = await state.get(projectId)
+        const running = runningOf(current)
+        if (current && running) {
+          if (await runningHealthy(running.domain, projectId)) {
+            await extendIfNeeded(projectId, running, buildCharge(projectId, userId))
+            return "running"
+          }
+          await dropStale(projectId, current)
+        } else if (current?.sandboxId) {
+          await dropStale(projectId, current)
+        }
+
+        // Only the owner's retry clears a streak. A backoff ends by itself, so the build waits it out.
+        if (current && current.failureCount >= SITE_PREVIEW_LIMITS.maxFailedStarts) return "unavailable"
+        if (backingOff(current)) return "starting"
+
+        const until = new Date(deps.now() + SITE_PREVIEW_LIMITS.startClaimMs)
+        if (!(await state.claimStart(projectId, userId, until))) return "starting"
+        claim = until
+        if (runningOf(await state.get(projectId))) {
+          await state.releaseClaim(projectId, claim)
+          return "running"
+        }
+        if ((await state.countRunning(new Date(deps.now()), projectId)) >= deps.maxRunning) {
+          await state.releaseClaim(projectId, claim)
+          return "starting"
+        }
+
+        const allowance = PLANS[await deps.userPlan(userId)].siteBuildDailyMs
+        const today = day()
+        const total = await state.addBuildUsage(projectId, sessionMs, today)
+        chargedOn = today
+        if (total > allowance) {
+          await state.addBuildUsage(projectId, -sessionMs, today).catch(() => {})
+          chargedOn = null
+          await state.releaseClaim(projectId, claim)
+          return "unavailable"
+        }
+        inBackground(start(projectId, userId, today, claim, "build"))
+        return "starting"
+      } catch {
+        console.warn("[site-sandbox] opening the VM for a build failed")
+        if (chargedOn) await state.addBuildUsage(projectId, -sessionMs, chargedOn).catch(() => {})
+        if (claim) await state.releaseClaim(projectId, claim).catch(() => {})
+        return "unavailable"
+      }
+    },
+
+    async request(projectId, path, init = {}) {
+      if (!isSiteRequestPath(path)) throw new TypeError("A site request path starts with one / and has no \\ or control characters.")
+      const st = await state.get(projectId)
+      const running = runningOf(st)
+      if (!st || !running) throw new SiteNotRunningError()
+      const headers: Record<string, string> = {}
+      for (const [name, value] of Object.entries(init.headers ?? {})) {
+        const lower = name.toLowerCase()
+        if (lower !== INTERNAL_HEADER && lower !== "cookie") headers[lower] = value
+      }
+      headers[INTERNAL_HEADER] = siteInternalSecret(projectId)
+      // As the owner, so owner-only pages render as they do for them.
+      headers.cookie = `${PREVIEW_COOKIE}=${createSitePreviewToken(projectId, st.userId, deps.now())}`
+      const response = await deps.fetch(`${running.domain}${path}`, {
+        method: init.method ?? "GET",
+        headers,
+        ...(init.body === undefined ? {} : { body: init.body }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(SITE_BUILD_LIMITS.requestTimeoutMs),
+      })
+      const body = await readCapped(response, SITE_BUILD_LIMITS.maxBodyBytes)
+      const answered: Record<string, string> = {}
+      response.headers.forEach((value, name) => {
+        answered[name.toLowerCase()] = value
+      })
+      return { status: response.status, headers: answered, body }
+    },
+
+    async exec(projectId, cmd, args, timeoutMs) {
+      // Checked and run as one copy, so what was checked is what runs.
+      const argv = [...args]
+      checkSiteExec(cmd, argv)
+      const running = runningOf(await state.get(projectId))
+      if (!running) throw new SiteNotRunningError()
+      let handle: SiteSandboxHandle
+      try {
+        handle = await sdk.get(running.sandboxId)
+      } catch {
+        throw new SiteNotRunningError()
+      }
+      const signal = AbortSignal.timeout(timeoutMs)
+      const timedOut: SiteExecResult = { exitCode: 124, stdout: "", stderr: `timed out after ${timeoutMs / 1000}s` }
+      const max = SITE_BUILD_LIMITS.maxOutputBytes
+      const run = (async (): Promise<SiteExecResult> => {
+        const result = await handle.runCommand({
+          cmd,
+          args: argv,
+          cwd: SITE_DIR,
+          signal,
+          timeoutMs: timeoutMs + EXEC_KILL_GRACE_MS,
+        })
+        const [stdout, stderr] = await Promise.all([result.stdout(), result.stderr()])
+        return { exitCode: result.exitCode, stdout: lastBytes(stdout, max), stderr: lastBytes(stderr, max) }
+      })()
+      // Settles once the timeout fires, even if the SDK never does.
+      const aborted = new Promise<null>((resolve) => {
+        if (signal.aborted) resolve(null)
+        else signal.addEventListener("abort", () => resolve(null), { once: true })
+      })
+      run.catch(() => {})
+      try {
+        return (await Promise.race([run, aborted])) ?? timedOut
+      } catch (error) {
+        if (signal.aborted) return timedOut
+        throw error
+      }
+    },
   }
 }
 
@@ -439,19 +672,24 @@ function maxRunningFromEnv() {
 export async function createProductionSiteRunner(): Promise<SiteRunner> {
   const snapshotId = process.env.SITE_TEMPLATE_SNAPSHOT_ID
   if (!snapshotId) throw new Error("SITE_TEMPLATE_SNAPSHOT_ID is not set")
-  const [{ Sandbox }, { dbSiteSandboxStore }, { listSiteFiles }, { after }] = await Promise.all([
-    import("@vercel/sandbox"),
-    import("@/lib/site-sandbox/state"),
-    import("@/lib/generated-site/store"),
-    import("next/server"),
-  ])
+  const [{ Sandbox }, { dbSiteSandboxStore }, { listSiteFiles, putSiteFiles }, { siteHostsFile }, { db, users }, { eq }, { after }] =
+    await Promise.all([
+      import("@vercel/sandbox"),
+      import("@/lib/site-sandbox/state"),
+      import("@/lib/generated-site/store"),
+      import("@/lib/generated-site/generate/server"),
+      import("@/db"),
+      import("drizzle-orm"),
+      import("next/server"),
+    ])
   const { VERCEL_TEAM_ID: teamId, VERCEL_PROJECT_ID: projectId, VERCEL_TOKEN: token } = process.env
   const auth = teamId && projectId && token ? { teamId, projectId, token } : {}
   const wrap = (sandbox: InstanceType<typeof Sandbox>): SiteSandboxHandle => ({
     name: sandbox.name,
     domain: (port) => sandbox.domain(port),
     writeFiles: (files) => sandbox.writeFiles(files),
-    runCommand: (params) => sandbox.runCommand(params),
+    runCommand: ((params: SiteDetachedRun | SiteWaitedRun) =>
+      params.detached ? sandbox.runCommand(params) : sandbox.runCommand(params)) as SiteSandboxHandle["runCommand"],
     extendTimeout: (ms) => sandbox.extendTimeout(ms),
     stop: async () => {
       await sandbox.stop()
@@ -466,6 +704,13 @@ export async function createProductionSiteRunner(): Promise<SiteRunner> {
     },
     state: dbSiteSandboxStore,
     files: listSiteFiles,
+    saveFiles: (id, files) => putSiteFiles(id, files),
+    // Phase 5 passes the plan's backend here.
+    siteHosts: async () => siteHostsFile(),
+    userPlan: async (userId) => {
+      const [row] = await db.select({ plan: users.plan }).from(users).where(eq(users.id, userId))
+      return row?.plan ?? "free"
+    },
     // Phase 5 wires siteRuntimeSecrets(projectId) in here.
     credentials: async () => ({}),
     allowedHosts: async () => siteAllowedHosts(),

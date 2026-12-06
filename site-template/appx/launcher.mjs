@@ -11,7 +11,7 @@ import net from "node:net"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { gateDecision, upstreamHeaders } from "./front-gate.mjs"
-import { childEnv, parseLaunchInput } from "./launch-config.mjs"
+import { childEnv, openDevLog, parseLaunchInput } from "./launch-config.mjs"
 
 const PROBE_URL = "https://example.com"
 const PROBE_TIMEOUT_MS = 5_000
@@ -205,10 +205,21 @@ async function main() {
     process.exit(1)
   })
 
+  // next dev's output goes to the launcher's own output and to the dev log, emptied at each start. It holds what next
+  // dev prints, never the env: neither next dev nor the launcher prints a value from it.
+  const devLog = openDevLog()
   const child = spawn(process.execPath, [NEXT_BIN, "dev", "-p", String(internalPort), "-H", INTERNAL_HOST], {
     cwd: SITE_DIR,
     env,
-    stdio: ["ignore", "inherit", "inherit"],
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  child.stdout.on("data", (/** @type {Buffer} */ chunk) => {
+    process.stdout.write(chunk)
+    devLog.write(chunk)
+  })
+  child.stderr.on("data", (/** @type {Buffer} */ chunk) => {
+    process.stderr.write(chunk)
+    devLog.write(chunk)
   })
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal))
   child.on("error", () => {

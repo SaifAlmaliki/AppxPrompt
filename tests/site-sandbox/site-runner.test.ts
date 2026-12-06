@@ -1,5 +1,6 @@
 import { Readable } from "node:stream"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { siteHostsFile } from "@/lib/generated-site/generate/server"
 import { getSiteRunner, SITE_PREVIEW_LIMITS } from "@/lib/site-sandbox/runner"
 import { siteInternalSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 import { siteAllowedHosts } from "@/lib/site-sandbox/vercel-site-runner"
@@ -136,6 +137,7 @@ describe("the VM's start", () => {
     expect(handle.writes.flat()).toEqual([
       { path: "/vercel/sandbox/site/app/page.tsx", content: "page" },
       { path: "/vercel/sandbox/site/components/hero.tsx", content: "hero" },
+      { path: "/vercel/sandbox/site/lib/site-hosts.json", content: siteHostsFile() },
     ])
     expect(handle.runArgs).toMatchObject({ cmd: "node", args: ["site/appx/launcher.mjs"], detached: true })
   })

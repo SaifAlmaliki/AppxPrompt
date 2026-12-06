@@ -1,7 +1,58 @@
-// Pure helpers for launcher.mjs: what the VM's one line of stdin may contain, and the env next dev gets.
-// Error messages name fields, never values.
+// Helpers for launcher.mjs: what the VM's one line of stdin may contain, the env next dev gets, and the log of
+// next dev's output. Error messages name fields, never values.
+
+import fs from "node:fs"
 
 const SECRET_NAME = /^[A-Z][A-Z0-9_]*$/
+
+/** next dev's stdout and stderr, which AppxPrompt's page check reads with `wc -c` and `tail -c`. */
+export const DEV_LOG_PATH = "/tmp/appx-dev.log"
+/** Past this the log starts over, so a long session can't fill the disk. */
+export const DEV_LOG_MAX_BYTES = 4_000_000
+
+/**
+ * Opens the dev log empty, for one start. Writes append, and one that would take it past `maxBytes` empties it first
+ * (keeping at most the last `maxBytes` of that write). Never throws: a log that can't be written is skipped.
+ * @param {string} [file]
+ * @param {number} [maxBytes]
+ */
+export function openDevLog(file = DEV_LOG_PATH, maxBytes = DEV_LOG_MAX_BYTES) {
+  /** @type {number | null} */
+  let fd = null
+  let size = 0
+  try {
+    fd = fs.openSync(file, "w")
+  } catch {
+    fd = null
+  }
+  return {
+    /** @param {string | Uint8Array} chunk */
+    write(chunk) {
+      if (fd === null) return
+      try {
+        let bytes = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+        if (bytes.length > maxBytes) bytes = bytes.subarray(bytes.length - maxBytes)
+        if (size + bytes.length > maxBytes) {
+          fs.ftruncateSync(fd, 0)
+          size = 0
+        }
+        fs.writeSync(fd, bytes, 0, bytes.length, size)
+        size += bytes.length
+      } catch {
+        // A full or missing /tmp never stops the preview.
+      }
+    },
+    close() {
+      if (fd === null) return
+      try {
+        fs.closeSync(fd)
+      } catch {
+        // Already closed.
+      }
+      fd = null
+    },
+  }
+}
 
 /** @param {unknown} value */
 const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value)

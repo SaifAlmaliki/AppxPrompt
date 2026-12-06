@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest"
-import { childEnv, parseLaunchInput } from "@/site-template/appx/launch-config.mjs"
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { afterEach, describe, expect, it } from "vitest"
+import { childEnv, DEV_LOG_MAX_BYTES, DEV_LOG_PATH, openDevLog, parseLaunchInput } from "@/site-template/appx/launch-config.mjs"
 
 const valid = {
   projectId: "11111111-1111-4111-8111-111111111111",
@@ -76,5 +79,53 @@ describe("childEnv", () => {
     expect(env.APPX_PREVIEW_SECRET).toBe("preview-secret")
     expect(env.PORT).toBe("3000")
     expect(env.NEXT_TELEMETRY_DISABLED).toBe("1")
+  })
+})
+
+describe("the dev log", () => {
+  const dirs: string[] = []
+  const tempLog = () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "appx-dev-log-"))
+    dirs.push(dir)
+    return path.join(dir, "appx-dev.log")
+  }
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("lives at /tmp/appx-dev.log and is capped at a few MB", () => {
+    expect(DEV_LOG_PATH).toBe("/tmp/appx-dev.log")
+    expect(DEV_LOG_MAX_BYTES).toBeGreaterThanOrEqual(1_000_000)
+    expect(DEV_LOG_MAX_BYTES).toBeLessThanOrEqual(8_000_000)
+  })
+
+  it("starts empty at each start and appends what it is given", () => {
+    const file = tempLog()
+    writeFileSync(file, "the last start's output\n")
+    const log = openDevLog(file)
+    expect(readFileSync(file, "utf8")).toBe("")
+    log.write(Buffer.from("compiled /\n"))
+    log.write("GET / 200\n")
+    expect(readFileSync(file, "utf8")).toBe("compiled /\nGET / 200\n")
+    log.close()
+  })
+
+  it("starts over instead of growing past its cap", () => {
+    const file = tempLog()
+    const log = openDevLog(file, 100)
+    for (let i = 0; i < 50; i++) {
+      log.write(`line ${String(i).padStart(3, "0")}\n`)
+      expect(statSync(file).size).toBeLessThanOrEqual(100)
+    }
+    expect(readFileSync(file, "utf8").endsWith("line 049\n")).toBe(true)
+    log.write("x".repeat(250))
+    expect(readFileSync(file, "utf8")).toBe("x".repeat(100))
+    log.close()
+  })
+
+  it("never throws when the log can't be written", () => {
+    const log = openDevLog(path.join(tempLog(), "missing-dir", "log"))
+    expect(() => log.write("anything")).not.toThrow()
+    expect(() => log.close()).not.toThrow()
   })
 })

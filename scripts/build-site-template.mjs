@@ -187,6 +187,16 @@ try {
   await run(sandbox, "npm", ["ci", "--no-audit", "--no-fund"])
   log("npm ci done")
 
+  // The site build's checks run these through SiteRunner.exec.
+  for (const bin of ["node_modules/.bin/biome", "node_modules/.bin/tsc", "node_modules/.bin/vitest"]) {
+    const version = (await (await run(sandbox, bin, ["--version"])).stdout()).trim()
+    log(`${bin} --version: ${version}`)
+    if (bin.endsWith("/tsc") && !/\b7\.\d+\.\d+/.test(version)) throw new Error("tsc is not 7.x.")
+  }
+  // Names only: what a command exec runs starts with.
+  const envNames = await run(sandbox, "node", ["-e", "console.log(Object.keys(process.env).sort().join(' '))"])
+  log(`a command's env names: ${(await envNames.stdout()).trim()}`)
+
   const project = "template"
   const internalSecret = randomBytes(24).toString("hex")
   const previewSecret = randomBytes(24).toString("hex")
@@ -207,6 +217,16 @@ try {
   if (page.status !== 200) throw new Error(`/ answered ${page.status}.`)
   log("/ answered 200; checking the gate")
   await checkGate(domain, internalSecret, previewSecret, project)
+
+  const devLog = (await (await run(sandbox, "wc", ["-c", "/tmp/appx-dev.log"])).stdout()).trim()
+  log(`dev log: ${devLog}`)
+  if (!/^[1-9]\d* /.test(devLog)) throw new Error("next dev's output did not reach /tmp/appx-dev.log.")
+  const readBack = JSON.parse(await (await run(sandbox, "node", ["appx/read-files.mjs", "app/(marketing)/page.tsx", "../package.json"])).stdout())
+  log(`read-files: ${Object.keys(readBack).join(", ")}`)
+  if (Object.keys(readBack).join() !== "app/(marketing)/page.tsx") throw new Error("appx/read-files.mjs did not read back only the home page.")
+  // A count, never a value: how many processes' env a command can read that holds the preview's internal secret.
+  const exposed = await run(sandbox, "sh", ["-c", "grep -l APPX_INTERNAL_SECRET /proc/[0-9]*/environ 2>/dev/null | wc -l"])
+  log(`processes whose env a command can read and that hold APPX_INTERNAL_SECRET: ${(await exposed.stdout()).trim()}`)
 
   await dev.kill("SIGTERM")
   await Promise.race([dev.wait(), sleep(15_000)])

@@ -17,7 +17,15 @@ export type SiteSandboxState = {
   /** Starts that failed in a row since the last one that worked. */
   failureCount: number
   lastFailedAt: Date | null
+  /** The UTC day `buildUsageMs` counts. Absent reads as none. */
+  buildUsageDay?: string | null
+  /** How long builds have kept the project's VM running on `buildUsageDay`. Absent reads as 0. */
+  buildUsageMs?: number
+  /** Which allowance paid for the current session, so its unused time goes back there. Absent reads as "preview". */
+  chargedTo?: SiteSessionCharge
 }
+
+export type SiteSessionCharge = "preview" | "build"
 
 export interface SiteSandboxStore {
   get(projectId: string): Promise<SiteSandboxState | null>
@@ -32,7 +40,7 @@ export interface SiteSandboxStore {
   saveStarted(
     projectId: string,
     claim: Date,
-    s: { sandboxId: string; domain: string; sessionStartedAt: Date; deadlineAt: Date },
+    s: { sandboxId: string; domain: string; sessionStartedAt: Date; deadlineAt: Date; chargedTo: SiteSessionCharge },
   ): Promise<boolean>
   /** Ends the claim `claim` as a failed start: clears it, counts one more failure and stamps `at`. Only while it is still `claim`. */
   failStart(projectId: string, claim: Date, at: Date): Promise<boolean>
@@ -48,6 +56,8 @@ export interface SiteSandboxStore {
    * for another day than the counted one changes nothing. Returns the counted total.
    */
   addProjectUsage(projectId: string, ms: number, day: string): Promise<number>
+  /** The same as `addProjectUsage`, for the project's build allowance. */
+  addBuildUsage(projectId: string, ms: number, day: string): Promise<number>
   /** The person's total across all their projects for `day`, never below zero. Returns it. */
   addUserUsage(userId: number, ms: number, day: string): Promise<number>
   /** Projects other than `exceptProjectId` with a VM whose session hasn't ended at `now`, or a start in flight. */
@@ -150,6 +160,33 @@ export const dbSiteSandboxStore: SiteSandboxStore = {
       .returning({ usageMs: siteSandboxes.usageMs })
     if (!row) throw new Error("The project has no site_sandboxes row to count usage on.")
     return row.usageMs
+  },
+
+  async addBuildUsage(projectId, ms, day) {
+    if (ms < 0) {
+      const [refunded] = await db
+        .update(siteSandboxes)
+        .set({ buildUsageMs: sql`greatest(0, ${siteSandboxes.buildUsageMs} + ${ms})` })
+        .where(and(eq(siteSandboxes.projectId, projectId), eq(siteSandboxes.buildUsageDay, day)))
+        .returning({ buildUsageMs: siteSandboxes.buildUsageMs })
+      if (refunded) return refunded.buildUsageMs
+      const [row] = await db
+        .select({ buildUsageMs: siteSandboxes.buildUsageMs })
+        .from(siteSandboxes)
+        .where(eq(siteSandboxes.projectId, projectId))
+      if (!row) throw new Error("The project has no site_sandboxes row to count build usage on.")
+      return row.buildUsageMs
+    }
+    const [row] = await db
+      .update(siteSandboxes)
+      .set({
+        buildUsageMs: sql`greatest(0, case when ${siteSandboxes.buildUsageDay} = ${day} then ${siteSandboxes.buildUsageMs} + ${ms} else ${ms} end)`,
+        buildUsageDay: day,
+      })
+      .where(eq(siteSandboxes.projectId, projectId))
+      .returning({ buildUsageMs: siteSandboxes.buildUsageMs })
+    if (!row) throw new Error("The project has no site_sandboxes row to count build usage on.")
+    return row.buildUsageMs
   },
 
   async addUserUsage(userId, ms, day) {
