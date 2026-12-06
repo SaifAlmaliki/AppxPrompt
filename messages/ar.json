@@ -1724,7 +1724,7 @@
     "updatingComponent": "جارٍ تحديث {name}…",
     "preparingChanges": "جارٍ تجهيز تعديلاتك…",
     "preparingBuild": "{count, plural, zero {جارٍ التجهيز لبناء {count, number, integer} شاشة…} one {جارٍ التجهيز لبناء شاشة واحدة…} two {جارٍ التجهيز لبناء شاشتين…} few {جارٍ التجهيز لبناء {count, number, integer} شاشات…} many {جارٍ التجهيز لبناء {count, number, integer} شاشة…} other {جارٍ التجهيز لبناء {count, number, integer} شاشة…}}",
-    "preparingSite": "جارٍ تجهيز {count, plural, one {صفحة واحدة} other {{count, number, integer} صفحات}} للبناء",
+    "preparingSite": "جارٍ تجهيز {count, plural, zero {{count, number, integer} صفحة} one {صفحة واحدة} two {صفحتين} few {{count, number, integer} صفحات} many {{count, number, integer} صفحة} other {{count, number, integer} صفحة}} للبناء…",
     "designingScreen": "جارٍ تصميم {name} ({position, number, integer} من {total, number, integer})…",
     "writingScreen": "جارٍ كتابة {name} ({position, number, integer} من {total, number, integer})…",
     "rewritingScreen": "جارٍ إعادة كتابة {name} ({position, number, integer} من {total, number, integer})…",
@@ -1737,7 +1737,7 @@
   "agentMessages": {
     "confirm": "تبدو الخطة جيدة، ابدأ البناء!",
     "onIt": "حاضر! سأبني {count, plural, zero {{count, number, integer} شاشة} one {شاشة واحدة} two {شاشتين} few {{count, number, integer} شاشات} many {{count, number, integer} شاشة} other {{count, number, integer} شاشة}} بالتتابع، بدءًا بشاشة \u2068{name}\u2069.",
-    "onItSite": "حاضر! سأبني {count, plural, one {صفحة واحدة} other {{count, number, integer} صفحات}} واحدة تلو الأخرى، بدءًا بـ{name}.",
+    "onItSite": "{count, plural, zero {حاضر! سأبني {count, number, integer} صفحة واحدة تلو الأخرى، بدءًا بصفحة \u2068{name}\u2069.} one {حاضر! سأبني صفحة \u2068{name}\u2069 الآن.} two {حاضر! سأبني صفحتين واحدة تلو الأخرى، بدءًا بصفحة \u2068{name}\u2069.} few {حاضر! سأبني {count, number, integer} صفحات واحدة تلو الأخرى، بدءًا بصفحة \u2068{name}\u2069.} many {حاضر! سأبني {count, number, integer} صفحة واحدة تلو الأخرى، بدءًا بصفحة \u2068{name}\u2069.} other {حاضر! سأبني {count, number, integer} صفحة واحدة تلو الأخرى، بدءًا بصفحة \u2068{name}\u2069.}}",
     "planStarting": "جارٍ بدء البناء الآن.",
     "changesStarting": "حاضر! أجري هذه التعديلات الآن.",
     "planProposed": "هذه هي الخطة. أكّدها لبدء البناء، أو أخبرني بما تريد تغييره.",

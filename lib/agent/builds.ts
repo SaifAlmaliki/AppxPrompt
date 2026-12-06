@@ -7,6 +7,7 @@ import { prepareScreens } from "@/lib/agent/builder"
 import { ensureSiteBuild } from "@/lib/agent/web/build-state"
 import { failWaitingSitePages, prepareSitePages, toProjectPage, type SitePageRow } from "@/lib/agent/web/pages-store"
 import { refundCharge, refundUnfinishedBuild, type BuildCharge } from "@/lib/billing/credits"
+import type { SiteFile } from "@/lib/generated-site/files"
 import { listSiteFiles } from "@/lib/generated-site/store"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { getJobRun, startJobRun } from "@/lib/jobs"
@@ -167,9 +168,8 @@ export async function startBuild(project: Project, plan: AppPlan | SitePlan, fir
   return build
 }
 
-/** A website's pages as the workspace shows them, each with its stored file's code, or null when it has none. */
-async function sitePagesWithCode(projectId: string, rows: SitePageRow[]): Promise<ProjectPage[]> {
-  const files = await listSiteFiles(projectId)
+/** A website's pages as the workspace shows them, each with its file's code among `files`, or null when it has none. */
+function sitePagesWithCode(rows: SitePageRow[], files: SiteFile[]): ProjectPage[] {
   const contentByPath = new Map(files.map((file) => [file.path, file.content]))
   return rows.map((row) => toProjectPage(row, contentByPath.get(pageFilePath(row)) ?? null))
 }
@@ -181,7 +181,7 @@ async function prepareSiteBuild(project: Project, plan: SitePlan, buildId: strin
   await ensureSiteBuild(buildId)
   await db.update(projects).set({ status: "building" }).where(eq(projects.id, project.id))
   log.emit({ type: "project-status", status: "building" })
-  log.emit({ type: "pages", pages: await sitePagesWithCode(project.id, rows) })
+  log.emit({ type: "pages", pages: sitePagesWithCode(rows, await listSiteFiles(project.id)) })
 }
 
 /**
@@ -228,7 +228,9 @@ export async function failBuild(buildId: string, reason: "buildStopped" | "build
     await db.update(projects).set({ status: "failed" }).where(eq(projects.id, build.projectId))
     await refundUnfinishedBuild(buildId).catch((error) => console.error(`Refunding build ${buildId} failed`, error))
 
-    for (const page of await sitePagesWithCode(build.projectId, stuckPages)) log.emit({ type: "page", page })
+    // The build ends either way, so a page whose code can't be read is sent without it.
+    const files = await listSiteFiles(build.projectId).catch(() => [])
+    for (const page of sitePagesWithCode(stuckPages, files)) log.emit({ type: "page", page })
     log.emit({ type: "status", label: null })
     log.emit({ type: "project-status", status: "failed" })
     log.emit({ type: "error", message })

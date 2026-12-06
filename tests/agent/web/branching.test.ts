@@ -302,10 +302,27 @@ describe("agent route", () => {
 describe("site build copy", () => {
   it("words the page count in both languages, with Western digits in Arabic", async () => {
     const { translatorFor } = await import("@/lib/i18n/server")
-    expect(translatorFor("en", "status")("preparingSite", { count: 1 })).toBe("Getting 1 page ready to build")
-    expect(translatorFor("en", "status")("preparingSite", { count: 3 })).toBe("Getting 3 pages ready to build")
-    expect(translatorFor("ar", "agentMessages")("onItSite", { count: 1, name: "Home" })).toContain("صفحة واحدة")
-    expect(translatorFor("ar", "agentMessages")("onItSite", { count: 3, name: "Home" })).toContain("3 صفحات")
+    const enStatus = translatorFor("en", "status")
+    const arStatus = translatorFor("ar", "status")
+    expect(enStatus("preparingSite", { count: 1 })).toBe("Getting 1 page ready to build…")
+    expect(enStatus("preparingSite", { count: 3 })).toBe("Getting 3 pages ready to build…")
+    expect(arStatus("preparingSite", { count: 1 })).toBe("جارٍ تجهيز صفحة واحدة للبناء…")
+    expect(arStatus("preparingSite", { count: 2 })).toBe("جارٍ تجهيز صفحتين للبناء…")
+    expect(arStatus("preparingSite", { count: 3 })).toBe("جارٍ تجهيز 3 صفحات للبناء…")
+    expect(arStatus("preparingSite", { count: 11 })).toBe("جارٍ تجهيز 11 صفحة للبناء…")
+  })
+
+  it("says a one-page build plainly and isolates the page name in Arabic", async () => {
+    const { translatorFor } = await import("@/lib/i18n/server")
+    const { isolate } = await import("@/lib/i18n/activity")
+    const en = translatorFor("en", "agentMessages")
+    const ar = translatorFor("ar", "agentMessages")
+    expect(en("onItSite", { count: 1, name: "Home" })).toBe("On it! I'll build Home now.")
+    expect(en("onItSite", { count: 3, name: "Home" })).toBe("On it! I'll build the 3 pages one at a time, starting with Home.")
+    expect(ar("onItSite", { count: 1, name: "Home" })).toBe(`حاضر! سأبني صفحة ${isolate("Home")} الآن.`)
+    expect(ar("onItSite", { count: 2, name: "Home" })).toBe(`حاضر! سأبني صفحتين واحدة تلو الأخرى، بدءًا بصفحة ${isolate("Home")}.`)
+    expect(ar("onItSite", { count: 3, name: "Home" })).toBe(`حاضر! سأبني 3 صفحات واحدة تلو الأخرى، بدءًا بصفحة ${isolate("Home")}.`)
+    expect(ar("onItSite", { count: 11, name: "Home" })).toBe(`حاضر! سأبني 11 صفحة واحدة تلو الأخرى، بدءًا بصفحة ${isolate("Home")}.`)
   })
 })
 
@@ -361,6 +378,26 @@ describe("startBuild and failBuild", () => {
       ["admin", "failed", null],
     ])
     expect(s.events.some((event) => event.type === "screen" || event.type === "server-route")).toBe(false)
+    expect(s.events.slice(-3)).toEqual([
+      { type: "project-status", status: "failed" },
+      { type: "error", message: expect.any(String) },
+      { type: "done" },
+    ])
+  })
+})
+
+describe("failBuild when the site's files can't be read", () => {
+  it("still fails the pages and ends the build, sending each page without code", async () => {
+    const [, services] = rowsFrom(sitePlanFixture(), PROJECT_ID)
+    s.rows.projects = [{ chatLanguage: "en", platform: "web" }]
+    vi.mocked(failWaitingSitePages).mockResolvedValueOnce([{ ...services, status: "failed" }])
+    vi.mocked(listSiteFiles).mockRejectedValueOnce(new Error("connection reset"))
+
+    await failBuild("b1")
+
+    const pageEvents = s.events.filter((event) => event.type === "page") as Extract<AgentEvent, { type: "page" }>[]
+    expect(pageEvents.map((event) => [event.page.id, event.page.status, event.page.code])).toEqual([["services", "failed", null]])
+    expect(s.updated).toContainEqual({ table: "projects", set: { status: "failed" } })
     expect(s.events.slice(-3)).toEqual([
       { type: "project-status", status: "failed" },
       { type: "error", message: expect.any(String) },
