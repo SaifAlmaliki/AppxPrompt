@@ -29,9 +29,15 @@ const editSchema = z.object({
   previous: z.string().max(MAX_FILE_BYTES * 4),
 })
 
+const resyncSchema = z.object({ path: z.string().min(1).max(200) })
+
+/** The key goes along as `reason`, so the editor can say what the owner can do about a refusal. */
 function error(key: ErrorKey, status: number, values?: ErrorValues) {
-  return errorResponse(key, status, {}, values)
+  return errorResponse(key, status, { reason: key }, values)
 }
+
+const isBusy = async (projectId: string, status: string | undefined) =>
+  status === "building" || Boolean(getRun(projectId)) || Boolean(await activeBuild(projectId))
 
 /** The plan's page or component at `path`, which are the only files a person edits by hand. */
 function editable(plan: SitePlan | null, path: string): boolean {
@@ -49,6 +55,28 @@ export async function GET(request: Request, { params }: Context) {
   const [file] = await readSiteFiles(owner.project.id, [path])
   if (!file) return error("siteFileNotEditable", 404)
   return NextResponse.json({ path: file.path, content: file.content }, { headers: { "cache-control": "no-store" } })
+}
+
+/**
+ * Writes an editable file into the preview again as stored, for when the preview didn't get a save or still runs
+ * older code. Formats nothing and changes nothing stored. Refused while the agent works, whose writes win.
+ */
+export async function POST(request: Request, { params }: Context) {
+  const { projectId } = await params
+  const owner = await requireSiteOwner(projectId)
+  if (owner instanceof Response) return owner
+  const { project } = owner
+  const parsed = resyncSchema.safeParse(await request.json().catch(() => null))
+  if (!parsed.success) return error("invalidRequest", 400)
+  const { path } = parsed.data
+  if (!editable(isSitePlan(project.plan) ? project.plan : null, path)) return error("siteFileNotEditable", 404)
+  if (await isBusy(project.id, project.status)) return error("agentBusyEdit", 409)
+  const [file] = await readSiteFiles(project.id, [path])
+  if (!file) return error("siteFileNotEditable", 404)
+  const synced = await getSiteRunner()
+    .sync(project.id, [file])
+    .catch(() => false)
+  return NextResponse.json({ synced }, { headers: { "cache-control": "no-store" } })
 }
 
 /**
@@ -82,8 +110,7 @@ async function saveFile(request: Request, { params }: Context) {
   const unparsed = siteParseProblem(code)
   if (unparsed) return error("editRejected", 422, { problem: unparsed })
 
-  const busy = async (status: string | undefined) =>
-    status === "building" || Boolean(getRun(project.id)) || Boolean(await activeBuild(project.id))
+  const busy = (status: string | undefined) => isBusy(project.id, status)
   if (await busy(project.status)) return error("agentBusyEdit", 409)
 
   // A planned file that was never written, or one that changed since the edit began, isn't worth formatting.

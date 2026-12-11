@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { AgentEvent } from "@/lib/agent-protocol"
+import { messageWithElement, type AgentEvent } from "@/lib/agent-protocol"
 import type { SitePlan } from "@/lib/site-protocol"
 
 const s = vi.hoisted(() => ({
@@ -196,6 +196,34 @@ describe("agent route", () => {
     await response.text()
     expect(runPlannerTurn).toHaveBeenCalledTimes(1)
     expect(runWebPlannerTurn).not.toHaveBeenCalled()
+  })
+
+  it("stores a web message with the element picked in the preview, as mobile does, and still drops a failure", async () => {
+    const element = { file: "app/(marketing)/page.tsx", line: 12, label: "Heading", screen: "Home", snippet: '<h1 className="text-5xl">Hi</h1>' }
+    s.rows.projects = [webProject()]
+    const failure = { path: "/api/x", status: 500, diagnostic: { ms: 1, fetches: [] } }
+    await (await agent({ action: "message", content: "Make this bigger", element, failure })).text()
+    const [stored] = inserts("messages") as { content: string }[]
+    expect(stored.content).toBe(messageWithElement("Make this bigger", element))
+    expect(stored.content).toMatch(/^<selected-element file="app\/\(marketing\)\/page\.tsx" line="12" label="Heading" screen="Home">\n/)
+    expect(stored.content).not.toContain("server-failure")
+    expect(runWebPlannerTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it("stores a mobile message with its element exactly as before", async () => {
+    const element = { file: "components/HomeScreen.tsx", line: 4, label: "Button", screen: "Home", snippet: "<Pressable />" }
+    s.rows.projects = [mobileProject()]
+    await (await agent({ action: "message", content: "Make it blue", element })).text()
+    const [stored] = inserts("messages") as { content: string }[]
+    expect(stored.content).toBe(messageWithElement("Make it blue", element))
+    expect(runPlannerTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it("stores a web message with a malformed element as the text alone", async () => {
+    s.rows.projects = [webProject()]
+    await (await agent({ action: "message", content: "Hello", element: { file: 3, line: "x" } })).text()
+    const [stored] = inserts("messages") as { content: string }[]
+    expect(stored.content).toBe("Hello")
   })
 
   it("confirms a site plan with the page wording", async () => {

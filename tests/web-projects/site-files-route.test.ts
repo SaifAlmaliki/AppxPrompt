@@ -31,7 +31,7 @@ vi.mock("@/db", () => ({
   },
 }))
 vi.mock("@/lib/i18n/server", () => ({
-  errorResponse: async (key: string, status: number, _extra?: object, values?: object) => Response.json({ key, values }, { status }),
+  errorResponse: async (key: string, status: number, extra?: object, values?: object) => Response.json({ key, values, ...extra }, { status }),
 }))
 vi.mock("@/lib/agent/runs", () => ({ getRun: () => mocks.run }))
 vi.mock("@/lib/agent/builds", () => ({ activeBuild: async () => mocks.build }))
@@ -46,7 +46,7 @@ vi.mock("@/lib/site-sandbox/runner", async (importOriginal) => ({
   getSiteRunner: () => ({ format: mocks.format, sync: mocks.sync }),
 }))
 
-import { GET, maxDuration, PUT } from "@/app/api/projects/[projectId]/site-files/route"
+import { GET, maxDuration, POST, PUT } from "@/app/api/projects/[projectId]/site-files/route"
 
 import { sitePlanFixture } from "../agent/web/fixtures"
 
@@ -274,6 +274,53 @@ describe("PUT site-files", () => {
   it("never blocks an owner's save over a style problem", async () => {
     const code = `export default function AboutPage() {\n  return <main><h1 className="text-[#ff0000] ml-4">About</h1></main>\n}\n`
     expect((await put({ path: ABOUT, code, previous: page("About") })).status).toBe(200)
+  })
+})
+
+describe("PUT site-files refusals", () => {
+  it("names each refusal's reason, so the editor can say what to do about it", async () => {
+    mocks.project!.status = "building"
+    expect((await expectError(await put({ path: ABOUT, code: page("A"), previous: page("About") }), 409, "agentBusyEdit")).reason).toBe("agentBusyEdit")
+    mocks.project!.status = "ready"
+    expect((await expectError(await put({ path: ABOUT, code: page("A"), previous: page("Old") }), 409, "fileChanged")).reason).toBe("fileChanged")
+    expect((await expectError(await put({ path: ABOUT, code: "export default function (", previous: page("About") }), 422, "editRejected")).reason).toBe("editRejected")
+    const big = `// ${"x".repeat(50_001)}\n`
+    expect((await expectError(await put({ path: ABOUT, code: big, previous: page("About") }), 400, "fileTooBigToSave")).reason).toBe("fileTooBigToSave")
+    mocks.format.mockResolvedValueOnce(null)
+    expect((await expectError(await put({ path: ABOUT, code: page("A"), previous: page("About") }), 503, "sitePreviewNeededToSave")).reason).toBe("sitePreviewNeededToSave")
+  })
+})
+
+describe("POST site-files (resync)", () => {
+  const resync = (body: unknown, projectId?: string) =>
+    POST(new Request("http://x/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), params(projectId))
+
+  it("writes the stored file into the preview again, formatting nothing", async () => {
+    const response = await resync({ path: ABOUT })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ synced: true })
+    expect(mocks.sync).toHaveBeenCalledWith(PROJECT, [{ path: ABOUT, content: page("About") }])
+    expect(mocks.format).not.toHaveBeenCalled()
+  })
+
+  it("says when the preview didn't take it", async () => {
+    mocks.sync.mockResolvedValueOnce(false)
+    expect(await (await resync({ path: ABOUT })).json()).toEqual({ synced: false })
+    mocks.sync.mockRejectedValueOnce(new Error("vm gone"))
+    expect(await (await resync({ path: ABOUT })).json()).toEqual({ synced: false })
+  })
+
+  it("refuses a file that isn't editable or stored, a bad body, a busy agent and someone who isn't the owner", async () => {
+    mocks.stored.set("lib/env.ts", "export const env = {}\n")
+    await expectError(await resync({ path: "lib/env.ts" }), 404, "siteFileNotEditable")
+    await expectError(await resync({ path: CARD }), 404, "siteFileNotEditable")
+    await expectError(await resync({ path: 3 }), 400, "invalidRequest")
+    mocks.run = { id: "run" }
+    await expectError(await resync({ path: ABOUT }), 409, "agentBusyEdit")
+    mocks.run = null
+    mocks.project = { id: PROJECT, userId: 8, platform: "web", status: "ready", plan: plan() }
+    await expectError(await resync({ path: ABOUT }), 404, "projectNotFound")
+    expect(mocks.sync).not.toHaveBeenCalled()
   })
 })
 

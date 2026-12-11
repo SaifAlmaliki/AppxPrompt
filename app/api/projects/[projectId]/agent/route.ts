@@ -81,8 +81,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
       if (cause instanceof PlanLimitError) return planLimitResponse(cause)
       throw cause
     }
-    // Picking an element and reporting a failed server call are mobile workspace features.
-    const element = web ? null : readElementContext(body.element)
+    // Both workspaces attach the element picked in their preview. Reporting a failed server call is a mobile feature.
+    const element = readElementContext(body.element)
     // From what the person wrote, before the element's code is added, which is Latin text of its own.
     const chatLanguage = detectChatLanguage(content, chatLocale(project))
     if (chatLanguage !== project.chatLanguage) {

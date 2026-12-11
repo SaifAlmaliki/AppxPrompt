@@ -57,6 +57,17 @@ const BUILDER_STRINGS = { SITE_COMPONENT_INSTRUCTIONS, SITE_PAGE_INSTRUCTIONS }
 describe("web planner instructions", () => {
   const text = webPlannerInstructions(state({ plan: null, account: { plan: "free", credits: 100 } }))
 
+  it("reads a picked element's block as the workspace's, as the mobile planner does, and its thread keeps it", async () => {
+    const { toInputItems } = await import("@/lib/agent/planner-run")
+    const { messageWithElement } = await import("@/lib/agent-protocol")
+    expect(text).toContain('`<selected-element file="..." line="..." label="..." screen="...">`')
+    expect(text).toContain("they didn't write it")
+    const content = messageWithElement("Make this bigger", { file: "app/(marketing)/page.tsx", line: 3, label: "Heading", screen: "Home", snippet: "<h1>Hi</h1>" })
+    const [item] = toInputItems([{ role: "user", content }]) as { role: string; content: unknown }[]
+    expect(item.role).toBe("user")
+    expect(JSON.stringify(item.content)).toContain('<selected-element file=\\"app/(marketing)/page.tsx\\" line=\\"3\\"')
+  })
+
   it("plays a web designer and Next.js engineer, never a mobile one", () => {
     expect(text).toMatch(/senior web designer and Next\.js engineer/)
     expect(text).not.toMatch(/React Native|Expo/)
