@@ -4,7 +4,7 @@
 import { Agent, assistant, run, user, type AgentInputItem } from "@openai/agents"
 import { z } from "zod"
 
-import { COMPONENT_NAME, DATA_FIELD_TYPES, type DataCollection } from "@/lib/agent-protocol"
+import { DATA_FIELD_TYPES, type DataCollection } from "@/lib/agent-protocol"
 import { BUILDER_MODEL } from "@/lib/agent/config"
 import { visibleCode } from "@/lib/agent/validate-screen"
 import {
@@ -17,10 +17,9 @@ import {
   siteFoundationPrompt,
   siteReviewPrompt,
 } from "@/lib/agent/web/instructions"
+import { siteComponentProblem } from "@/lib/agent/web/site-plan"
 import { siteFileCheck, type SiteFileContext, type SiteFileKind } from "@/lib/agent/web/validate-site-file"
-import { isSafeSitePath } from "@/lib/generated-site/files"
-import { checkSiteCollections, RESERVED_TYPE_NAMES, SitePlanError } from "@/lib/generated-site/generate/data"
-import { SECTION_LIBRARY, SITE_TEMPLATE_EXPORTS, UI_KIT } from "@/lib/generated-site/sections"
+import { checkSiteCollections, SitePlanError } from "@/lib/generated-site/generate/data"
 import { unstampText } from "@/lib/generated-site/stamp-marks"
 import { fillGeneratedImages, hasGeneratedImages } from "@/lib/imagekit"
 import { type PlannedPage, type SiteComponent, siteComponentPath, type SitePlan } from "@/lib/site-protocol"
@@ -70,7 +69,6 @@ const foundationSchema = z.object({
 })
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
-const FEATURE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
 /**
  * The mobile foundation's rules: identifier names, references only to the answer's own collections and string item
@@ -95,32 +93,18 @@ function toCollections(collections: z.infer<typeof foundationSchema>["collection
   }))
 }
 
-/** Names a component can't take: the template's sections, kit parts and their exports, and the types pages use. */
-const TAKEN_COMPONENT_NAMES: ReadonlySet<string> = new Set([
-  ...SECTION_LIBRARY.map((entry) => entry.name),
-  ...UI_KIT.map((entry) => entry.name),
-  ...Object.values(SITE_TEMPLATE_EXPORTS).flat(),
-  ...RESERVED_TYPE_NAMES,
-  "Link",
-])
-
 /** The usable components, in order: PascalCase, unique, a kebab-case feature ("shared" when none) and a purpose. Others are dropped. */
 function toComponents(components: unknown[], collections: DataCollection[]): SiteComponent[] {
-  // A page imports a record type and a component alike, so neither may have the other's name.
-  const recordTypes = new Set(collections.flatMap((collection) => [collection.typeName, `New${collection.typeName}`]))
   const kept: SiteComponent[] = []
   const paths = new Set<string>()
   for (const candidate of components) {
     if (kept.length === MAX_COMPONENTS) break
     if (!candidate || typeof candidate !== "object") continue
     const { name, feature = "shared", purpose } = candidate as Record<string, unknown>
-    if (typeof name !== "string" || !COMPONENT_NAME.test(name) || TAKEN_COMPONENT_NAMES.has(name) || recordTypes.has(name)) continue
-    if (typeof feature !== "string" || !FEATURE.test(feature)) continue
+    if (typeof name !== "string" || typeof feature !== "string" || siteComponentProblem({ name, feature }, collections)) continue
     if (typeof purpose !== "string" || !purpose.trim()) continue
     const component = { name, feature, purpose: purpose.trim() }
     const path = siteComponentPath(component)
-    // A "ui" or "sections" feature would land in the template's own folders.
-    if (!isSafeSitePath(path)) continue
     if (kept.some((other) => other.name === name) || paths.has(path)) continue
     paths.add(path)
     kept.push(component)

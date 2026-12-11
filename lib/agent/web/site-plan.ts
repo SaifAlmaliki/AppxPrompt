@@ -5,9 +5,13 @@ import { and, eq, sql } from "drizzle-orm"
 import { z } from "zod"
 
 import { db, projects } from "@/db"
+import { COMPONENT_NAME, type DataCollection } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
 import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/generated-site/directions"
+import { isSafeSitePath } from "@/lib/generated-site/files"
+import { RESERVED_TYPE_NAMES } from "@/lib/generated-site/generate/data"
 import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, type HeaderVariant } from "@/lib/generated-site/generate/shell"
+import { SECTION_LIBRARY, SITE_TEMPLATE_EXPORTS, UI_KIT } from "@/lib/generated-site/sections"
 import { isWebPlatform, MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
 import {
   isReservedPageSegment,
@@ -16,6 +20,8 @@ import {
   PAGE_KINDS,
   PAGE_PATH,
   type PlannedPage,
+  type SiteComponent,
+  siteComponentPath,
   type SiteContact,
   type SiteNavLink,
   type SiteNavigation,
@@ -260,6 +266,36 @@ export function normalizeSitePlan(input: SitePlanInput, opts: { maxPages: number
     serverRoutes: [],
     locale: opts.locale,
   }
+}
+
+/** A component's kebab-case feature folder, such as "booking". */
+const COMPONENT_FEATURE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+/** Names a component can't take: the template's sections, kit parts and their exports, and the types pages use. */
+const TAKEN_COMPONENT_NAMES: ReadonlySet<string> = new Set([
+  ...SECTION_LIBRARY.map((entry) => entry.name),
+  ...UI_KIT.map((entry) => entry.name),
+  ...Object.values(SITE_TEMPLATE_EXPORTS).flat(),
+  ...RESERVED_TYPE_NAMES,
+  "Link",
+])
+
+/**
+ * Why a site component can't be planned, or null: it needs a PascalCase name that no template part or record type
+ * has, and a kebab-case feature that keeps its file out of the template's own folders.
+ */
+export function siteComponentProblem(component: Pick<SiteComponent, "name" | "feature">, collections: DataCollection[]): string | null {
+  const { name, feature = "shared" } = component
+  if (!COMPONENT_NAME.test(name)) return `"${name}" isn't a component name. Use PascalCase, such as "RatingStars".`
+  // A page imports a record type and a component alike, so neither may have the other's name.
+  const recordTypes = collections.flatMap((collection) => [collection.typeName, `New${collection.typeName}`])
+  if (TAKEN_COMPONENT_NAMES.has(name) || recordTypes.includes(name)) {
+    return `"${name}" is already the name of a part of the site's template or of a record type. Pick another name.`
+  }
+  if (!COMPONENT_FEATURE.test(feature)) return `${name}'s feature "${feature}" isn't a kebab-case folder name, such as "booking" or "shared".`
+  // A "ui" or "sections" feature would land in the template's own folders.
+  if (!isSafeSitePath(siteComponentPath({ name, feature }))) return `${name}'s feature "${feature}" is one of the template's own folders. Use another.`
+  return null
 }
 
 /** The project name a plan gives its website: the site name, tidied to fit a project name. Null when it's empty. */

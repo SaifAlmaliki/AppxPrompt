@@ -1,5 +1,6 @@
-// The planner a website owner chats with: it interviews them, proposes and revises the site plan, confirms it and
-// switches the site's theme. Server only. The agent route calls it only for website projects.
+// The planner a website owner chats with: it interviews them, proposes and revises the site plan, confirms it,
+// plans changes to the built site and switches the site's theme. Server only. The agent route calls it only for
+// website projects.
 
 import { Agent, assistant, tool, user, type Tool } from "@openai/agents"
 import { and, eq } from "drizzle-orm"
@@ -12,16 +13,19 @@ import { firstPlanGate, MAX_INTERVIEW_REPLIES, MIN_INTERVIEW_REPLIES } from "@/l
 import { declinesInterview, leakedCallNudge, streamAgentRun, toInputItems } from "@/lib/agent/planner-run"
 import type { ProjectRun } from "@/lib/agent/runs"
 import { canRetry, OUT_OF_TIME, outOfTime, PLANNER_HARD_STOP_MS, turnReply } from "@/lib/agent/turn-budget"
+import { siteChangeRequestOf, siteChangesSchema } from "@/lib/agent/web/change-schema"
+import { planSiteChanges, type SiteChanges } from "@/lib/agent/web/changes"
 import { webPlannerInstructions, type WebPlannerState } from "@/lib/agent/web/instructions"
 import { sitePageCostRows } from "@/lib/agent/web/pages-store"
 import { normalizeSitePlan, sitePlanSchema, sitePlanTitle } from "@/lib/agent/web/site-plan"
 import { pageLimitMessage } from "@/lib/billing/credits"
 import { DESIGN_DIRECTIONS, DIRECTION_IDS } from "@/lib/generated-site/directions"
+import { readSiteFiles } from "@/lib/generated-site/store"
 import { saveSiteDesign } from "@/lib/generated-site/theme"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { buildCost, PLANS } from "@/lib/plans"
 import { isWebPlatform } from "@/lib/projects"
-import { isSitePlan, type SitePlan } from "@/lib/site-protocol"
+import { isSitePlan, pageFilePath, siteComponentPath, type SitePlan } from "@/lib/site-protocol"
 
 export type WebPlannerContext = WebPlannerState & {
   project: Project
@@ -32,8 +36,8 @@ export type WebPlannerContext = WebPlannerState & {
   /** The plan proposed during this turn, saved with the reply. */
   proposedPlan: SitePlan | null
   confirmed: boolean
-  /** Changing a built site arrives in Phase 4, so a turn never has changes. */
-  changes: null
+  /** The changes to the built site asked for during this turn, made right after the reply. */
+  changes: SiteChanges | null
   /** Assistant replies already saved in this chat, before this turn. */
   priorAssistantReplies: number
   /** The person's latest message, used to see if they want to skip the interview. */
@@ -72,7 +76,7 @@ const proposePlan = tool<typeof sitePlanSchema, WebPlannerContext>({
     const ctx = runContext!.context
     if (outOfTime(ctx)) return OUT_OF_TIME
     if (ctx.status === "building") return "The site is being built right now, so the plan can't change."
-    if (ctx.builtPages > 0) return "The site is already built. Changing it by chat arrives in a coming update."
+    if (ctx.builtPages > 0) return "The site is already built: use update_app to change it."
     const refusal = firstPlanGate({
       hasPlan: Boolean(ctx.plan),
       declined: declinesInterview(ctx.latestUserMessage),
@@ -172,6 +176,38 @@ const setTheme = tool<typeof themeSchema, WebPlannerContext>({
   },
 })
 
+const updateApp = tool<typeof siteChangesSchema, WebPlannerContext>({
+  name: "update_app",
+  description:
+    "Change the built site: add, edit, rename, move or remove pages, add or edit the site's own components, and change its header and footer links, its name and its contact details. Put everything the person's latest message asks for in one call, and nothing from earlier messages. For the theme or the design direction, use set_theme instead. The work starts right after your reply.",
+  parameters: siteChangesSchema,
+  async execute(input, runContext) {
+    const ctx = runContext!.context
+    if (outOfTime(ctx)) return OUT_OF_TIME
+    if (ctx.status === "building") return "The site is being built right now, so wait until it finishes."
+    if (!ctx.plan || ctx.builtPages === 0) return "No pages are built yet. Plan the site with propose_plan instead."
+    if (ctx.changes) return "The changes are already queued. Tell the person what's being done."
+
+    const { maxScreens } = PLANS[ctx.account.plan]
+    const pageCount = ctx.plan.pages.length + input.addPages.length - input.removePageIds.length
+    if (input.addPages.length > 0 && pageCount > maxScreens) {
+      return `Nothing changed: ${pageLimitReached(ctx)} Offer to fold this into an existing page, or to replace a page.`
+    }
+    const paths = [...ctx.plan.pages.map((page) => pageFilePath(page)), ...ctx.plan.components.map(siteComponentPath)]
+    const files = await readSiteFiles(ctx.projectId, paths)
+    const changes = planSiteChanges(ctx.plan, files, siteChangeRequestOf(input), maxScreens)
+    if (typeof changes === "string") return `Nothing changed: ${changes} Fix it and call update_app again.`
+    // The header, footer and site details are regenerated from the plan, so changing only them is free.
+    const free = changes.plan.pendingChanges === ctx.plan.pendingChanges
+    const missing = free ? null : creditsMissing(ctx, changes.plan)
+    if (missing) return `Nothing changed: ${missing}`
+    ctx.changes = changes
+    return free
+      ? "Queued. The header, footer and site details update right after your reply; no page is rebuilt."
+      : "Queued. The changes start right after your reply, so don't say they're finished yet."
+  },
+})
+
 const requestSchema = z.object({ request: z.string().describe("What the person asked for, in a sentence") })
 
 function notYet(name: string, description: string) {
@@ -185,11 +221,10 @@ function notYet(name: string, description: string) {
   })
 }
 
-const updateApp = notYet("update_app", "Change the built site.")
 const setupBackend = notYet("setup_backend", "Deploy the site's backend.")
 const requestBackend = notYet("request_backend", "Open the Connect Backend dialog for the owner.")
 
-/** The web planner's tools. Later phases replace the ones that answer WEB_NOT_YET. */
+/** The web planner's tools. Later phases replace the ones that answer WEB_NOT_YET: the backend's. */
 export function webPlannerTools(): Tool<WebPlannerContext>[] {
   return [proposePlan, confirmPlan, updateApp, setTheme, setupBackend, requestBackend]
 }
@@ -218,15 +253,16 @@ const TOOL_STATUS: Record<string, StatusKey> = {
 }
 
 /**
- * Answers the latest message of a website's chat: interviews, proposes or revises the site plan, confirms it, or
- * switches its theme. Streams everything to `run`, saves the reply, and says whether the build should start.
+ * Answers the latest message of a website's chat: interviews, proposes or revises the site plan, confirms it, plans
+ * changes to the built site, or switches its theme. Streams everything to `run`, saves the reply, and says whether
+ * the build should start and which changes to make.
  */
 export async function runWebPlannerTurn(
   projectRun: ProjectRun,
   project: Project,
   assetNames: string[],
   account: WebPlannerState["account"]
-): Promise<{ confirmed: boolean; plan: SitePlan | null; changes: null }> {
+): Promise<{ confirmed: boolean; plan: SitePlan | null; changes: SiteChanges | null }> {
   if (!isWebPlatform(project.platform)) throw new Error("The web planner only plans websites.")
   const turnStartedAt = Date.now()
   configureAgents()
@@ -291,7 +327,7 @@ export async function runWebPlannerTurn(
   // The route has already set the project's chat language to the language of this message.
   const fixed = translatorFor(locale, "agentMessages")
   const content = turnReply(
-    { stopped, text, failedCall, confirmed: context.confirmed, changes: false, proposedPlan: Boolean(context.proposedPlan) },
+    { stopped, text, failedCall, confirmed: context.confirmed, changes: Boolean(context.changes), proposedPlan: Boolean(context.proposedPlan) },
     {
       turnStopped: fixed("turnStopped"),
       noReply: fixed("noReply"),
@@ -307,5 +343,5 @@ export async function runWebPlannerTurn(
     .returning({ id: messages.id, role: messages.role, content: messages.content, plan: messages.sitePlan })
   projectRun.emit({ type: "site-message", message: saved })
 
-  return { confirmed: context.confirmed, plan: context.plan, changes: null }
+  return { confirmed: context.confirmed, plan: context.plan, changes: context.changes }
 }

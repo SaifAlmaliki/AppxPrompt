@@ -267,8 +267,8 @@ describe("webPlannerTools", () => {
     expect(names(webPlannerTools() as never)).toEqual(["propose_plan", "confirm_plan", "update_app", "set_theme", "setup_backend", "request_backend"])
   })
 
-  it("answers that update_app, setup_backend and request_backend aren't available for websites yet", async () => {
-    for (const name of ["update_app", "setup_backend", "request_backend"]) {
+  it("answers that setup_backend and request_backend aren't available for websites yet", async () => {
+    for (const name of ["setup_backend", "request_backend"]) {
       expect(await callTool(name, { request: "Add a blog" }, context().ctx)).toBe(
         "This isn't available for websites yet. Tell the person it arrives in a coming update."
       )
@@ -336,7 +336,7 @@ describe("propose_plan", () => {
 
   it("refuses once pages are built", async () => {
     const answer = await callTool("propose_plan", planInput(), context({ builtPages: 1 }).ctx)
-    expect(answer).toBe("The site is already built. Changing it by chat arrives in a coming update.")
+    expect(answer).toBe("The site is already built: use update_app to change it.")
     expect(mocks.saved).toEqual([])
   })
 

@@ -22,7 +22,7 @@ describe("build cost of a site plan", () => {
   })
 
   it("charges a round of changes", () => {
-    const edits = { ...plan, pendingChanges: { summary: "tweak" } }
+    const edits = { ...plan, pendingChanges: { edits: { home: "tweak" }, added: [], updated: ["home"], removed: [] } }
     expect(buildCostParts(edits, [{ slug: "home", code: "x" }, { slug: "book", code: "y" }])).toEqual({ screens: 0, serverRoutes: 0, edit: 5 })
   })
 })

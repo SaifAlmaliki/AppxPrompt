@@ -59,8 +59,18 @@ export type SiteBackend = AppBackend
 /** Placeholder until Phase 7 defines web server routes; `SitePlan.serverRoutes` is always [] before then. */
 export type SiteServerRoute = PlannedServerRoute
 
-/** Placeholder until Phase 4 defines the shape. */
-export type SitePendingChanges = Record<string, unknown>
+/** A round of chat changes to a built site, until it's done. */
+export type SitePendingChanges = {
+  /** What to change about each page that has code, by page id. */
+  edits: Record<string, string>
+  /** The site's own components to write or change, by name. */
+  components?: Record<string, { purpose: string; request: string }>
+  /** Components that couldn't be changed, which stay as they were. */
+  failed?: string[]
+  added: string[]
+  updated: string[]
+  removed: string[]
+}
 
 /** The build's whole-site steps that have finished: the generated foundation files and the site's shell. */
 export type SiteBuildSteps = { foundation: boolean; shell: boolean }

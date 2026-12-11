@@ -167,10 +167,13 @@ async function respond(run: ProjectRun, project: Project, user: SessionUser, t: 
     .from(projectAssets)
     .where(eq(projectAssets.projectId, project.id))
   const planner = isWebPlatform(project.platform) ? runWebPlannerTurn : runPlannerTurn
-  const { confirmed, plan, changes } = await planner(run, project, assets.map((a) => a.fileName), {
+  const turn = await planner(run, project, assets.map((a) => a.fileName), {
     plan: user.plan,
     credits: user.credits,
   })
+  const { confirmed, plan } = turn
+  // Saving a website's changes isn't wired in yet, so only an app's changes are made here.
+  const changes = turn.changes && "removedServices" in turn.changes ? turn.changes : null
   if (!changes && (!confirmed || !plan)) return
 
   // Paid for before anything changes, so a request that can't be paid for leaves the app as it was.
