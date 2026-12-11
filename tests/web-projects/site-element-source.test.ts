@@ -305,6 +305,19 @@ describe("copy in a section's lists", () => {
     expect(apply(before, { source: at, lists: { items: { 0: { question: "x" } } } })).toBe(before)
   })
 
+  it("reads and writes an array that only the type checker sees as typed", () => {
+    for (const wrap of ["X satisfies FaqItem[]", "X as const", "(X as const) satisfies readonly FaqItem[]", "X as FaqItem[]"]) {
+      const code = `<Faq title="Q" items={${wrap.replace("X", `[{ question: "Q1", answer: "A1" }]`)}} />`
+      const info = inspectSiteElement(code, at)
+      expect([wrap, info.lists, info.chatOnly]).toEqual([wrap, [{ prop: "items", editable: true, items: [{ index: 0, fields: [{ name: "question", value: "Q1" }, { name: "answer", value: "A1" }] }] }], []])
+      const edited = apply(code, { source: at, lists: { items: { 0: { answer: "B1" } } } })
+      expect(edited).toBe(code.replace(`answer: "A1"`, `answer: "B1"`))
+      expect(apply(code, { source: at, lists: { items: { 0: { question: "Q1", answer: "A1" } } } })).toBe(code)
+    }
+    // A cast of something that isn't an array literal is still the AI's.
+    expect(inspectSiteElement(`<Faq title="Q" items={faqs as FaqItem[]} />`, at)).toMatchObject({ lists: [], chatOnly: ["items"] })
+  })
+
   it("skips fields worked out in code, and notes them", () => {
     const code = `<Faq title="Q" items={[{ question, answer: t("a"), extra: "x" }, { question: \`Q \${n}\`, answer: "A" }]} />`
     const info = inspectSiteElement(code, at)

@@ -1068,7 +1068,8 @@
           "bio": "النبذة",
           "value": "القيمة"
         },
-        "item": "العنصر {n, number, integer}"
+        "item": "العنصر {n, number, integer}",
+        "listSummary": "{label} · {count, plural, zero {لا عناصر} one {عنصر واحد} two {عنصران} few {{count, number, integer} عناصر} many {{count, number, integer} عنصرًا} other {{count, number, integer} عنصر}}"
       }
     },
     "setUpBackendMessage": "ربطتُ حسابي في CloudHike. يُرجى إعداد الواجهة الخلفية لهذا التطبيق.",

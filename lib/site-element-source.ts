@@ -307,7 +307,9 @@ type ListSite = Omit<SiteComponentList, "items"> & {
  * to the AI. Null when it's not an array literal at all.
  */
 function listSite(prop: string, value: Node | null | undefined, fields: readonly string[]): ListSite | null {
-  const array = value?.type === "JSXExpressionContainer" ? value.expression : null
+  let array: Node | null = value?.type === "JSXExpressionContainer" ? value.expression : null
+  // `[…] as const` and `[…] satisfies FaqItem[]` are the same array to the site; only the type checker reads the rest.
+  while (array?.type === "TSAsExpression" || array?.type === "TSSatisfiesExpression") array = array.expression
   if (array?.type !== "ArrayExpression") return null
   const objects = array.elements as (Node | null)[]
   const plain = objects.every(

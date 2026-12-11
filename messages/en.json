@@ -1068,7 +1068,8 @@
           "bio": "Bio",
           "value": "Value"
         },
-        "item": "Item {n, number, integer}"
+        "item": "Item {n, number, integer}",
+        "listSummary": "{label} · {count, plural, one {{count, number, integer} item} other {{count, number, integer} items}}"
       }
     },
     "setUpBackendMessage": "I connected my CloudHike account. Please set up the backend for this app.",

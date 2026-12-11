@@ -12,6 +12,7 @@ import {
   ArrowUpIcon,
   BoxIcon,
   CheckIcon,
+  ChevronDownIcon,
   HeadingIcon,
   ImageIcon,
   LayoutTemplateIcon,
@@ -37,6 +38,7 @@ import type { SiteComponentList, SiteComponentProp } from "@/lib/site-element-so
 import type { SitePlan } from "@/lib/site-protocol"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 
@@ -115,6 +117,8 @@ const PROP_KEYS: Record<string, PropKey> = {
 
 /** A list item's fields that hold sentences rather than a few words, so they get room to wrap. */
 const LONG_FIELDS: ReadonlySet<string> = new Set(["answer", "description", "text", "quote", "bio"])
+/** A list with more items than this starts closed. */
+const LIST_OPEN_UP_TO = 5
 
 /** A prop's name as words, for one without a label of its own: "ctaLabel" is "Cta label". */
 function propWords(name: string) {
@@ -255,32 +259,38 @@ function ListFields({
   const t = useTranslations("workspace.site.editor")
   const items = list.items.filter((item) => item.fields.length > 0)
   if (items.length === 0) return null
+  // A long list starts closed, so the panel doesn't open onto a wall of fields. Closed, it keeps what's typed.
   return (
-    <div className="space-y-2">
-      <h3 className="text-xs font-medium text-foreground">{label(list.prop)}</h3>
-      {items.map((item) => {
-        const itemLabel = t("item", { n: item.index + 1 })
-        return (
-          <div key={item.index} role="group" aria-label={itemLabel} className="space-y-2 rounded-lg border border-border/60 p-2">
-            <p aria-hidden className="text-[11px] font-medium text-muted-foreground">
-              {itemLabel}
-            </p>
-            {item.fields.map((field) => (
-              <TextField
-                key={field.name}
-                id={`${idPrefix}-${item.index}-${field.name}`}
-                label={label(field.name)}
-                // From what's stored, so the field doesn't change kind while it's typed in.
-                multiline={field.value.length > 80 || LONG_FIELDS.has(field.name)}
-                value={edits?.[item.index]?.[field.name] ?? field.value}
-                disabled={disabled}
-                onChange={(value) => onChange(item.index, field.name, value)}
-              />
-            ))}
-          </div>
-        )
-      })}
-    </div>
+    <Collapsible defaultOpen={items.length <= LIST_OPEN_UP_TO}>
+      <CollapsibleTrigger className="group flex w-full items-center justify-between gap-2 rounded-lg py-1 text-start text-xs font-medium text-foreground hover:text-violet-700">
+        {t("listSummary", { label: label(list.prop), count: items.length })}
+        <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-180" />
+      </CollapsibleTrigger>
+      <CollapsibleContent keepMounted className="space-y-2 pt-1">
+        {items.map((item) => {
+          const itemLabel = t("item", { n: item.index + 1 })
+          return (
+            <div key={item.index} role="group" aria-label={itemLabel} className="space-y-2 rounded-lg border border-border/60 p-2">
+              <p aria-hidden className="text-[11px] font-medium text-muted-foreground">
+                {itemLabel}
+              </p>
+              {item.fields.map((field) => (
+                <TextField
+                  key={field.name}
+                  id={`${idPrefix}-${item.index}-${field.name}`}
+                  label={label(field.name)}
+                  // From what's stored, so the field doesn't change kind while it's typed in.
+                  multiline={field.value.length > 80 || LONG_FIELDS.has(field.name)}
+                  value={edits?.[item.index]?.[field.name] ?? field.value}
+                  disabled={disabled}
+                  onChange={(value) => onChange(item.index, field.name, value)}
+                />
+              ))}
+            </div>
+          )
+        })}
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
@@ -788,18 +798,6 @@ export function SiteElementEditor({
               />
             )}
 
-            {lists.map((list) => (
-              <ListFields
-                key={list.prop}
-                idPrefix={`${baseId}-list-${list.prop}`}
-                list={list}
-                edits={selectedEdit?.lists?.[list.prop]}
-                label={propLabel}
-                disabled={disabled}
-                onChange={(index, field, value) => editor.updateSelected({ lists: { [list.prop]: { [index]: { [field]: value } } } })}
-              />
-            ))}
-
             {(chatOnly.length > 0 || info.spread) && (
               <Note>
                 {info.spread && t("notes.spread")} {chatOnly.length > 0 && t("notes.chatOnly", { names: chatOnly.map(propLabel).join(", ") })}
@@ -838,6 +836,18 @@ export function SiteElementEditor({
               ) : (
                 <Note>{t("notes.classesFromCode")}</Note>
               ))}
+
+            {lists.map((list) => (
+              <ListFields
+                key={list.prop}
+                idPrefix={`${baseId}-list-${list.prop}`}
+                list={list}
+                edits={selectedEdit?.lists?.[list.prop]}
+                label={propLabel}
+                disabled={disabled}
+                onChange={(index, field, value) => editor.updateSelected({ lists: { [list.prop]: { [index]: { [field]: value } } } })}
+              />
+            ))}
           </div>
         )}
       </div>

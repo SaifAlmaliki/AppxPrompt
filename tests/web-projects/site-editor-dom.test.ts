@@ -213,6 +213,68 @@ describe("SiteElementEditor", () => {
     expect(listField(container, "Item 1", "Answer").value).toBe("A1")
   })
 
+  it("puts each list after the spacing and colours, in a disclosure that starts open for 5 items or fewer", async () => {
+    const { container, render } = mount()
+    const faqWith = (count: number) =>
+      fakeEditor({
+        selection: {
+          ...fakeEditor().selection!,
+          source: FAQ_SOURCE,
+          tag: "Faq",
+          kind: "container",
+          info: {
+            editable: true,
+            text: null,
+            classes: { editable: true, current: {}, responsive: [] },
+            componentName: "Faq",
+            props: [],
+            spread: false,
+            chatOnly: [],
+            lists: [
+              {
+                prop: "items",
+                editable: true,
+                items: Array.from({ length: count }, (_, index) => ({ index, fields: [{ name: "question", value: `Q${index + 1}` }] })),
+              },
+            ],
+          },
+        },
+      })
+    const trigger = () => [...container.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Items · "))!
+
+    await render(editorOf(faqWith(5)))
+    expect(trigger().textContent).toBe("Items · 5 items")
+    expect(trigger().getAttribute("aria-expanded")).toBe("true")
+    // After every class control.
+    const lastControl = [...container.querySelectorAll('select, [role="radiogroup"]')].at(-1)!
+    const firstItem = container.querySelector('[role="group"]')!
+    expect(lastControl.compareDocumentPosition(trigger()) & win.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(trigger().compareDocumentPosition(firstItem) & win.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    container.innerHTML = ""
+    const { container: second, render: renderSecond } = mount()
+    await renderSecond(editorOf(faqWith(6)))
+    const closed = [...second.querySelectorAll("button")].find((button) => button.textContent?.startsWith("Items · "))!
+    expect(closed.textContent).toBe("Items · 6 items")
+    expect(closed.getAttribute("aria-expanded")).toBe("false")
+    await act(() => closed.click())
+    expect(closed.getAttribute("aria-expanded")).toBe("true")
+    expect(listField(second, "Item 6", "Question").value).toBe("Q6")
+  })
+
+  it("counts a list's items in words in English and Arabic, with Western digits", async () => {
+    const { createTranslator } = await import("use-intl")
+    const ar = (await import("@/messages/ar.json")).default
+    const { formats } = await import("@/i18n/formats")
+    const summary = (locale: "en" | "ar", count: number) =>
+      createTranslator({ locale, messages: (locale === "ar" ? ar : messages) as never, formats: formats as never, namespace: "workspace.site.editor" as never })(
+        "listSummary" as never,
+        { label: "X", count } as never,
+      )
+    expect([1, 2, 6].map((count) => summary("en", count))).toEqual(["X · 1 item", "X · 2 items", "X · 6 items"])
+    expect([1, 2, 3, 11, 100].map((count) => summary("ar", count))).toEqual(["X · عنصر واحد", "X · عنصران", "X · 3 عناصر", "X · 11 عنصرًا", "X · 100 عنصر"])
+  })
+
   it("says what a changed page or a refused edit does to unsaved changes", async () => {
     const { container, render } = mount()
     await render(editorOf(fakeEditor({ saveError: "This page changed since you started editing. Getting the latest version drops the changes you haven't saved.", saveFailure: "changed" })))
