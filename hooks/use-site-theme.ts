@@ -10,7 +10,7 @@ import { frameOriginOf } from "@/lib/site-inspector-protocol"
 import { isSitePlan } from "@/lib/site-protocol"
 import { SiteThemeFrames, siteThemePreview, type SiteThemePreview } from "@/lib/site-theme-frames"
 
-type Agent = Pick<ReturnType<typeof useSiteAgent>, "plan" | "status" | "apply">
+type Agent = Pick<ReturnType<typeof useSiteAgent>, "plan" | "status" | "busy" | "apply">
 
 /** The theme the server has, and what the frames showed for it: null when they show the site's own stylesheet. */
 type Saved = { direction: string; themeId: string; preview: SiteThemePreview | null }
@@ -22,7 +22,9 @@ type Saved = { direction: string; themeId: string; preview: SiteThemePreview | n
  */
 export function useSiteTheme(projectId: string, agent: Agent, enabled: boolean) {
   const t = useTranslations("workspace.site.themeSwitcher")
-  const { plan, status, apply } = agent
+  const { plan, status, busy, apply } = agent
+  // While the agent works on the site, which may switch its theme or write its files itself.
+  const disabled = busy || status === "building"
   const design = plan ? normalizeSiteDesign(plan.design) : null
   const [frames] = React.useState(() => new SiteThemeFrames())
   // The theme picked but not saved yet; null shows the plan's.
@@ -32,8 +34,10 @@ export function useSiteTheme(projectId: string, agent: Agent, enabled: boolean) 
   const wanted = React.useRef<string | null>(null)
   const saving = React.useRef(false)
   const planRef = React.useRef(plan)
+  const disabledRef = React.useRef(disabled)
   React.useEffect(() => {
     planRef.current = plan
+    disabledRef.current = disabled
   })
 
   React.useEffect(() => {
@@ -112,7 +116,7 @@ export function useSiteTheme(projectId: string, agent: Agent, enabled: boolean) 
   const change = React.useCallback(
     (next: string) => {
       const current = planRef.current
-      if (!enabled || !current) return
+      if (!enabled || !current || disabledRef.current) return
       const { direction: currentDirection } = normalizeSiteDesign(current.design)
       if (!DESIGN_DIRECTIONS[currentDirection].themes.some((theme) => theme.id === next)) return
       if (next === (wanted.current ?? saved.current?.themeId)) return
@@ -129,7 +133,7 @@ export function useSiteTheme(projectId: string, agent: Agent, enabled: boolean) 
     frames: enabled ? frames : null,
     direction: design ? (DESIGN_DIRECTIONS[design.direction] as DesignDirection) : null,
     themeId: chosen ?? design?.themeId ?? null,
-    disabled: status === "building",
+    disabled,
     change,
   }
 }

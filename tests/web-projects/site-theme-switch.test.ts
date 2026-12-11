@@ -171,10 +171,10 @@ function savedResponse(plan: SitePlan, themeId: string) {
   return Response.json({ ok: true, plan: next, files: [{ path: "app/globals.css", content: `/* ${themeId} */` }], synced: true })
 }
 
-function renderHook(plan: SitePlan) {
+function renderHook(plan: SitePlan, busy = false) {
   const apply = vi.fn()
   const result: { current: ReturnType<typeof useSiteTheme> | null } = { current: null }
-  const agent = { plan, status: "ready" as const, apply }
+  const agent = { plan, status: "ready" as const, busy, apply }
   function Harness({ agent: current }: { agent: typeof agent }) {
     result.current = useSiteTheme("p1", current, true)
     return null
@@ -326,6 +326,19 @@ describe("useSiteTheme", () => {
     await settle()
     const en = messages as { workspace: { site: { themeSwitcher: { building: string } } } }
     expect(apply).toHaveBeenCalledWith({ type: "error", message: en.workspace.site.themeSwitcher.building })
+  })
+
+  it("is disabled, and switches nothing, while the agent works", async () => {
+    const { fetchMock } = stubFetch()
+    const { result, render } = renderHook(sitePlanFixture(), true)
+    await render()
+    const frame = fakeFrame()
+    result.current!.frames!.add(frame.frame)
+    expect(result.current!.disabled).toBe(true)
+    act(() => result.current!.change("stone"))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(frame.win.postMessage).not.toHaveBeenCalled()
+    expect(result.current!.themeId).toBe("linen")
   })
 
   it("does nothing for the theme already shown, or one the direction doesn't have", async () => {

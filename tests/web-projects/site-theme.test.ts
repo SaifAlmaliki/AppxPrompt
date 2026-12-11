@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   build: null as object | null,
   merge: vi.fn(),
   put: vi.fn(),
+  /** site_files, by path. */
+  stored: new Map<string, string>(),
   sync: vi.fn(),
   spendCredits: vi.fn(),
   spendCreditParts: vi.fn(),
@@ -29,20 +31,25 @@ vi.mock("@/lib/i18n/server", () => ({
 }))
 vi.mock("@/lib/agent/builds", () => ({ activeBuild: async () => mocks.build }))
 vi.mock("@/lib/agent/web/site-plan", () => ({ mergeSitePlan: mocks.merge }))
-vi.mock("@/lib/generated-site/store", () => ({ putSiteFiles: mocks.put }))
+vi.mock("@/lib/generated-site/store", () => ({
+  putSiteFiles: mocks.put,
+  readSiteFiles: async (_projectId: string, paths: string[]) =>
+    paths.filter((path) => mocks.stored.has(path)).map((path) => ({ path, content: mocks.stored.get(path)! })),
+}))
 vi.mock("@/lib/site-sandbox/runner", () => ({ getSiteRunner: () => ({ sync: mocks.sync }) }))
 vi.mock("@/lib/billing/credits", () => ({ spendCredits: mocks.spendCredits, spendCreditParts: mocks.spendCreditParts }))
 
 import { PUT } from "@/app/api/projects/[projectId]/site-theme/route"
 import { DESIGN_DIRECTIONS } from "@/lib/generated-site/directions"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
-import { saveSiteTheme, siteDesignFiles } from "@/lib/generated-site/theme"
+import { saveSiteTheme } from "@/lib/generated-site/theme"
 
 import { sitePlanFixture } from "../agent/web/fixtures"
 
 const PROJECT = "11111111-1111-4111-8111-111111111111"
 const themes = DESIGN_DIRECTIONS["calm-clinical"].themes
 const theme = (id: string) => themes.find((t) => t.id === id)!
+const PAGE = "app/(marketing)/page.tsx"
 
 function plan(extra: Partial<SitePlan> = {}): SitePlan {
   return { ...sitePlanFixture(), buildSteps: { foundation: true, shell: true }, ...extra }
@@ -67,7 +74,11 @@ beforeEach(() => {
     return mocks.project!.plan
   })
   mocks.put.mockReset()
-  mocks.put.mockResolvedValue(undefined)
+  mocks.put.mockImplementation(async (_id: string, files: SiteFile[]) => {
+    for (const f of files) mocks.stored.set(f.path, f.content)
+  })
+  // The build wrote the shell for the plan as it was.
+  mocks.stored = new Map([...generatedSiteFiles(plan()).map((f): [string, string] => [f.path, f.content]), [PAGE, "page"]])
   mocks.sync.mockReset()
   mocks.sync.mockResolvedValue(true)
   mocks.spendCredits.mockReset()
@@ -76,39 +87,52 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs())
 
-describe("siteDesignFiles", () => {
-  it("is the generated files a design change gives other content, and nothing else", () => {
-    const next = plan({ design: { direction: "calm-clinical", themeId: "sea-glass", mode: "light" } })
-    const files = siteDesignFiles(next, plan().design)
+describe("saveSiteDesign's files", () => {
+  const switchTo = async (themeId: string) => {
+    await saveSiteTheme(PROJECT, themeId)
+    return written().map((f) => f.path).sort()
+  }
+
+  it("writes each generated file whose stored content the new plan changes, and nothing else", async () => {
+    await saveSiteTheme(PROJECT, "sea-glass")
+    const next = generatedSiteFiles(mocks.project!.plan as SitePlan)
     const before = new Map(generatedSiteFiles(plan()).map((f) => [f.path, f.content]))
-    expect(files.length).toBeGreaterThan(0)
-    for (const f of files) expect(before.get(f.path), f.path).not.toBe(f.content)
-    const changed = generatedSiteFiles(next).filter((f) => before.get(f.path) !== f.content)
-    expect(files).toEqual(changed)
+    expect(written()).toEqual(next.filter((f) => before.get(f.path) !== f.content))
+    expect(written().length).toBeGreaterThan(0)
+    expect(mocks.stored.get(PAGE)).toBe("page")
   })
 
-  it("rewrites the theme's colours wherever the generated files hold them", () => {
-    const files = siteDesignFiles(plan({ design: { direction: "calm-clinical", themeId: "sea-glass", mode: "light" } }), plan().design)
-    expect(files.map((f) => f.path).sort()).toEqual(["app/globals.css", "app/icon.svg", "app/opengraph-image.tsx"])
-    for (const f of files) expect(f.content, f.path).toContain(theme("sea-glass").colors.primary)
+  it("rewrites the theme's colours wherever the generated files hold them", async () => {
+    expect(await switchTo("sea-glass")).toEqual(["app/globals.css", "app/icon.svg", "app/opengraph-image.tsx"])
+    for (const f of written()) expect(f.content, f.path).toContain(theme("sea-glass").colors.primary)
   })
 
-  it("rewrites the layout and site config when the new theme has no dark pair", () => {
-    const paths = siteDesignFiles(plan({ design: { direction: "calm-clinical", themeId: "stone", mode: "light" } }), plan().design).map((f) => f.path)
-    expect(paths).toEqual(expect.arrayContaining(["app/globals.css", "app/layout.tsx", "lib/site-config.ts"]))
+  it("rewrites the layout and site config when the new theme has no dark pair", async () => {
+    expect(await switchTo("stone")).toEqual(expect.arrayContaining(["app/globals.css", "app/layout.tsx", "lib/site-config.ts"]))
   })
 
-  it("rewrites the layout's opening mode when switching to the other half of the pair, whose stylesheet is the same", () => {
-    const paths = siteDesignFiles(plan({ design: { direction: "calm-clinical", themeId: "night-shift", mode: "dark" } }), plan().design).map((f) => f.path)
+  it("rewrites the layout's opening mode when switching to the other half of the pair, whose stylesheet is the same", async () => {
+    const paths = await switchTo("night-shift")
     expect(paths).not.toContain("app/globals.css")
     expect(paths).toContain("app/layout.tsx")
   })
 
-  it("is empty when nothing changes", () => {
-    expect(siteDesignFiles(plan(), plan().design)).toEqual([])
+  it("writes nothing when the stored files are already the plan's", async () => {
+    const saved = await saveSiteTheme(PROJECT, "linen")
+    expect(saved?.files).toEqual([])
+    expect(mocks.put).not.toHaveBeenCalled()
+    expect(mocks.sync).not.toHaveBeenCalled()
+  })
+
+  it("repairs a stale generated file, even one the theme doesn't touch", async () => {
+    mocks.stored.set("lib/fonts.ts", "// stale")
+    mocks.stored.delete("app/robots.ts")
+    const paths = await switchTo("sea-glass")
+    expect(paths).toEqual(expect.arrayContaining(["app/globals.css", "lib/fonts.ts", "app/robots.ts"]))
+    const generated = generatedSiteFiles(mocks.project!.plan as SitePlan)
+    for (const f of generated) expect(mocks.stored.get(f.path), f.path).toBe(f.content)
   })
 })
-
 describe("saveSiteTheme", () => {
   it("switches to another theme of the direction and rewrites only the files it changes", async () => {
     const saved = await saveSiteTheme(PROJECT, "sea-glass")

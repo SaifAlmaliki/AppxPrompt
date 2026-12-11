@@ -162,7 +162,7 @@ const setTheme = tool<typeof themeSchema, WebPlannerContext>({
 
     // Once the build has written the generated files, the ones the new design changes are rewritten for the preview,
     // as the owner's theme switcher does.
-    const saved = await saveSiteDesign(ctx.projectId, ctx.plan, { direction, themeId })
+    const saved = await saveSiteDesign(ctx.projectId, { direction, themeId })
     ctx.plan = saved.plan
     // A plan proposed earlier this turn is saved with the reply, so its card shows the theme it now has.
     if (ctx.proposedPlan) ctx.proposedPlan = ctx.plan

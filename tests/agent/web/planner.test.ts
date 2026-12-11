@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   sync: vi.fn(async () => true),
   /** The plan mergeSitePlan merges into. */
   stored: null as unknown,
+  /** site_files, by path. */
+  files: new Map<string, string>(),
 }))
 
 type Step = { text: string } | { call: string; args: unknown }
@@ -123,7 +125,14 @@ vi.mock("@/db", async () => {
 })
 vi.mock("@/lib/agent/config", () => ({ configureAgents: vi.fn(), DEFAULT_SCREEN_COUNT: 3, PLANNER_MODEL: "planner-model" }))
 vi.mock("@/lib/agent/web/pages-store", () => ({ sitePageCostRows: vi.fn(async () => mocks.pageRows) }))
-vi.mock("@/lib/generated-site/store", () => ({ putSiteFiles: vi.fn(async () => {}) }))
+vi.mock("@/lib/generated-site/store", () => ({
+  putSiteFiles: vi.fn(async (_projectId: string, files: { path: string; content: string }[]) => {
+    for (const file of files) mocks.files.set(file.path, file.content)
+  }),
+  readSiteFiles: vi.fn(async (_projectId: string, paths: string[]) =>
+    paths.filter((path) => mocks.files.has(path)).map((path) => ({ path, content: mocks.files.get(path)! }))
+  ),
+}))
 vi.mock("@/lib/site-sandbox/runner", () => ({ getSiteRunner: () => ({ sync: mocks.sync }) }))
 vi.mock("@/lib/agent/web/site-plan", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/agent/web/site-plan")>()
@@ -144,7 +153,6 @@ import { mergeSitePlan, sitePlanTitle, type SitePlanInput } from "@/lib/agent/we
 import { DESIGN_DIRECTIONS } from "@/lib/generated-site/directions"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { putSiteFiles } from "@/lib/generated-site/store"
-import { siteDesignFiles } from "@/lib/generated-site/theme"
 import { chatPieces } from "@/lib/interview-choices"
 import { MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
 import type { SitePlan } from "@/lib/site-protocol"
@@ -246,6 +254,7 @@ beforeEach(() => {
   mocks.rows = {}
   mocks.pageRows = []
   mocks.stored = null
+  mocks.files = new Map()
   mocks.sync.mockClear()
   vi.mocked(putSiteFiles).mockClear()
   vi.mocked(mergeSitePlan).mockClear()
@@ -467,35 +476,74 @@ describe("set_theme", () => {
     expect(mocks.sync).not.toHaveBeenCalled()
     expect(before.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "site-files" }))
 
-    mocks.stored = proposed({ buildSteps: { foundation: true, shell: true } })
-    const after = context({ plan: proposed({ buildSteps: { foundation: true, shell: true } }) })
+    const built = proposed({ buildSteps: { foundation: true, shell: true } })
+    mocks.stored = built
+    storeFilesOf(built)
+    const after = context({ plan: built })
     await callTool("set_theme", { direction: null, themeId: otherTheme.id }, after.ctx)
-    // The generated files the new design gives other content, as the owner's theme switcher writes them.
-    const files = siteDesignFiles(after.ctx.plan!, proposed().design)
-    const previous = new Map(generatedSiteFiles(proposed()).map((file) => [file.path, file.content]))
+    // Only the generated files whose stored content the new plan changes.
+    const previous = new Map(generatedSiteFiles(built).map((file) => [file.path, file.content]))
+    const files = generatedSiteFiles(after.ctx.plan!).filter((file) => previous.get(file.path) !== file.content)
     expect(files.map((file) => file.path)).toContain("app/globals.css")
-    expect(files).toEqual(generatedSiteFiles(after.ctx.plan!).filter((file) => previous.get(file.path) !== file.content))
     expect(putSiteFiles).toHaveBeenCalledWith(PROJECT_ID, files)
     expect(mocks.sync).toHaveBeenCalledWith(PROJECT_ID, files)
     expect(after.emit).toHaveBeenCalledWith({ type: "site-files", put: files, removed: [] })
   })
 
   it("set_theme to another direction rewrites its fonts too", async () => {
-    mocks.stored = proposed({ buildSteps: { foundation: true, shell: true } })
-    const { ctx } = context({ plan: proposed({ buildSteps: { foundation: true, shell: true } }) })
+    const built = proposed({ buildSteps: { foundation: true, shell: true } })
+    mocks.stored = built
+    storeFilesOf(built)
+    const { ctx } = context({ plan: built })
     await callTool("set_theme", { direction: "editorial", themeId: null }, ctx)
     const paths = vi.mocked(putSiteFiles).mock.calls[0][1].map((file) => file.path)
     expect(paths).toEqual(expect.arrayContaining(["app/globals.css", "lib/fonts.ts", "app/layout.tsx"]))
   })
 
+  it("set_theme compares against the stored files, not a plan that went stale during the turn", async () => {
+    // The owner switched to sea-glass while this turn ran: the database and globals.css already have it.
+    const linen = proposed({ buildSteps: { foundation: true, shell: true } })
+    const seaGlass: SitePlan = { ...linen, design: { direction: "calm-clinical", themeId: "sea-glass", mode: "light" } }
+    mocks.stored = seaGlass
+    storeFilesOf(seaGlass)
+    const { ctx } = context({ plan: linen })
+    expect(await callTool("set_theme", { direction: null, themeId: "night-shift" }, ctx)).toBe("Done. The whole site now uses this theme.")
+    const nightShift = generatedSiteFiles(ctx.plan!)
+    expect(ctx.plan!.design.themeId).toBe("night-shift")
+    // night-shift pairs with linen, so its stylesheet is linen's: a diff against the stale linen plan would skip it.
+    const css = (files: { path: string; content: string }[]) => files.find((file) => file.path === "app/globals.css")!.content
+    expect(css(nightShift)).toBe(css(generatedSiteFiles(linen)))
+    expect(css(nightShift)).not.toBe(css(generatedSiteFiles(seaGlass)))
+    const written = vi.mocked(putSiteFiles).mock.calls[0][1].map((file) => file.path)
+    expect(written).toContain("app/globals.css")
+    for (const file of nightShift) expect(mocks.files.get(file.path), file.path).toBe(file.content)
+  })
+
+  it("set_theme repairs a stale generated file", async () => {
+    const built = proposed({ buildSteps: { foundation: true, shell: true } })
+    mocks.stored = built
+    storeFilesOf(built)
+    mocks.files.set("lib/env.ts", "// stale")
+    const { ctx } = context({ plan: built })
+    await callTool("set_theme", { direction: null, themeId: otherTheme.id }, ctx)
+    expect(vi.mocked(putSiteFiles).mock.calls[0][1].map((file) => file.path)).toContain("lib/env.ts")
+    expect(mocks.files.get("lib/env.ts")).toBe(generatedSiteFiles(ctx.plan!).find((file) => file.path === "lib/env.ts")!.content)
+  })
+
   it("set_theme is done even when the preview's VM isn't running", async () => {
     mocks.sync.mockRejectedValueOnce(new Error("no VM"))
-    mocks.stored = proposed({ buildSteps: { foundation: true, shell: true } })
-    const { ctx } = context({ plan: proposed({ buildSteps: { foundation: true, shell: true } }) })
+    const built = proposed({ buildSteps: { foundation: true, shell: true } })
+    mocks.stored = built
+    storeFilesOf(built)
+    const { ctx } = context({ plan: built })
     expect(await callTool("set_theme", { direction: null, themeId: otherTheme.id }, ctx)).toBe("Done. The whole site now uses this theme.")
   })
 })
 
+/** The generated files the build wrote for `plan`. */
+function storeFilesOf(plan: SitePlan) {
+  for (const file of generatedSiteFiles(plan)) mocks.files.set(file.path, file.content)
+}
 describe("runWebPlannerTurn", () => {
   async function turn(script: Step[][][], thread: { role: string; content: string; plan: SitePlan | null }[], project: Project = PROJECT) {
     mocks.script = script
