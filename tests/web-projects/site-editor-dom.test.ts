@@ -22,6 +22,7 @@ let SiteElementEditor: typeof import("@/components/workspace/site/site-element-e
 let useSiteInlineEditor: typeof import("@/hooks/use-site-inline-editor").useSiteInlineEditor
 let sourceVersion: typeof import("@/lib/site-inspector-protocol").sourceVersion
 let messages: Record<string, unknown>
+let arMessages: Record<string, unknown>
 let win: Window
 
 beforeAll(async () => {
@@ -42,6 +43,7 @@ beforeAll(async () => {
   useSiteInlineEditor = (await import("@/hooks/use-site-inline-editor")).useSiteInlineEditor
   sourceVersion = (await import("@/lib/site-inspector-protocol")).sourceVersion
   messages = (await import("@/messages/en.json")).default as Record<string, unknown>
+  arMessages = (await import("@/messages/ar.json")).default as Record<string, unknown>
 })
 
 afterEach(() => {
@@ -52,13 +54,14 @@ afterEach(() => {
 const h = (type: unknown, props: Record<string, unknown> | null = null, ...children: React.ReactNode[]) =>
   React.createElement(type as React.FunctionComponent, props, ...children)
 
-function mount() {
+function mount(locale: "en" | "ar" = "en") {
   const container = document.createElement("div")
   document.body.appendChild(container)
   const root = createRoot(container)
   return {
     container,
-    render: (node: React.ReactNode) => act(() => root.render(h(IntlProvider, { locale: "en", messages, timeZone: "UTC" }, node))),
+    render: (node: React.ReactNode) =>
+      act(() => root.render(h(IntlProvider, { locale, messages: locale === "ar" ? arMessages : messages, timeZone: "UTC" }, node))),
   }
 }
 
@@ -305,7 +308,7 @@ const IMAGE_HOSTS = ["a.example", "ik.imagekit.io"]
 const REFUSED = "The spot your image was for changed while it was being made. Your image is kept: pick where it goes, or discard it."
 
 function stubServer(
-  options: { synced?: boolean; status?: number; reason?: string; content?: string; image?: () => Promise<Response> } = {},
+  options: { synced?: boolean; status?: number; reason?: string; rejection?: string; content?: string; image?: () => Promise<Response> } = {},
 ) {
   const requests: Request[] = []
   let releaseResync: () => void = () => {}
@@ -319,7 +322,10 @@ function stubServer(
       if (url.endsWith("/images")) return options.image ? options.image() : Response.json({ url: GENERATED })
       if (method === "GET") return Response.json({ path: "app/(marketing)/page.tsx", content: options.content ?? CODE })
       if (method === "PUT") {
-        if (options.status) return Response.json({ error: "server words", reason: options.reason }, { status: options.status })
+        if (options.status) {
+          const problem = options.rejection ? { rejection: options.rejection, problem: "It doesn't parse (Unexpected token), so write the complete file." } : {}
+          return Response.json({ error: "server words", reason: options.reason, ...problem }, { status: options.status })
+        }
         return Response.json({ ok: true, code: body.code, synced: options.synced ?? true })
       }
       await resyncDone
@@ -329,7 +335,7 @@ function stubServer(
   return { requests, releaseResync, options }
 }
 
-function hookHarness({ withEditor = false, code = CODE, imageTools = false } = {}) {
+function hookHarness({ withEditor = false, code = CODE, imageTools = false, send = async (_message: unknown) => true } = {}) {
   const seen: { saving: boolean[]; editor: SiteInlineEditor | null } = { saving: [], editor: null }
   function Harness() {
     // As the agent's state does: a site-files event puts the stored code in.
@@ -338,7 +344,7 @@ function hookHarness({ withEditor = false, code = CODE, imageTools = false } = {
       if (event.type === "site-files") setFiles((current) => current.map((file) => event.put?.find((put) => put.path === file.path) ?? file))
     }, [])
     const [plan] = React.useState(sitePlanFixture)
-    const agent = { plan, busy: false, status: "ready", files, send: async () => true, apply }
+    const agent = { plan, busy: false, status: "ready", files, send, apply }
     const editor = useSiteInlineEditor("p1", agent as never, imageTools, false, IMAGE_HOSTS)
     seen.saving.push(editor.saving)
     seen.editor = editor
@@ -551,6 +557,78 @@ describe("useSiteInlineEditor", () => {
     })
     expect(seen.editor!.saveFailure).toBe("changed")
     expect(seen.editor!.saveError).toContain("drops the changes you haven't saved")
+  })
+
+  it.each([
+    ["en", "parse", "This change would break the page's code, so it wasn't saved."],
+    ["en", "fatal", "This change would stop the site from working, so it wasn't saved."],
+    ["ar", "parse", "هذا التغيير سيُفسد شيفرة الصفحة، لذلك لم يُحفظ."],
+    ["ar", "fatal", "هذا التغيير سيوقف الموقع عن العمل، لذلك لم يُحفظ."],
+  ] as const)("words a refused edit for the site in %s (%s), never with the checker's words", async (locale, rejection, words) => {
+    stubServer({ status: 422, reason: "editRejected", rejection })
+    const { seen, element } = hookHarness()
+    const { render } = mount(locale)
+    await render(element)
+    await selectHeading(seen)
+    await act(() => seen.editor!.updateSelected({ text: "Hi" }))
+    await act(async () => {
+      await seen.editor!.retrySave()
+    })
+    expect(seen.editor!.saveFailure).toBe("rejected")
+    expect(seen.editor!.saveError).toBe(words)
+  })
+
+  it("keeps the selection and a typed draft when the preview draws the element again with the saved version", async () => {
+    const server = stubServer()
+    const { seen, element } = hookHarness({ withEditor: true })
+    const { container, render } = mount()
+    await render(element)
+    await selectHeading(seen)
+    const field = () => container.querySelector("textarea")
+    await until("the text field", () => field()?.value === "Hello")
+
+    await act(() => type(field()!, "Hi"))
+    const saved = await savedCode(server, seen)
+    const revision = seen.editor!.revision
+    // Typed on while the preview reloads the save, then the inspector posts the same element at its new version.
+    await act(() => type(field()!, "Hi there"))
+    await act(() => seen.editor!.handleSelected({ ...HEADING, version: sourceVersion(saved) }))
+    expect(seen.editor!.selection?.source).toBe(SOURCE)
+    expect(seen.editor!.selection?.version).toBe(sourceVersion(saved))
+    expect(seen.editor!.revision).toBe(revision)
+    expect(field()?.value).toBe("Hi there")
+    await until("the draft is saved", () => server.requests.filter((r) => r.method === "PUT").length === 2 && !seen.editor!.saving)
+    expect((server.requests.filter((r) => r.method === "PUT")[1].body as { code: string }).code).toContain(">Hi there<")
+    expect(field()?.value).toBe("Hi there")
+  })
+
+  it("names the element to the agent in English, whatever the owner's language", async () => {
+    stubServer()
+    const sent: unknown[] = []
+    const { seen, element } = hookHarness({ send: async (message) => (sent.push(message), true) })
+    const { render } = mount("ar")
+    await render(element)
+    await selectHeading(seen)
+    await act(async () => {
+      await seen.editor!.sendMessage("Make it bigger", true)
+    })
+    expect(sent).toMatchObject([{ action: "message", content: "Make it bigger", element: { label: "Heading", line: 3 } }])
+  })
+
+  it("shows the owner a sent element's label in their own language, and a component's name as it was", async () => {
+    const { UserMessage } = await import("@/components/workspace/chat-panel")
+    const { useSiteSentElementLabel } = await import("@/hooks/use-site-inline-editor")
+    const { messageWithElement } = await import("@/lib/agent-protocol")
+    const element = (label: string) => messageWithElement("Bigger", { file: "app/(marketing)/page.tsx", line: 3, label, screen: "Home", snippet: "<h1>Hi</h1>" })
+    function Sent({ label }: { label: string }) {
+      return h(UserMessage, { content: element(label), labelElement: useSiteSentElementLabel() })
+    }
+    const { container, render } = mount("ar")
+    await render(h(Sent, { label: "Heading" }))
+    expect(container.textContent).toContain("عنوان")
+    expect(container.textContent).not.toContain("Heading")
+    await render(h(Sent, { label: "Hero split" }))
+    expect(container.textContent).toContain("Hero split")
   })
 })
 

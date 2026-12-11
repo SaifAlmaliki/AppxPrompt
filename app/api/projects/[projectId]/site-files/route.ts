@@ -5,11 +5,12 @@ import { z } from "zod"
 import { db, projects } from "@/db"
 import { activeBuild } from "@/lib/agent/builds"
 import { getRun } from "@/lib/agent/runs"
-import { siteFileCheck, siteParseProblem, STAMPED_PROBLEM } from "@/lib/agent/web/validate-site-file"
+import { siteFileCheck, siteImageHostProblems, siteParseProblem, STAMPED_PROBLEM } from "@/lib/agent/web/validate-site-file"
 import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
 import { isStamped } from "@/lib/generated-site/stamp-marks"
 import { listSiteFiles, readSiteFiles, replaceSiteFile } from "@/lib/generated-site/store"
 import { errorResponse, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
+import type { SiteRejection } from "@/lib/site-edit-state"
 import { isSitePlan, type SitePlan, siteFileOwner } from "@/lib/site-protocol"
 import { getSiteRunner, SITE_FORMAT_LIMITS } from "@/lib/site-sandbox/runner"
 import { requireSiteOwner } from "@/lib/web-projects/guard"
@@ -35,6 +36,17 @@ const resyncSchema = z.object({ path: z.string().min(1).max(200) })
 function error(key: ErrorKey, status: number, values?: ErrorValues) {
   return errorResponse(key, status, { reason: key }, values)
 }
+
+/**
+ * An edit refused as code. The editor words it from `rejection`; the checker's own words, written for the agent, go
+ * along as `problem` for it and the logs.
+ */
+function rejected(rejection: SiteRejection, problem: string) {
+  return errorResponse("editRejected", 422, { reason: "editRejected", rejection, problem }, { problem })
+}
+
+/** A problem without the line it's on, so one the file already had still counts as had when an edit moves it. */
+const withoutLine = (problem: string) => problem.replace(/^\d+: /, "")
 
 const isBusy = async (projectId: string, status: string | undefined) =>
   status === "building" || Boolean(getRun(projectId)) || Boolean(await activeBuild(projectId))
@@ -106,9 +118,9 @@ async function saveFile(request: Request, { params }: Context) {
 
   const plan = isSitePlan(project.plan) ? project.plan : null
   if (!editable(plan, path)) return error("siteFileNotEditable", 422)
-  if (isStamped(code)) return error("editRejected", 422, { problem: STAMPED_PROBLEM })
+  if (isStamped(code)) return rejected("stamped", STAMPED_PROBLEM)
   const unparsed = siteParseProblem(code)
-  if (unparsed) return error("editRejected", 422, { problem: unparsed })
+  if (unparsed) return rejected("parse", unparsed)
 
   const busy = (status: string | undefined) => isBusy(project.id, status)
   if (await busy(project.status)) return error("agentBusyEdit", 409)
@@ -138,14 +150,18 @@ async function saveFile(request: Request, { params }: Context) {
     throw cause
   }
 
-  // Only the fatal problems the edit added count: one the file already had, or a style problem, never blocks a save.
+  // Only the problems the edit added count: the fatal ones, and an image the site can't show, which the agent only
+  // gets asked to fix. One the file already had, or another style problem, never blocks a save.
   const ctx = { plan: plan!, existing: await listSiteFiles(project.id) }
-  const fatalOf = (content: string) => siteFileCheck({ path, content }, ctx).fatal
-  const before = new Set(fatalOf(previous))
-  const added = fatalOf(formatted).find((problem) => !before.has(problem))
+  const refusalsOf = (content: string) => [
+    ...siteFileCheck({ path, content }, ctx).fatal.map((problem) => ({ problem, rejection: (problem === STAMPED_PROBLEM ? "stamped" : "fatal") as SiteRejection })),
+    ...siteImageHostProblems({ path, content }, ctx).map((problem) => ({ problem, rejection: "image" as SiteRejection })),
+  ]
+  const before = new Set(refusalsOf(previous).map(({ problem }) => withoutLine(problem)))
+  const added = refusalsOf(formatted).find(({ problem }) => !before.has(withoutLine(problem)))
   if (added) {
     await restoreVm()
-    return error("editRejected", 422, { problem: added })
+    return rejected(added.rejection, added.problem)
   }
 
   // A build may have started while Biome ran: its own writes and gate win, and the edit waits for it.

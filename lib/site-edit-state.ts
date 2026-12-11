@@ -119,6 +119,22 @@ export function siteSaveFailure(status: number | null, body: unknown): SiteSaveF
   return status === 503 ? "preview" : "failed"
 }
 
+/**
+ * Why the server refused an edit as code, which `rejection` carries next to the checker's own words in `problem`:
+ * the preview's stamps in it, code that doesn't parse, an image from a host the site can't show, or another problem
+ * that would break the site.
+ */
+export type SiteRejection = "stamped" | "parse" | "image" | "fatal"
+
+/** The site editor's words for a refused edit, from the site-files answer; the checker's own are for the agent. */
+export function siteRejectionKey(body: unknown): "rejectedStamped" | "rejectedBroken" | "rejectedImage" | "rejected" {
+  const rejection = typeof body === "object" && body !== null ? (body as { rejection?: unknown }).rejection : undefined
+  if (rejection === "stamped") return "rejectedStamped"
+  if (rejection === "parse") return "rejectedBroken"
+  if (rejection === "image") return "rejectedImage"
+  return "rejected"
+}
+
 /** A component's name as words: "HeroSplit" is "Hero split", and "FAQList" "FAQ list". */
 export function componentDisplayName(name: string): string {
   const words = name

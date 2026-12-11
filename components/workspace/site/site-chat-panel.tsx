@@ -6,7 +6,7 @@ import { AlertCircleIcon, ArrowUpIcon, EyeIcon, RotateCwIcon, SparklesIcon, Squa
 
 import { useActivityText } from "@/hooks/use-activity-text"
 import type { useSiteAgent } from "@/hooks/use-site-agent"
-import { useSiteElementLabel, type SiteInlineEditor } from "@/hooks/use-site-inline-editor"
+import { useSiteElementLabel, useSiteSentElementLabel, type SiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { findLeakedToolCall } from "@/lib/agent/leaked-tool-call"
 import { chatPieces, numberReply } from "@/lib/interview-choices"
 import { MAX_PROMPT_LENGTH } from "@/lib/projects"
@@ -46,6 +46,7 @@ export function SiteChatPanel({
   const tCommon = useTranslations("common")
   const activityText = useActivityText()
   const elementLabel = useSiteElementLabel()
+  const sentElementLabel = useSiteSentElementLabel()
   const [draft, setDraft] = React.useState("")
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
@@ -148,7 +149,7 @@ export function SiteChatPanel({
             <li key={message.id} className={cn("flex flex-wrap gap-2.5", message.role === "user" && "justify-end")}>
               {message.role === "assistant" && <AgentAvatar />}
               {message.role === "user" ? (
-                <UserMessage content={message.content} />
+                <UserMessage content={message.content} labelElement={sentElementLabel} />
               ) : (
                 <div className="min-w-0 flex-1 space-y-3 pt-1">
                   <span className="sr-only" dir="auto">

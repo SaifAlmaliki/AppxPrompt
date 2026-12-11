@@ -14,6 +14,7 @@ const PAGE = "app/(marketing)/page.tsx"
 const VERSION = "0123abcd"
 
 let reportLocation: (url: string) => void
+let SELECTION_GRACE_MS: number
 
 /** What the inspector posted since the last call, each checked to go only to the parent's origin. */
 function posted(): Record<string, unknown>[] {
@@ -31,6 +32,8 @@ function fromParent(data: unknown, { origin = PARENT_ORIGIN, source = parent as 
 const workspace = (message: Record<string, unknown>) => fromParent({ channel: "appx-inspector", ...message })
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector)!
+/** The selection's outline, the second box edit mode adds. */
+const selectionBox = () => document.body.querySelectorAll<HTMLElement>(":scope > div")[1]
 
 function pointer(type: string, target: Element) {
   const event = new Event(type, { bubbles: true, cancelable: true })
@@ -54,6 +57,7 @@ beforeAll(async () => {
   const inspector = await import("../inspector")
   inspector.startInspector()
   reportLocation = inspector.reportLocation
+  SELECTION_GRACE_MS = inspector.SELECTION_GRACE_MS
 })
 
 afterAll(() => {
@@ -228,11 +232,81 @@ describe("the inspector", () => {
     expect(posted()).toEqual([])
   })
 
-  it("drops a selection that's gone", async () => {
-    $("#hero").remove()
+  it("keeps a selection through a save's reload, whose stamps vanish for a moment, and reports its new version", async () => {
+    const hero = $("#hero")
+    const box = selectionBox()
+    expect(box.style.display).toBe("block")
+    hero.removeAttribute("data-af-source")
+    hero.removeAttribute("data-af-version")
+    for (let i = 0; i < 5; i++) await frame()
+    expect(posted()).toEqual([])
+    expect(box.style.display).toBe("none")
+
+    hero.dataset.afSource = `${PAGE}:5:HeroSplit`
+    hero.dataset.afVersion = "fedcba98"
     await frame()
     await frame()
+    expect(posted()).toMatchObject([
+      { type: "element-selected", element: { source: `${PAGE}:5:HeroSplit`, version: "fedcba98", label: "Book now" } },
+    ])
+    expect(box.style.display).toBe("block")
+    await frame()
+    expect(posted()).toEqual([])
+  })
+
+  it("drops a selection that's gone once its grace runs out", async () => {
+    const start = Date.now()
+    const now = vi.spyOn(Date, "now").mockReturnValue(start)
+    try {
+      $("#hero").remove()
+      await frame()
+      await frame()
+      now.mockReturnValue(start + SELECTION_GRACE_MS - 1)
+      await frame()
+      await frame()
+      expect(posted()).toEqual([])
+      now.mockReturnValue(start + SELECTION_GRACE_MS)
+      await frame()
+      await frame()
+      expect(posted()).toEqual([{ channel: "appx-inspector", type: "element-selected", element: null }])
+      await frame()
+      expect(posted()).toEqual([])
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it("ends the grace at once when the selection is cleared", async () => {
+    const main = $("main")
+    main.click()
+    expect(posted()).toMatchObject([{ type: "element-selected", element: { source: `${PAGE}:4:main` } }])
+    main.removeAttribute("data-af-source")
+    await frame()
+    await frame()
+    expect(posted()).toEqual([])
+    workspace({ type: "clear-selection" })
     expect(posted()).toEqual([{ channel: "appx-inspector", type: "element-selected", element: null }])
+    main.dataset.afSource = `${PAGE}:4:main`
+    await frame()
+    await frame()
+    expect(posted()).toEqual([])
+  })
+
+  it("ends the grace at once on a click on another element", async () => {
+    const main = $("main")
+    main.click()
+    posted()
+    main.removeAttribute("data-af-source")
+    await frame()
+    await frame()
+    $(".row").click()
+    expect(posted()).toMatchObject([{ type: "element-selected", element: { source: `${PAGE}:9:p`, label: "One" } }])
+    main.dataset.afSource = `${PAGE}:4:main`
+    await frame()
+    await frame()
+    expect(posted()).toEqual([])
+    workspace({ type: "clear-selection" })
+    posted()
   })
 
   it("clears the selection when asked", () => {

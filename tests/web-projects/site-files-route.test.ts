@@ -47,6 +47,7 @@ vi.mock("@/lib/site-sandbox/runner", async (importOriginal) => ({
 }))
 
 import { GET, maxDuration, POST, PUT } from "@/app/api/projects/[projectId]/site-files/route"
+import { STAMPED_PROBLEM } from "@/lib/agent/web/validate-site-file"
 
 import { sitePlanFixture } from "../agent/web/fixtures"
 
@@ -135,7 +136,8 @@ describe("PUT site-files", () => {
 
   it("refuses stamped code with 422 and stores nothing", async () => {
     const code = page("About", "").replace("<main>", '<main data-af-source="app/(marketing)/about/page.tsx:2:main">')
-    await expectError(await put({ path: ABOUT, code, previous: page("About") }), 422, "editRejected")
+    const body = await expectError(await put({ path: ABOUT, code, previous: page("About") }), 422, "editRejected")
+    expect(body).toMatchObject({ rejection: "stamped", problem: STAMPED_PROBLEM })
     expect(mocks.format).not.toHaveBeenCalled()
     expect(mocks.replace).not.toHaveBeenCalled()
   })
@@ -143,6 +145,8 @@ describe("PUT site-files", () => {
   it("refuses code that doesn't parse with 422", async () => {
     const body = await expectError(await put({ path: ABOUT, code: "export default function (", previous: page("About") }), 422, "editRejected")
     expect(body.values.problem).toMatch(/doesn't parse/)
+    expect(body.rejection).toBe("parse")
+    expect(body.problem).toBe(body.values.problem)
     expect(mocks.format).not.toHaveBeenCalled()
   })
 
@@ -267,8 +271,35 @@ describe("PUT site-files", () => {
     const worse = `${bad}import x from "is-odd"\n`
     const body = await expectError(await put({ path: ABOUT, code: page("Again", worse), previous: mocks.stored.get(ABOUT) }), 422, "editRejected")
     expect(body.values.problem).toMatch(/is-odd/)
+    expect(body).toMatchObject({ rejection: "fatal", problem: body.values.problem })
     expect(mocks.stored.get(ABOUT)).toBe(formatted(page("About us", bad)))
     expect(mocks.sync).toHaveBeenCalledWith(PROJECT, [{ path: ABOUT, content: formatted(page("About us", bad)) }])
+  })
+
+  describe("a remote image", () => {
+    const withImage = (src: string, before = "") =>
+      `export default function AboutPage() {\n  return <main>${before}<h1>About</h1>\n<img src="${src}" alt="" /></main>\n}\n`
+
+    beforeEach(() => vi.stubEnv("IMAGEKIT_URL_ENDPOINT", "https://ik.imagekit.io/appx"))
+
+    it("refuses an owner's save that adds one from a host the site doesn't show images from, and stores nothing", async () => {
+      const body = await expectError(await put({ path: ABOUT, code: withImage("https://evil.example/x.jpg"), previous: page("About") }), 422, "editRejected")
+      expect(body.rejection).toBe("image")
+      expect(body.problem).toMatch(/evil\.example\/x\.jpg/)
+      expect(mocks.replace).not.toHaveBeenCalled()
+      expect(mocks.sync).toHaveBeenCalledWith(PROJECT, [{ path: ABOUT, content: page("About") }])
+      await expectError(await put({ path: ABOUT, code: withImage("http://ik.imagekit.io/appx/x.jpg"), previous: page("About") }), 422, "editRejected")
+    })
+
+    it("saves one from the site's image host", async () => {
+      expect((await put({ path: ABOUT, code: withImage("https://ik.imagekit.io/appx/x.jpg"), previous: page("About") })).status).toBe(200)
+    })
+
+    it("keeps saving a file that already had one, even when the edit moves it to another line", async () => {
+      mocks.stored.set(ABOUT, withImage("https://evil.example/x.jpg"))
+      const code = withImage("https://evil.example/x.jpg", "\n<p>New</p>\n")
+      expect((await put({ path: ABOUT, code, previous: mocks.stored.get(ABOUT) })).status).toBe(200)
+    })
   })
 
   it("never blocks an owner's save over a style problem", async () => {

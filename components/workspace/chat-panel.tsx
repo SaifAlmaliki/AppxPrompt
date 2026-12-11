@@ -429,9 +429,11 @@ export function ChatPanel({
   )
 }
 
-export function UserMessage({ content }: { content: string }) {
+/** `labelElement` names an attached element's label for display; an app's labels by default. */
+export function UserMessage({ content, labelElement }: { content: string; labelElement?: (label: string) => string }) {
   const t = useTranslations("chat")
-  const elementLabel = useElementLabel()
+  const appLabel = useElementLabel()
+  const elementLabel = labelElement ?? appLabel
   const { text: withoutFailure } = splitFailureMessage(content)
   const { text, element } = splitElementMessage(withoutFailure)
   return (

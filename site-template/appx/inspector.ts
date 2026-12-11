@@ -21,6 +21,11 @@ type ThemeMessage = Extract<WorkspaceMessage, { type: "theme" }>
 
 const SOURCE_SELECTOR = "[data-af-source]"
 const MAX_LABEL = 60
+/**
+ * How long a selection that's lost its element is kept while the page may be drawing it again. A save writes its file
+ * unstamped for a moment, and next dev hot-reloads that, before the stamped copy comes.
+ */
+export const SELECTION_GRACE_MS = 15_000
 
 // The page must not react to anything while its elements are being picked.
 const BLOCKED_EVENTS = [
@@ -49,6 +54,8 @@ let selected: HTMLElement | null = null
 let selectedSource: string | null = null
 let selectedVersion: string | null = null
 let lastRect: SiteRect | null = null
+/** When the selection lost its element, or null while it has one. */
+let lostAt: number | null = null
 let tracking = 0
 let hoverBox: HTMLElement | null = null
 let selectionBox: HTMLElement | null = null
@@ -174,6 +181,7 @@ function select(element: HTMLElement | null) {
   selectedSource = element?.dataset.afSource ?? null
   selectedVersion = element?.dataset.afVersion ?? null
   lastRect = element && toRect(element)
+  lostAt = null
   placeBox(selectionBox, element)
   placeBox(hoverBox, null)
   post({ type: "element-selected", element: element && inspect(element) })
@@ -183,14 +191,26 @@ function select(element: HTMLElement | null) {
 
 /**
  * Keeps the outline on the element as it scrolls, resizes or is drawn again. Drawn again (a fast refresh of its
- * file), it's found by its source, and a new version is reported as a new selection.
+ * file), it's found by its source, and a new version is reported as a new selection. While it can't be found, the
+ * selection is kept, unoutlined, for SELECTION_GRACE_MS before it's dropped.
  */
 function track() {
-  if (!selected) return
-  if (!selected.isConnected || !selected.dataset.afSource) {
-    const again = selectedSource ? nearestMatch(selectedSource, lastRect) : undefined
-    if (!again) return select(null)
+  if (!selectedSource) return
+  if (!selected?.isConnected || !selected.dataset.afSource) {
+    const again = nearestMatch(selectedSource, lastRect)
+    if (!again) {
+      lostAt ??= Date.now()
+      if (Date.now() - lostAt >= SELECTION_GRACE_MS) return select(null)
+      selected = null
+      placeBox(selectionBox, null)
+      tracking = requestAnimationFrame(track)
+      return
+    }
     selected = again
+    if (lostAt !== null) {
+      lostAt = null
+      placeBox(selectionBox, again)
+    }
   }
   if (selected.dataset.afSource !== selectedSource || selected.dataset.afVersion !== selectedVersion) return select(selected)
   const rect = toRect(selected)

@@ -557,10 +557,22 @@ function hasHighlightedTier(expression: Node | undefined | null, consts: Map<str
   })
 }
 
-function styleProblems(program: Node, kind: SiteFileKind, page: PlannedPage | undefined, hosts: string[], isClient: boolean): string[] {
+/** The style problems, with the remote image ones also put in `images`. */
+function styleProblems(
+  program: Node,
+  kind: SiteFileKind,
+  page: PlannedPage | undefined,
+  hosts: string[],
+  isClient: boolean,
+  images: string[] = [],
+): string[] {
   const problems: string[] = []
   const add = (problem: string) => {
     if (!problems.includes(problem)) problems.push(problem)
+  }
+  const addImage = (problem: string) => {
+    add(problem)
+    if (!images.includes(problem)) images.push(problem)
   }
 
   const imported = new Map<string, { source: string; name: string }>()
@@ -638,7 +650,7 @@ function styleProblems(program: Node, kind: SiteFileKind, page: PlannedPage | un
         if (key === "fontFamily") add(`${line}: fontFamily sets its own font, so use the font-display or font-sans class instead.`)
         if (key === "src" && node.value.type === "StringLiteral" && parent && imageObjects.has(parent)) {
           const problem = remoteImageProblem(node.value.value, line, hosts)
-          if (problem) add(problem)
+          if (problem) addImage(problem)
         }
         break
       }
@@ -729,7 +741,7 @@ function styleProblems(program: Node, kind: SiteFileKind, page: PlannedPage | un
     if (isImage || name === "img") {
       const src = literalString(attribute(opening, "src"))
       const problem = src === undefined ? null : remoteImageProblem(src, line, hosts)
-      if (problem) add(problem)
+      if (problem) addImage(problem)
     }
     if (library === "Pricing" && !spread && !attribute(opening, "highlightLabel")) {
       const tiers = attribute(opening, "tiers")?.value
@@ -893,6 +905,25 @@ export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: st
 
   const page = kind === "page" ? plannedPage(file.path, ctx.plan) : undefined
   return { fatal, style: [...styleProblems(program, kind, page, imageHosts(generated), isClient), ...pageImportProblems(imports)] }
+}
+
+/**
+ * The remote images a page or component shows from a host the site doesn't show images from, which are style problems
+ * for the agent but stop an owner's hand edit. Empty when the file isn't one of the plan's or doesn't parse.
+ */
+export function siteImageHostProblems(file: SiteFile, ctx: SiteFileContext): string[] {
+  const kind = siteFileKind(file.path, ctx.plan)
+  if (!kind) return []
+  let program: Node
+  try {
+    program = parseModule(file.content)
+  } catch {
+    return []
+  }
+  const images: string[] = []
+  const page = kind === "page" ? plannedPage(file.path, ctx.plan) : undefined
+  styleProblems(program, kind, page, imageHosts(generatedSiteFiles(ctx.plan)), isClientFile(program), images)
+  return images
 }
 
 /** The contract's form: every problem, fatal first. */

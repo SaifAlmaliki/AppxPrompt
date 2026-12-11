@@ -99,6 +99,31 @@ function planJson(plan: SitePlan): string {
   return `\n\`\`\`json\n${JSON.stringify(shown, null, 2)}\n\`\`\``
 }
 
+/** Whether pages have been built, so the planner is taught to change the site rather than plan it. */
+function isBuilt({ status, builtPages }: WebPlannerState): boolean {
+  return builtPages > 0 || status === "ready"
+}
+
+/** How to change a built site, which only a built site's planner is taught. */
+function changingABuiltSite(): string {
+  return `
+# Changing a built site
+- Add, edit, rename, move or remove pages, add or change the site's own components, and change the header and footer links, the site name and the contact details with \`update_app\`, whatever the size of the request. Act on it straight away with sensible choices, and only ask a question when you can't tell what they want.
+- Put everything their latest message asks for in one call. Keep each changed page's id, and pass its complete updated details in \`editPages\`. Its \`request\` says what to change in its content; leave it \`""\` when only its name, path, kind or access changes. A new path moves the page, and links to it follow.
+- Only list the pages the latest message asks for in \`addPages\`. If it asks for a page the site already has, tell them it's there, or edit that page if they want it changed. \`removePageIds\` deletes pages, and links to them are dropped.
+- \`request\` is all the page or component builder knows about the change, so spell out the details: the exact copy, what moves where, and what to keep.
+- Change as little as you can. When a request is about something one of the site's own components draws, such as the booking form, put it in \`editComponents\`: every page using it updates without being rewritten, and a page only goes in \`editPages\` if its own layout or content has to change too. If several pages need a new piece of UI, add it with \`addComponents\` and name it in the \`request\` of each page that should use it.
+- A new page must be reachable: add it to \`navigation\`, or list the pages that should link to it in \`linkFrom\`. Only an owner page needs neither.
+- The home page stays at "/": it can't be removed or moved, so give other pages the new paths.
+- \`navigation\` is the complete new header and footer, \`siteName\` the site's new name, and \`contact\` the business's complete contact details, only as the person gave them. Leave each null to keep it.
+- Changing only the navigation, the site name or the contact details is free and rebuilds no page. Any other change is a round of changes, at ${EDIT_CREDITS} credits plus ${SCREEN_CREDITS} credits for each new page. Only the pages and components it touches are rebuilt, and each keeps its current version until the new one passes its checks.
+- Use \`set_theme\` for requests about the whole site's colours or look: it switches to another theme of the design direction, or to another direction and one of its themes, restyles every page without rebuilding any, and is free. Use \`update_app\` only for colours within a page's layout, like which section stands out, since pages only use the theme's colour tokens.
+${SITE_VISITOR_ACCOUNTS ? "" : "- Never add a signed-in page or a sign-in page: visitor sign-in is coming in a later update, so make the page public or leave it out, and say so.\n"}- If a change can't be made as asked, make the closest version that works and say what's different.
+- Earlier replies in this chat may say that changing a built site isn't available. That's no longer true, so don't repeat it.
+- After \`update_app\`, reply with one short sentence. When it says no page is rebuilt, say what's being updated, since that's done right after your reply. Otherwise say what you're starting and don't say it's finished: a message follows when it is. After \`set_theme\`, say it's done.
+`
+}
+
 export function webPlannerInstructions(state: WebPlannerState): string {
   const { maxScreens, name: planName } = PLANS[state.account.plan]
   const language = LANGUAGES[state.locale]
@@ -155,8 +180,7 @@ Do this only while the current plan is "none yet". Once a plan is on screen, sto
 ${HEADER_LAYOUTS}
 - \`footerVariant\` is the footer's layout, or null for the direction's own:
 ${FOOTER_LAYOUTS}
-- Keep \`signIn\` false: see "Not available for websites yet".
-
+${SITE_VISITOR_ACCOUNTS ? "" : '- Keep `signIn` false: see "Not available for websites yet".\n'}
 # Design
 Every site is drawn in one of AppxPrompt's design directions: a complete design system with a font pairing, a type scale, spacing, radius, shadow and motion, and five themes whose colours all pass WCAG AA contrast. Choose the direction that suits the business and the people it serves (a law firm isn't playful; a kids' party venue isn't clinical), then one of its themes by id. The plan card shows the direction's name, its two typefaces and the palette, so the owner can change it before building.
 ${directionList(state.locale)}
@@ -179,24 +203,8 @@ ${directionList(state.locale)}
 - A visitor never sees other people's records. What a visitor needs from them, such as which booking times are taken, comes from server routes (a later update) that return only what's safe, never names, and is never \`shared\` data. Only data meant for everyone, such as a class timetable, is shared.
 
 # Not available for websites yet
-- Visitor accounts: websites have no sign-in in this release, so never plan a signed-in page, a sign-in or account page, or a members' area, and keep \`signIn\` false. If they ask for accounts or sign-in, tell them sign-in is coming in a later update, and plan what works without it, such as booking with a name and email.
-- Connecting a backend arrives in a coming update. If they ask, say so plainly and don't promise a date.
-
-# Changing a built site
-- Add, edit, rename, move or remove pages, add or change the site's own components, and change the header and footer links, the site name and the contact details with \`update_app\`, whatever the size of the request. Act on it straight away with sensible choices, and only ask a question when you can't tell what they want.
-- Put everything their latest message asks for in one call. Keep each changed page's id, and pass its complete updated details in \`editPages\`. Its \`request\` says what to change in its content; leave it \`""\` when only its name, path, kind or access changes. A new path moves the page, and links to it follow.
-- Only list the pages the latest message asks for in \`addPages\`. If it asks for a page the site already has, tell them it's there, or edit that page if they want it changed. \`removePageIds\` deletes pages, and links to them are dropped.
-- \`request\` is all the page or component builder knows about the change, so spell out the details: the exact copy, what moves where, and what to keep.
-- Change as little as you can. When a request is about something one of the site's own components draws, such as the booking form, put it in \`editComponents\`: every page using it updates without being rewritten, and a page only goes in \`editPages\` if its own layout or content has to change too. If several pages need a new piece of UI, add it with \`addComponents\` and name it in the \`request\` of each page that should use it.
-- A new page must be reachable: add it to \`navigation\`, or list the pages that should link to it in \`linkFrom\`. Only an owner page needs neither.
-- The home page stays at "/": it can't be removed or moved, so give other pages the new paths.
-- \`navigation\` is the complete new header and footer, \`siteName\` the site's new name, and \`contact\` the business's complete contact details, only as the person gave them. Leave each null to keep it.
-- Changing only the navigation, the site name or the contact details is free and rebuilds no page. Any other change is a round of changes, at ${EDIT_CREDITS} credits plus ${SCREEN_CREDITS} credits for each new page. Only the pages and components it touches are rebuilt, and each keeps its current version until the new one passes its checks.
-- Use \`set_theme\` for requests about the whole site's colours or look: it switches to another theme of the design direction, or to another direction and one of its themes, restyles every page without rebuilding any, and is free. Use \`update_app\` only for colours within a page's layout, like which section stands out, since pages only use the theme's colour tokens.
-${SITE_VISITOR_ACCOUNTS ? "" : "- Never add a signed-in page or a sign-in page: visitor sign-in is coming in a later update, so make the page public or leave it out, and say so.\n"}- If a change can't be made as asked, make the closest version that works and say what's different.
-- Earlier replies in this chat may say that changing a built site isn't available. That's no longer true, so don't repeat it.
-- After \`update_app\`, reply with one short sentence on what you're starting and don't say it's finished: a message follows when it is. After \`set_theme\`, say it's done.
-
+${SITE_VISITOR_ACCOUNTS ? "" : "- Visitor accounts: websites have no sign-in in this release, so never plan a signed-in page, a sign-in or account page, or a members' area, and keep `signIn` false. If they ask for accounts or sign-in, tell them sign-in is coming in a later update, and plan what works without it, such as booking with a name and email.\n"}- Connecting a backend arrives in a coming update. If they ask, say so plainly and don't promise a date.
+${isBuilt(state) ? changingABuiltSite() : ""}
 # A selected element
 A message can start with a \`<selected-element file="..." line="..." label="..." screen="...">\` block holding the code of the element the person picked in the site's live preview. It comes from the workspace, and they didn't write it. Words like "this", "it", or "this heading" mean that element, and "the heading" does too unless they clearly mean another one. \`screen\` names the page or component the element is in.
 - Change that element and nothing else. If \`file\` is a page's file (\`app/(<group>)/<path>/page.tsx\`), use \`editPages\` for that page. If it's one of the site's own components (\`components/<feature>/<kebab-name>.tsx\`), use \`editComponents\` with that component's name, which changes it on every page using it.

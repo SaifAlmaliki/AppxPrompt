@@ -16,11 +16,12 @@ import {
   componentDisplayName,
   nextSiteSave,
   openSiteFile,
+  siteRejectionKey,
   siteSaveFailure,
   type SiteEditedFile,
   type SiteSaveFailure,
 } from "@/lib/site-edit-state"
-import { isSiteComponentTag, siteElementKind, type SiteElementKind } from "@/lib/site-element-kind"
+import { isSiteComponentTag, SITE_ELEMENT_KIND_NAMES, siteElementKind, siteElementKindNamed, type SiteElementKind } from "@/lib/site-element-kind"
 import type { SiteElementEdit, SiteElementInfo } from "@/lib/site-element-source"
 import { sourceVersion, type InspectedSiteElement, type SiteRect } from "@/lib/site-inspector-protocol"
 import { siteFileOwner, type SitePlan } from "@/lib/site-protocol"
@@ -91,6 +92,23 @@ export function useSiteElementLabel() {
   return React.useCallback((tag: string) => (isSiteComponentTag(tag) ? componentDisplayName(tag) : t(siteElementKind(tag))), [t])
 }
 
+/** What the agent calls an element, in English as mobile's are: its kind's name, or a component's name as words. */
+export function siteElementAgentLabel(tag: string): string {
+  return isSiteComponentTag(tag) ? componentDisplayName(tag) : SITE_ELEMENT_KIND_NAMES[siteElementKind(tag)]
+}
+
+/** The owner's words for a label sent to the agent: a kind in their language; a component's name as it was. */
+export function useSiteSentElementLabel() {
+  const t = useTranslations("workspace.site.elements")
+  return React.useCallback(
+    (label: string) => {
+      const kind = siteElementKindNamed(label)
+      return kind ? t(kind) : label
+    },
+    [t]
+  )
+}
+
 /**
  * Edit mode in the website preview: what's selected, and the owner's hand edits as they go to the server. A file
  * opens only through the server's ownership check; the preview shows a change once the save has reached it.
@@ -101,7 +119,6 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const t = useTranslations("workspace.errors")
   const tSite = useTranslations("workspace.site.editor.saveProblems")
   const tEditor = useTranslations("workspace.site.editor")
-  const elementLabel = useSiteElementLabel()
   const openUpgrade = useUpgradeDialog()
   const { refresh: refreshAccount } = useAuth()
 
@@ -256,17 +273,19 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
       const body = await response?.json().catch(() => null)
       if (!response?.ok || typeof body?.code !== "string") {
         const failure = siteSaveFailure(response?.status ?? null, body)
-        // The site's own words where the server's are an app's; otherwise the server's, which name the problem.
+        // The site's own words where the server's are an app's, or the checker's, which are for the agent.
         const message =
           failure === "busy"
             ? tSite("busy")
             : failure === "changed"
               ? tSite("changed")
-              : typeof body?.error === "string"
-                ? body.error
-                : failure === "offline"
-                  ? t("saveEditOffline")
-                  : t("saveEditFailed")
+              : failure === "rejected"
+                ? tSite(siteRejectionKey(body))
+                : typeof body?.error === "string"
+                  ? body.error
+                  : failure === "offline"
+                    ? t("saveEditOffline")
+                    : t("saveEditFailed")
         setSaveError({ failure, message })
         ok = false
         continue
@@ -669,12 +688,12 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
       const sent = await send({
         action: "message",
         content,
-        element: { file: current.file, line, label: elementLabel(current.tag), screen: screenName(current.file), snippet },
+        element: { file: current.file, line, label: siteElementAgentLabel(current.tag), screen: screenName(current.file), snippet },
       })
       if (sent) setAttached(false)
       return sent
     },
-    [elementLabel, flush, loadSource, screenName, send]
+    [flush, loadSource, screenName, send]
   )
 
   return {

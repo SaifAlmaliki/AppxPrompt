@@ -89,6 +89,13 @@ describe("the web planner edits a built site", () => {
     expect(changing).toMatch(/After `update_app`, reply with one short sentence[^\n]*don't say it's finished/)
   })
 
+  it("after update_app, words each of its two answers: a free change done, a round of changes still to come", () => {
+    const line = changing.split("\n").find((l) => l.startsWith("- After `update_app`"))!
+    // As update_app answers: "no page is rebuilt" for a free change, "don't say they're finished yet" for a round.
+    expect(line).toMatch(/no page is rebuilt[^.]*updated/)
+    expect(line).toMatch(/Otherwise[^.]*don't say it's finished: a message follows when it is\./)
+  })
+
   it("maps a selected element to its page, its component, or the generated shell", () => {
     expect(selected).toContain('`<selected-element file="..." line="..." label="..." screen="...">`')
     expect(selected).toMatch(/Change that element and nothing else/)
@@ -102,6 +109,32 @@ describe("the web planner edits a built site", () => {
     expect(selected).toMatch(/Edit mode/)
     expect(selected).toMatch(/text, images, spacing and colours by hand/)
     expect(selected).toMatch(/still make the change/)
+  })
+})
+
+describe("teaching how to change a built site", () => {
+  const state = (status: WebPlannerState["status"], builtPages: number, withPlan = true): WebPlannerState => ({
+    ...BUILT_SITE_STATE,
+    status,
+    builtPages,
+    plan: withPlan ? plan : null,
+  })
+
+  it.each([
+    ["the interview", state("planning", 0, false)],
+    ["a proposed plan", state("planning", 0)],
+    ["the first build", state("building", 0)],
+    ["a first build that failed before any page", state("failed", 0)],
+  ])("leaves it out during %s", (_label, current) => {
+    expect(webPlannerInstructions(current)).not.toContain("# Changing a built site")
+  })
+
+  it.each([
+    ["a ready site", state("ready", 3)],
+    ["a failed round with built pages", state("failed", 2)],
+    ["a rebuild of a built site", state("building", 3)],
+  ])("teaches it for %s", (_label, current) => {
+    expect(webPlannerInstructions(current)).toContain("# Changing a built site")
   })
 })
 

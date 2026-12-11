@@ -930,7 +930,7 @@
           "light": "Light",
           "dark": "Dark"
         },
-        "building": "Your site is being built. You can switch its theme once it's done.",
+        "building": "The agent is working on your site. You can switch its theme once it's done.",
         "saveFailed": "Couldn't save the theme, so your site is back to the one it had. Please try again."
       },
       "readOnly": {
@@ -986,7 +986,11 @@
           "busy": "The agent is working on the site. Your edit saves once it's done.",
           "changed": "This page changed since you started editing. Getting the latest version drops the changes you haven't saved.",
           "imageRefused": "The spot your image was for changed while it was being made. Your image is kept: pick where it goes, or discard it.",
-          "rejectedKept": "Your changes are still here, but they aren't saved. Discarding them goes back to the saved version."
+          "rejectedKept": "Your changes are still here, but they aren't saved. Discarding them goes back to the saved version.",
+          "rejected": "This change would stop the site from working, so it wasn't saved.",
+          "rejectedBroken": "This change would break the page's code, so it wasn't saved.",
+          "rejectedStamped": "This change carries the live preview's own markers, so it wasn't saved.",
+          "rejectedImage": "This change shows an image from an address the site can't load images from, so it wasn't saved."
         },
         "fields": {
           "text": "Text",
@@ -1934,7 +1938,7 @@
     "projectNotFound": "Project not found.",
     "webNotYet": "This isn't available for websites yet.",
     "themeNotFound": "Theme not found.",
-    "siteThemeBuilding": "Your site is being built. You can switch its theme once it's done.",
+    "siteThemeBuilding": "The agent is working on your site. You can switch its theme once it's done.",
     "sessionLookupFailed": "Session lookup failed.",
     "anonymousCreator": "AppxPrompt creator",
     "passthrough": "{message}",

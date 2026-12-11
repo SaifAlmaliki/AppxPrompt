@@ -2,9 +2,13 @@ import { NextResponse } from "next/server"
 import { z } from "zod"
 
 import { activeBuild } from "@/lib/agent/builds"
+import { getRun } from "@/lib/agent/runs"
 import { saveSiteTheme } from "@/lib/generated-site/theme"
 import { errorResponse, type ErrorKey } from "@/lib/i18n/server"
 import { requireSiteOwner } from "@/lib/web-projects/guard"
+
+// Rewriting the theme's files and syncing them into the preview's VM.
+export const maxDuration = 60
 
 type Context = { params: Promise<{ projectId: string }> }
 
@@ -17,8 +21,8 @@ function error(key: ErrorKey, status: number) {
 
 /**
  * Switches the owner's website to another theme of its design direction, free: the plan, and the generated files
- * that hold the theme, written into the preview. Refused while the site is being built, as the agent's set_theme is,
- * since the build writes those files too. `synced: false` means the preview gets them when it next starts.
+ * that hold the theme, written into the preview. Refused while the agent works on the site or builds it, as a hand
+ * edit is, since the agent writes those files too. `synced: false` means the preview gets them when it next starts.
  */
 export async function PUT(request: Request, { params }: Context) {
   const { projectId } = await params
@@ -28,7 +32,7 @@ export async function PUT(request: Request, { params }: Context) {
 
   const parsed = themeSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return error("invalidRequest", 400)
-  if (project.status === "building" || (await activeBuild(project.id))) return error("siteThemeBuilding", 409)
+  if (project.status === "building" || getRun(project.id) || (await activeBuild(project.id))) return error("siteThemeBuilding", 409)
 
   const saved = await saveSiteTheme(project.id, parsed.data.themeId)
   if (!saved) return error("themeNotFound", 404)

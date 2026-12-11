@@ -9,9 +9,12 @@ import {
   nextSiteSave,
   openSiteFile,
   scaledSiteRect,
+  siteRejectionKey,
   siteSaveFailure,
 } from "@/lib/site-edit-state"
 import { sourceVersion } from "@/lib/site-inspector-protocol"
+import ar from "@/messages/ar.json"
+import en from "@/messages/en.json"
 
 const B = `export default function Home() {
   return (
@@ -124,6 +127,30 @@ describe("siteSaveFailure", () => {
     expect(siteSaveFailure(409, {})).toBe("failed")
     expect(siteSaveFailure(500, { reason: "saveEditFailed" })).toBe("failed")
     expect(siteSaveFailure(null, null)).toBe("offline")
+  })
+})
+
+describe("siteRejectionKey", () => {
+  it("words a refused edit for the owner by its rejection, never by the checker's own words", () => {
+    expect(siteRejectionKey({ rejection: "stamped", problem: "It has data-af-source…" })).toBe("rejectedStamped")
+    expect(siteRejectionKey({ rejection: "parse", problem: "It doesn't parse…" })).toBe("rejectedBroken")
+    expect(siteRejectionKey({ rejection: "image", problem: "3: The image…" })).toBe("rejectedImage")
+    expect(siteRejectionKey({ rejection: "fatal", problem: "It imports left-pad…" })).toBe("rejected")
+  })
+
+  it("falls back on the generic words for anything else", () => {
+    expect(siteRejectionKey({ problem: "It doesn't parse" })).toBe("rejected")
+    expect(siteRejectionKey({ rejection: "toString" })).toBe("rejected")
+    expect(siteRejectionKey(null)).toBe("rejected")
+  })
+
+  it("has the words in English and Arabic, without a bare # in the Arabic", () => {
+    const keys = ["rejected", "rejectedBroken", "rejectedStamped", "rejectedImage"]
+    for (const messages of [en, ar]) {
+      const problems = messages.workspace.site.editor.saveProblems as Record<string, string>
+      for (const key of keys) expect(problems[key], key).toMatch(/\S/)
+    }
+    for (const key of keys) expect((ar.workspace.site.editor.saveProblems as Record<string, string>)[key]).not.toContain("#")
   })
 })
 

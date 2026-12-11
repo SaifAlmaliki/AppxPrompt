@@ -21,6 +21,24 @@ export function siteElementKind(tag: string): SiteElementKind {
   return "container"
 }
 
+/** Each kind's English name, which the agent is given; the owner sees it in their own language. */
+export const SITE_ELEMENT_KIND_NAMES: Readonly<Record<SiteElementKind, string>> = {
+  heading: "Heading",
+  text: "Text",
+  link: "Link",
+  button: "Button",
+  image: "Image",
+  input: "Field",
+  icon: "Icon",
+  section: "Section",
+  container: "Container",
+}
+
+/** The kind an English name sent to the agent stands for, or null for anything else, such as a component's name. */
+export function siteElementKindNamed(name: string): SiteElementKind | null {
+  return SITE_ELEMENT_KINDS.find((kind) => SITE_ELEMENT_KIND_NAMES[kind] === name) ?? null
+}
+
 /** A call site of one of the site's components, such as `<HeroSplit … />`, rather than an element. */
 export function isSiteComponentTag(tag: string): boolean {
   return /^[A-Z]/.test(tag) && siteElementKind(tag) === "container"

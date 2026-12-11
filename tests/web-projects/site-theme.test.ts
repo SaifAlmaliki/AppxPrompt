@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   /** The stored project. The owner guard only finds it for its owner. */
   project: null as Record<string, unknown> | null,
   build: null as object | null,
+  run: null as object | null,
   merge: vi.fn(),
   put: vi.fn(),
   /** site_files, by path. */
@@ -30,6 +31,7 @@ vi.mock("@/lib/i18n/server", () => ({
   errorResponse: async (key: string, status: number, extra?: object) => Response.json({ key, ...extra }, { status }),
 }))
 vi.mock("@/lib/agent/builds", () => ({ activeBuild: async () => mocks.build }))
+vi.mock("@/lib/agent/runs", () => ({ getRun: () => mocks.run }))
 vi.mock("@/lib/agent/web/site-plan", () => ({ mergeSitePlan: mocks.merge }))
 vi.mock("@/lib/generated-site/store", () => ({
   putSiteFiles: mocks.put,
@@ -39,7 +41,7 @@ vi.mock("@/lib/generated-site/store", () => ({
 vi.mock("@/lib/site-sandbox/runner", () => ({ getSiteRunner: () => ({ sync: mocks.sync }) }))
 vi.mock("@/lib/billing/credits", () => ({ spendCredits: mocks.spendCredits, spendCreditParts: mocks.spendCreditParts }))
 
-import { PUT } from "@/app/api/projects/[projectId]/site-theme/route"
+import { maxDuration, PUT } from "@/app/api/projects/[projectId]/site-theme/route"
 import { DESIGN_DIRECTIONS } from "@/lib/generated-site/directions"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { saveSiteTheme } from "@/lib/generated-site/theme"
@@ -68,6 +70,7 @@ beforeEach(() => {
   mocks.user = { id: 7 }
   mocks.project = { id: PROJECT, userId: 7, platform: "web", status: "ready", plan: plan() }
   mocks.build = null
+  mocks.run = null
   mocks.merge.mockReset()
   mocks.merge.mockImplementation(async (_id: string, changes: Partial<SitePlan>) => {
     mocks.project!.plan = { ...(mocks.project!.plan as SitePlan), ...changes }
@@ -232,7 +235,8 @@ describe("PUT site-theme", () => {
   it.each([
     ["the project is building", () => (mocks.project!.status = "building")],
     ["a build is active", () => (mocks.build = { id: "b1" })],
-  ])("409 while %s, as set_theme refuses, changing nothing", async (_label, arrange) => {
+    ["the agent is working", () => (mocks.run = { projectId: PROJECT })],
+  ])("409 while %s, as the site-files route refuses, changing nothing", async (_label, arrange) => {
     arrange()
     const response = await put({ themeId: "sea-glass" })
     expect(response.status).toBe(409)
@@ -248,6 +252,10 @@ describe("PUT site-theme", () => {
     expect(body.plan.design.themeId).toBe("sea-glass")
     expect(body.files.map((f: SiteFile) => f.path)).toContain("app/globals.css")
     expect(body.synced).toBe(true)
+  })
+
+  it("has a minute to rewrite and sync the theme's files", () => {
+    expect(maxDuration).toBe(60)
   })
 
   it("costs no credits", async () => {
