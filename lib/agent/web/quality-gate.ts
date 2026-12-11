@@ -40,8 +40,10 @@ export const GATE_FORMAT = {
 
 /** Lint also takes the agent's paths. */
 export const GATE_COMMANDS: Readonly<Record<Exclude<GateStep, "format">, GateCommand>> = {
-  // --no-errors-on-unmatched: a path Biome's includes leave out isn't a failure.
-  lint: { cmd: "node_modules/.bin/biome", args: ["check", "--no-errors-on-unmatched"], timeoutMs: 60_000, label: "Biome" },
+  // The linter only: the VM's copy is stamped, so `check` would report its longer lines as unformatted. Format has
+  // already formatted and sorted imports on the files as stored. --no-errors-on-unmatched: a path Biome's includes
+  // leave out isn't a failure.
+  lint: { cmd: "node_modules/.bin/biome", args: ["lint", "--no-errors-on-unmatched"], timeoutMs: 60_000, label: "Biome" },
   types: { cmd: "node_modules/.bin/tsc", args: ["--noEmit", "-p", "tsconfig.json"], timeoutMs: 120_000, label: "TypeScript" },
   tests: { cmd: "node_modules/.bin/vitest", args: ["run", "--passWithNoTests"], timeoutMs: 90_000, label: "Vitest" },
   // With its cleanup (BUILD_CLEANUP), at most 240 s.

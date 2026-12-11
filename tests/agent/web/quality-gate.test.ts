@@ -100,7 +100,7 @@ describe("the quality gate", () => {
     const gate = setup()
     expect(await gate.runAll(false)).toEqual({ ok: true })
     expect(gate.commands()).toEqual([
-      `node_modules/.bin/biome check --no-errors-on-unmatched ${PAGE} ${FORM}`,
+      `node_modules/.bin/biome lint --no-errors-on-unmatched ${PAGE} ${FORM}`,
       "node_modules/.bin/tsc --noEmit -p tsconfig.json",
       "node_modules/.bin/vitest run --passWithNoTests",
     ])
@@ -226,7 +226,7 @@ describe("the quality gate", () => {
   it("never quotes a stamp from the VM's files in its output", async () => {
     const gate = setup({
       handler: (cmd, args) => {
-        if (cmd === "node_modules/.bin/biome" && args[0] === "check") {
+        if (cmd === "node_modules/.bin/biome" && args[0] === "lint") {
           return { exitCode: 1, stdout: `${PAGE}:3:5 lint\n  3 | <main data-af-source="${PAGE}:3:main" data-af-version="0123abcd">`, stderr: "" }
         }
       },
@@ -239,7 +239,7 @@ describe("the quality gate", () => {
     const gate = setup({
       secrets: ["very-secret-internal-value"],
       handler: (cmd, args) => {
-        if (cmd === "node_modules/.bin/biome" && args[0] === "check" && args[1] !== "--write") {
+        if (cmd === "node_modules/.bin/biome" && args[0] === "lint") {
           return { exitCode: 1, stdout: `\u001b[31m${PAGE}:3:1 lint/a11y\u001b[0m`, stderr: "very-secret-internal-value" }
         }
       },

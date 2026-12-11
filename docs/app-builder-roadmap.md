@@ -209,8 +209,8 @@
 - **The page check** (`lib/agent/web/page-check.ts`). The page is synced into the VM and requested as the owner, through the `x-appxprompt-internal` header with the preview cookie. It fails on a status other than 200, Next's error page, a Suspense boundary the server gave up on (except the bail-out to client rendering), or a dev-log error line that names the page's file or a file it imports. A failure gets a fix from the model and another check, up to 2 fix rounds, and then the page fails. Errors that only happen in the browser can't be seen here. When the VM is starting, a delivery waits up to 60 s for it. After 5 deliveries without a running VM the build stops waiting, and the count goes back to zero whenever a check or gate command actually runs.
 - **The review pass.** A design review of each checked page against the plan and the first finished page returns up to 6 fixes, and one rewrite applies them. The rewrite is kept only if it passes the page check, and otherwise the checked code stays. Either way the page is done.
 - **The quality gate** (`lib/agent/web/quality-gate.ts`, `site_builds`). Each command is one delivery (`site_builds.gate_step`), so each stays well under the worker's 300 s:
-  - format: `biome check --write` on the agent's files, 60 s, which saves what it changed
-  - lint: `biome check` on the agent's files, 60 s
+  - format: `SiteRunner.format` on the agent's files, which writes them unstamped, runs Biome's `nursery/useSortedClasses` fix (20 s) and `biome check --write` (40 s), reads them back, writes them stamped again and saves what changed
+  - lint: `biome lint` on the agent's files, 60 s. It's the linter only, because the VM's copy carries the preview's source stamps and its longer lines would fail the formatter check.
   - types: `tsc --noEmit` on the whole site, 120 s
   - tests: `vitest run --passWithNoTests`, 90 s
   
