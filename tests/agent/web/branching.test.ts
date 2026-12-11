@@ -94,6 +94,10 @@ vi.mock("@/lib/agent/web/pages-store", async (importOriginal) => {
   }
 })
 vi.mock("@/lib/agent/web/build-state", () => ({ ensureSiteBuild: vi.fn(async () => {}) }))
+vi.mock("@/lib/agent/web/changes", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/agent/web/changes")>()),
+  applySiteChanges: vi.fn(),
+}))
 vi.mock("@/lib/generated-site/store", () => ({ listSiteFiles: vi.fn(async () => []), readSiteFiles: vi.fn(async () => []) }))
 vi.mock("@/lib/agent/builds", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/agent/builds")>()
@@ -114,6 +118,7 @@ import { prepareScreens, runBuildStep } from "@/lib/agent/builder"
 import { failBuild, startBuild } from "@/lib/agent/builds"
 import { runPlannerTurn } from "@/lib/agent/planner"
 import { ensureSiteBuild } from "@/lib/agent/web/build-state"
+import { applySiteChanges, type SiteChanges } from "@/lib/agent/web/changes"
 import { runSiteBuildStep } from "@/lib/agent/web/build-step"
 import { failWaitingSitePages, prepareSitePages, sitePageCostRows } from "@/lib/agent/web/pages-store"
 import { runWebPlannerTurn } from "@/lib/agent/web/planner"
@@ -324,6 +329,116 @@ describe("agent route", () => {
     expect(response.status).toBe(200)
     await response.text()
     expect(runPlannerTurn).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("agent route: a website's chat changes", () => {
+  const built = () => ({ ...sitePlanFixture(), buildSteps: { foundation: true, shell: true } })
+  const events = async (response: Response) =>
+    (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as AgentEvent)
+  const siteConfig = { path: "lib/site-config.ts", content: "export const site = {}" }
+
+  function turnWith(changes: SiteChanges) {
+    vi.mocked(runWebPlannerTurn).mockResolvedValueOnce({ confirmed: false, plan: changes.plan, changes })
+  }
+
+  it("saves a change to the header, footer or site details free, with no build", async () => {
+    const plan = built()
+    s.rows.projects = [webProject({ status: "ready", plan })]
+    const next = { ...plan, navigation: { ...plan.navigation, footer: [] } }
+    turnWith({ plan: next, removedPageIds: [], removedFiles: [], moves: [] })
+    vi.mocked(applySiteChanges).mockResolvedValueOnce({ plan: next, put: [siteConfig], removed: [] })
+
+    const sent = await events(await agent({ action: "message", content: "Take the footer links out" }))
+
+    expect(applySiteChanges).toHaveBeenCalledWith(PROJECT_ID, expect.objectContaining({ plan: next }))
+    expect(inserts("credit_transactions")).toEqual([])
+    expect(startBuild).not.toHaveBeenCalled()
+    expect(sent).toContainEqual({ type: "site-plan", plan: next })
+    expect(sent).toContainEqual({ type: "site-files", put: [siteConfig], removed: [] })
+    expect(sent.some((event) => event.type === "project-title")).toBe(false)
+  })
+
+  it("renames the project with the site, unless its owner named it", async () => {
+    const plan = built()
+    const next = { ...plan, siteName: "Leith Physio" }
+    s.rows.projects = [webProject({ status: "ready", plan })]
+    s.updateReturning.projects = [{ title: "Leith Physio" }]
+    turnWith({ plan: next, removedPageIds: [], removedFiles: [], moves: [] })
+    vi.mocked(applySiteChanges).mockResolvedValueOnce({ plan: next, put: [siteConfig], removed: [] })
+    const sent = await events(await agent({ action: "message", content: "We're Leith Physio now" }))
+    expect(s.updated).toContainEqual({ table: "projects", set: { title: "Leith Physio" } })
+    expect(sent).toContainEqual({ type: "project-title", title: "Leith Physio" })
+
+    s.updated = []
+    s.rows.projects = [webProject({ status: "ready", plan, titleByOwner: true })]
+    turnWith({ plan: next, removedPageIds: [], removedFiles: [], moves: [] })
+    vi.mocked(applySiteChanges).mockResolvedValueOnce({ plan: next, put: [siteConfig], removed: [] })
+    const kept = await events(await agent({ action: "message", content: "We're Leith Physio now" }))
+    expect(s.updated.some((row) => row.table === "projects" && "title" in (row.set as object))).toBe(false)
+    expect(kept.some((event) => event.type === "project-title")).toBe(false)
+  })
+
+  it("charges a round of page changes, saves it and builds it, with the saved files as the build's first events", async () => {
+    const plan = built()
+    s.rows.projects = [webProject({ status: "ready", plan })]
+    s.insertReturning.builds = [BUILD]
+    const next = { ...plan, pendingChanges: { edits: { services: "Add the prices" }, added: [], updated: ["Treatments"], removed: [] } }
+    const moved = { path: "app/(marketing)/treatments/page.tsx", content: "services code" }
+    turnWith({ plan: next, removedPageIds: [], removedFiles: [], moves: [] })
+    vi.mocked(applySiteChanges).mockResolvedValueOnce({ plan: next, put: [moved], removed: ["app/(marketing)/services/page.tsx"] })
+    vi.mocked(sitePageCostRows).mockResolvedValueOnce(plan.pages.map((page) => ({ slug: page.id, code: "built" })))
+    vi.mocked(prepareSitePages).mockResolvedValueOnce(rowsFrom(next, PROJECT_ID))
+
+    await (await agent({ action: "message", content: "Add the prices to the treatments page" })).text()
+
+    const [spent] = inserts("credit_transactions") as { amount: number; reason: string }[][]
+    expect(spent.map((row) => [row.amount, row.reason])).toEqual([[-5, "edit"]])
+    expect(vi.mocked(sitePageCostRows).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(applySiteChanges).mock.invocationCallOrder[0])
+    const [, buildPlan, firstEvents, charge] = vi.mocked(startBuild).mock.calls[0]
+    expect(buildPlan).toBe(next)
+    expect(firstEvents).toEqual([
+      { type: "site-plan", plan: next },
+      { type: "site-files", put: [moved], removed: ["app/(marketing)/services/page.tsx"] },
+    ])
+    expect(charge).toEqual({ id: expect.any(String), credits: 5 })
+  })
+
+  it("refunds the charge when the changes can't be saved, and starts no build", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const plan = built()
+    s.rows.projects = [webProject({ status: "ready", plan })]
+    s.rows.users = [{ credits: 95, monthlyCredits: 0 }]
+    const next = { ...plan, pendingChanges: { edits: { services: "Add the prices" }, added: [], updated: ["Treatments"], removed: [] } }
+    turnWith({ plan: next, removedPageIds: [], removedFiles: [], moves: [] })
+    vi.mocked(applySiteChanges).mockRejectedValueOnce(new Error("connection reset"))
+    vi.mocked(sitePageCostRows).mockResolvedValue(plan.pages.map((page) => ({ slug: page.id, code: "built" })))
+
+    const sent = await events(await agent({ action: "message", content: "Add the prices" }))
+
+    const reasons = (inserts("credit_transactions") as { reason: string }[][]).flat().map((row) => row.reason)
+    expect(reasons).toEqual(["edit", "refund"])
+    expect(startBuild).not.toHaveBeenCalled()
+    expect(sent.some((event) => event.type === "error")).toBe(true)
+    vi.mocked(sitePageCostRows).mockReset()
+    vi.mocked(sitePageCostRows).mockResolvedValue([])
+  })
+
+  it("leaves the site as it was when the changes can't be paid for", async () => {
+    const plan = built()
+    s.rows.projects = [webProject({ status: "ready", plan })]
+    s.updateReturning.users = []
+    const next = { ...plan, pendingChanges: { edits: { services: "Add the prices" }, added: [], updated: ["Treatments"], removed: [] } }
+    turnWith({ plan: next, removedPageIds: [], removedFiles: [], moves: [] })
+
+    const sent = await events(await agent({ action: "message", content: "Add the prices" }))
+
+    expect(applySiteChanges).not.toHaveBeenCalled()
+    expect(startBuild).not.toHaveBeenCalled()
+    expect(sent).toContainEqual({ type: "upgrade", reason: "credits" })
   })
 })
 

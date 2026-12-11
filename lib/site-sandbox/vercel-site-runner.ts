@@ -12,10 +12,12 @@ import { sandboxAllowedFor } from "@/lib/sandbox/allowed"
 import type { SitePreviewStatus } from "@/lib/site-preview-protocol"
 import {
   checkSiteExec,
+  checkSiteRemovePaths,
   checkSiteRequestPath,
   SITE_BUILD_LIMITS,
   SITE_FORMAT_LIMITS,
   SITE_PREVIEW_LIMITS,
+  SITE_REMOVE_TIMEOUT_MS,
   type SiteExecCommand,
   type SiteExecResult,
   SiteFormatError,
@@ -572,6 +574,19 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
         if (writes.length > 0) await (await sdk.get(running.sandboxId)).writeFiles(writes)
         return true
       } catch {
+        return false
+      }
+    },
+
+    async remove(projectId, paths) {
+      checkSiteRemovePaths(paths)
+      if (!runningOf(await state.get(projectId).catch(() => null))) return false
+      if (paths.length === 0) return true
+      try {
+        const result = await exec(projectId, "rm", ["-f", "--", ...paths], SITE_REMOVE_TIMEOUT_MS)
+        return result.exitCode === 0
+      } catch (error) {
+        if (error instanceof TypeError) throw error
         return false
       }
     },

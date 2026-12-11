@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  isFreeSiteChange,
   linksToPath,
   planSiteChanges,
   rewriteSiteLinks,
   siteChangeTitle,
+  siteLinkMoves,
   type SiteChangeRequest,
   type SiteChanges,
 } from "@/lib/agent/web/changes"
@@ -141,6 +143,30 @@ describe("planSiteChanges", () => {
     expect(faq.plan.pendingChanges!.edits).toEqual({ about: "Add a link to FAQ (/faq)." })
     expect(faq.plan.pendingChanges!.added).toEqual(["FAQ"])
     expect(planSiteChanges(plan, files, req({ addPages: [page("faq", "/faq", { linkFrom: ["blog"] })] }), 5)).toMatch(/linkFrom names blog/)
+  })
+
+  it("puts the link in the purpose of a linkFrom page that has no code yet, so its build adds it", () => {
+    const two = changed(
+      { addPages: [page("faq", "/faq", { name: "FAQ", linkFrom: ["home"] }), page("help", "/help", { name: "Help", linkFrom: ["faq"] })] },
+      plan,
+      6,
+    )
+    expect(two.plan.pages.find((p) => p.id === "faq")!.purpose).toBe("The faq page Add a link to Help (/help).")
+    expect(two.plan.pendingChanges!.edits).toEqual({ home: "Add a link to FAQ (/faq)." })
+
+    const unbuilt = planSiteChanges(plan, files.filter((file) => file.path !== pageFilePath(about)), req({ addPages: [page("faq", "/faq", { name: "FAQ", linkFrom: ["about"] })] }), 5) as SiteChanges
+    expect(unbuilt.plan.pages.find((p) => p.id === "about")!.purpose).toBe("Meet the team Add a link to FAQ (/faq).")
+    expect(unbuilt.plan.pendingChanges!.edits).toEqual({})
+  })
+
+  it("doesn't call a removed page's path gone when a moved page takes it", () => {
+    const taken = changed({ removePageIds: ["services"], editPages: [{ ...about, path: "/services", request: "" }] })
+    expect(taken.moves).toEqual([
+      { id: "about", fromPath: "/about", toPath: "/services", fromFile: "app/(marketing)/about/page.tsx", toFile: "app/(marketing)/services/page.tsx" },
+    ])
+    expect(taken.removedFiles).toEqual([])
+    expect(taken.plan.pendingChanges!.edits).toEqual({})
+    expect(taken.plan.pendingChanges!.components).toEqual({})
   })
 
   it("refuses a new page the site already has", () => {
@@ -312,6 +338,58 @@ describe("rewriteSiteLinks", () => {
       ["/about/team", "/about/team"],
     ])
     expect(rewriteSiteLinks(`"/about/team" "/about/story"`, moves)).toBe(`"/about/team" "/company/story"`)
+  })
+})
+
+describe("siteLinkMoves", () => {
+  const move = (fromPath: string, toPath: string, id = fromPath.slice(1)) => ({
+    id,
+    fromPath,
+    toPath,
+    fromFile: `app/(marketing)${fromPath}/page.tsx`,
+    toFile: `app/(marketing)${toPath}/page.tsx`,
+  })
+
+  it("maps each moved path to its new one and keeps the pages nested under a moved path where they are", () => {
+    const pricing = page("pricing", "/services/pricing")
+    const pages = [home, { ...services, path: "/treatments" }, pricing, about]
+    const links = siteLinkMoves(pages, [move("/services", "/treatments")])
+    expect(links).toEqual(
+      new Map([
+        ["/services", "/treatments"],
+        ["/services/pricing", "/services/pricing"],
+      ]),
+    )
+    expect(rewriteSiteLinks(`"/services" "/services/pricing" "/services/x"`, links)).toBe(`"/treatments" "/services/pricing" "/treatments/x"`)
+  })
+
+  it("lets a nested page's own move win, swaps paths, and leaves out a move that only changes the kind", () => {
+    const team = page("team", "/about/team")
+    const pages = [home, { ...about, path: "/company" }, { ...team, path: "/team" }, { ...services, path: "/book" }, { ...book, path: "/services" }]
+    const links = siteLinkMoves(pages, [
+      move("/about", "/company"),
+      move("/about/team", "/team", "team"),
+      move("/services", "/book"),
+      move("/book", "/services"),
+      { ...move("/faq", "/faq"), toFile: "app/(app)/faq/page.tsx" },
+    ])
+    expect(links).toEqual(
+      new Map([
+        ["/about", "/company"],
+        ["/about/team", "/team"],
+        ["/services", "/book"],
+        ["/book", "/services"],
+      ]),
+    )
+  })
+})
+
+describe("isFreeSiteChange", () => {
+  it("is free when the round of changes is the one the plan had", () => {
+    const earlier = sitePlan({ pendingChanges: { edits: { about: "Shorter" }, added: [], updated: ["About"], removed: [] } })
+    expect(isFreeSiteChange(plan, changed({ siteName: "Leith Physio" }))).toBe(true)
+    expect(isFreeSiteChange(structuredClone(earlier), changed({ siteName: "Leith Physio" }, earlier))).toBe(true)
+    expect(isFreeSiteChange(plan, changed({ editPages: [{ ...about, request: "Shorter" }] }))).toBe(false)
   })
 })
 

@@ -8,6 +8,7 @@ import { applyAppChanges } from "@/lib/agent/changes"
 import { runPlannerTurn } from "@/lib/agent/planner"
 import { emitServices } from "@/lib/agent/services-event"
 import { getRun, startRun, type ProjectRun } from "@/lib/agent/runs"
+import { applySiteChanges, isFreeSiteChange, siteChangeTitle, type SiteChanges } from "@/lib/agent/web/changes"
 import { runWebPlannerTurn } from "@/lib/agent/web/planner"
 import { assertCanUseAgent, chargeForBuild, PlanLimitError, planLimitResponse, refundCharge, type BuildCharge } from "@/lib/billing/credits"
 import { requestLocale } from "@/i18n/request"
@@ -166,14 +167,13 @@ async function respond(run: ProjectRun, project: Project, user: SessionUser, t: 
     .select({ fileName: projectAssets.fileName })
     .from(projectAssets)
     .where(eq(projectAssets.projectId, project.id))
-  const planner = isWebPlatform(project.platform) ? runWebPlannerTurn : runPlannerTurn
-  const turn = await planner(run, project, assets.map((a) => a.fileName), {
-    plan: user.plan,
-    credits: user.credits,
-  })
+  const account = { plan: user.plan, credits: user.credits }
+  if (isWebPlatform(project.platform)) {
+    return respondToSite(run, project, user, t, await runWebPlannerTurn(run, project, assets.map((a) => a.fileName), account))
+  }
+  const turn = await runPlannerTurn(run, project, assets.map((a) => a.fileName), account)
   const { confirmed, plan } = turn
-  // Saving a website's changes isn't wired in yet, so only an app's changes are made here.
-  const changes = turn.changes && "removedServices" in turn.changes ? turn.changes : null
+  const changes = turn.changes
   if (!changes && (!confirmed || !plan)) return
 
   // Paid for before anything changes, so a request that can't be paid for leaves the app as it was.
@@ -201,6 +201,71 @@ async function respond(run: ProjectRun, project: Project, user: SessionUser, t: 
   for await (const event of followBuild(build.id)) {
     if (event.type !== "done") run.emit(event)
   }
+}
+
+/**
+ * A website's side of `respond`, as mobile's: the build of a confirmed plan, or the chat's changes. Changes that
+ * leave the round of changes as it was (the site name, navigation or contact details) are saved free, with no build.
+ */
+async function respondToSite(
+  run: ProjectRun,
+  project: Project,
+  user: SessionUser,
+  t: Translator<"errors">,
+  { confirmed, plan, changes }: { confirmed: boolean; plan: SitePlan | null; changes: SiteChanges | null }
+) {
+  if (!changes && (!confirmed || !plan)) return
+  const before = isSitePlan(project.plan) ? project.plan : null
+
+  if (changes && before && isFreeSiteChange(before, changes)) {
+    const saved = await applySiteChanges(project.id, changes)
+    run.emit({ type: "site-plan", plan: saved.plan })
+    if (saved.put.length > 0 || saved.removed.length > 0) run.emit({ type: "site-files", put: saved.put, removed: saved.removed })
+    await renameSite(run, project, before, saved.plan)
+    return
+  }
+
+  // Paid for before anything changes, so a request that can't be paid for leaves the site as it was.
+  let charge: BuildCharge
+  try {
+    charge = await chargeForBuild(project, changes ? changes.plan : plan!, user.plan, t)
+  } catch (cause) {
+    if (!(cause instanceof PlanLimitError)) throw cause
+    run.emit({ type: "upgrade", reason: cause.reason })
+    run.emit({ type: "error", message: cause.message })
+    return
+  }
+  const saved = changes
+    ? await applySiteChanges(project.id, changes).catch(async (cause) => {
+        await refundCharge(project, charge)
+        throw cause
+      })
+    : null
+  if (saved && before) await renameSite(run, project, before, saved.plan)
+  // The build's own events, so a browser that attaches later sees the moved and rewritten files too.
+  const firstEvents: AgentEvent[] = saved
+    ? [
+        { type: "site-plan", plan: saved.plan },
+        ...(saved.put.length > 0 || saved.removed.length > 0 ? [{ type: "site-files" as const, put: saved.put, removed: saved.removed }] : []),
+      ]
+    : []
+  // Keeps this request's stream going through the build. `startRun` sends the final `done`.
+  const build = await startBuild(project, saved?.plan ?? plan!, firstEvents, charge)
+  for await (const event of followBuild(build.id)) {
+    if (event.type !== "done") run.emit(event)
+  }
+}
+
+/** Renames the project after its site once the changes rename the site, unless the owner chose the name. */
+async function renameSite(run: ProjectRun, project: Project, before: SitePlan, after: SitePlan) {
+  const title = siteChangeTitle(project, before, after)
+  if (!title) return
+  const [renamed] = await db
+    .update(projects)
+    .set({ title })
+    .where(and(eq(projects.id, project.id), eq(projects.platform, "web"), eq(projects.titleByOwner, false)))
+    .returning({ title: projects.title })
+  if (renamed) run.emit({ type: "project-title", title: renamed.title })
 }
 
 const encoder = new TextEncoder()

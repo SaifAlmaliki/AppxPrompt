@@ -18,6 +18,11 @@ export interface SiteRunner {
   open(input: { projectId: string; userId: number; plan: PlanId; retry?: boolean }): Promise<SitePreviewStatus>
   /** Writes the files into the running VM. False when no VM is running. */
   sync(projectId: string, files: SiteFile[]): Promise<boolean>
+  /**
+   * Deletes the site's files at `paths` from the running VM, as `rm -f`. Throws TypeError, before anything runs, for a
+   * path a site may not have. False when no VM is running or rm failed.
+   */
+  remove(projectId: string, paths: string[]): Promise<boolean>
   stop(projectId: string): Promise<void>
   /**
    * The same VM for a build, charged to the project's build allowance instead of the preview one. Never waits for a
@@ -159,6 +164,16 @@ export function checkSiteExec(cmd: string, args: string[]): void {
   if (cmd === "rm") checkRm(args)
 }
 
+/** How long `remove`'s rm may take. */
+export const SITE_REMOVE_TIMEOUT_MS = 10_000
+
+/** Throws TypeError unless every path is one a site may have, so `remove` never deletes anything else. */
+export function checkSiteRemovePaths(paths: string[]): void {
+  if (!Array.isArray(paths) || !paths.every((path) => isSafeSitePath(path))) {
+    throw new TypeError("remove only deletes the site's own files.")
+  }
+}
+
 function checkRm(args: string[]) {
   let recursive = false
   let options = true
@@ -180,6 +195,10 @@ function checkRm(args: string[]) {
 const disabledRunner: SiteRunner = {
   open: async () => ({ state: "unavailable" }),
   sync: async () => false,
+  remove: async (_projectId, paths) => {
+    checkSiteRemovePaths(paths)
+    return false
+  },
   stop: async () => {},
   openForBuild: async () => "unavailable",
   // The same TypeErrors as the VM's runner, so a caller's mistake shows whichever runner it gets.
@@ -211,6 +230,7 @@ export function lazySiteRunner(factory: () => Promise<SiteRunner>): SiteRunner {
   return {
     open: async (input) => (await load())?.open(input) ?? { state: "unavailable" },
     sync: async (projectId, files) => (await load())?.sync(projectId, files) ?? false,
+    remove: async (projectId, paths) => (await load() ?? disabledRunner).remove(projectId, paths),
     stop: async (projectId) => {
       await (await load())?.stop(projectId)
     },

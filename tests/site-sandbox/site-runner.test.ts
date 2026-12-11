@@ -262,6 +262,35 @@ describe("sync", () => {
   })
 })
 
+describe("remove", () => {
+  it("remove deletes under site/ and refuses ../x", async () => {
+    const t = setup()
+    expect(await t.runner.remove(P, ["app/(marketing)/services/page.tsx"])).toBe(false)
+    await startRunning(t)
+    const before = t.handles.size > 0 ? [...t.handles.values()][0].commands.length : 0
+    expect(await t.runner.remove(P, ["app/(marketing)/services/page.tsx", "components/shared/service-card.tsx"])).toBe(true)
+    const handle = [...t.handles.values()][0]
+    expect(handle.commands.slice(before).map((run) => [run.cmd, run.args, run.cwd])).toEqual([
+      ["rm", ["-f", "--", "app/(marketing)/services/page.tsx", "components/shared/service-card.tsx"], "/vercel/sandbox/site"],
+    ])
+    const ran = handle.commands.length
+    await expect(t.runner.remove(P, ["../x"])).rejects.toThrow(TypeError)
+    await expect(t.runner.remove(P, ["app/page.tsx", "appx/launcher.mjs"])).rejects.toThrow(TypeError)
+    await expect(t.runner.remove(P, ["-rf"])).rejects.toThrow(TypeError)
+    expect(handle.commands.length).toBe(ran)
+    expect(await t.runner.remove(P, [])).toBe(true)
+    expect(handle.commands.length).toBe(ran)
+  })
+
+  it("answers false when rm fails or the VM's session has run out", async () => {
+    const t = setup({ exec: async () => ({ exitCode: 1, stdout: "", stderr: "rm: cannot remove" }) })
+    await startRunning(t)
+    expect(await t.runner.remove(P, ["app/page.tsx"])).toBe(false)
+    t.advance(SITE_PREVIEW_LIMITS.sessionMs + 1)
+    expect(await t.runner.remove(P, ["app/page.tsx"])).toBe(false)
+  })
+})
+
 describe("format", () => {
   const SITE = "/vercel/sandbox/site/"
   const PAGE = "app/(marketing)/page.tsx"
@@ -453,6 +482,8 @@ describe("getSiteRunner", () => {
     const runner = getSiteRunner()
     expect(await runner.open(input)).toEqual({ state: "unavailable" })
     expect(await runner.sync(P, [])).toBe(false)
+    expect(await runner.remove(P, ["app/page.tsx"])).toBe(false)
+    await expect(runner.remove(P, ["../x"])).rejects.toThrow(TypeError)
     await expect(runner.stop(P)).resolves.toBeUndefined()
   })
 

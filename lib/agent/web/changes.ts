@@ -1,10 +1,16 @@
-// Planning chat changes to a built website: the plan they leave, which pages move or go, and what each page and
-// component that has to be rewritten is asked to do. Nothing here reads or writes the database.
+// Chat changes to a built website: planning them (the plan they leave, which pages move or go, and what each page
+// and component that has to be rewritten is asked to do), which reads nothing, and saving them.
 
+import { isDeepStrictEqual } from "node:util"
+
+import { db } from "@/db"
 import { componentLabel, COMPONENT_NAME } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
-import { normalizeSitePlan, siteComponentProblem, type SitePlanInput, sitePlanTitle } from "@/lib/agent/web/site-plan"
+import { mergeSitePlan, normalizeSitePlan, siteComponentProblem, type SitePlanInput, sitePlanTitle } from "@/lib/agent/web/site-plan"
 import type { SiteFile } from "@/lib/generated-site/files"
+import { generatedSiteFiles } from "@/lib/generated-site/site-files"
+import { deleteSiteFiles, putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
+import { getSiteRunner, type SiteRunner } from "@/lib/site-sandbox/runner"
 import {
   pageFilePath,
   type PlannedPage,
@@ -280,16 +286,22 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
   for (const page of edited.values()) {
     if (page.request.trim() && pageCode(page.id)) addNote(page.id, page.request.trim())
   }
+  // A page with no code yet, a new one among them, is written from its plan, so the link goes in its purpose.
+  const purposeNotes = new Map<string, string[]>()
   for (const page of added) {
     for (const id of linkFrom.get(page.id)!) {
-      if (keptById.has(id) && pageCode(id)) addNote(id, `Add a link to ${page.name} (${page.path}).`)
+      const note = `Add a link to ${page.name} (${page.path}).`
+      if (keptById.has(id) && pageCode(id)) addNote(id, note)
+      else purposeNotes.set(id, [...(purposeNotes.get(id) ?? []), note])
     }
   }
-  // Links to a removed page would lead nowhere, so the pages and components that have them change too.
+  // Links to a removed page would lead nowhere, so the pages and components that have them change too. A path a
+  // moved page takes over still leads somewhere.
+  const gonePages = removed.filter((page) => !nextPaths.has(page.path))
   for (const page of kept) {
     const code = pageCode(page.id)
     if (!code) continue
-    for (const gone of removed.filter((other) => linksToPath(code, other.path))) addNote(page.id, goneNote(gone))
+    for (const gone of gonePages.filter((other) => linksToPath(code, other.path))) addNote(page.id, goneNote(gone))
   }
 
   const components = { ...earlierComponents }
@@ -303,7 +315,7 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
   for (const component of library) {
     const code = stored.get(siteComponentPath(component))
     if (!code) continue
-    for (const gone of removed.filter((page) => linksToPath(code, page.path))) queueComponent(component.name, component.purpose, goneNote(gone))
+    for (const gone of gonePages.filter((page) => linksToPath(code, page.path))) queueComponent(component.name, component.purpose, goneNote(gone))
   }
 
   // What's still waiting from an earlier change comes first, so this one can build on it.
@@ -333,7 +345,10 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
     plan: {
       ...rest,
       siteName: checked.siteName,
-      pages: checked.pages,
+      pages: checked.pages.map((page) => {
+        const notes = purposeNotes.get(page.id)
+        return notes ? { ...page, purpose: [page.purpose, ...notes].join(" ") } : page
+      }),
       navigation: checked.navigation,
       ...(checked.contact ? { contact: checked.contact } : {}),
       components: [...library, ...newComponents],
@@ -343,6 +358,108 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
     removedFiles,
     moves,
   }
+}
+
+/**
+ * What `rewriteSiteLinks` needs for these moves: each moved page's old path to its new one, and every page still
+ * at a path under a moved one mapped to itself, so "/services/pricing" stays put when "/services" moves. A move that
+ * only changes the kind keeps its path, so it moves no link.
+ */
+export function siteLinkMoves(pages: PlannedPage[], moves: PageMove[]): Map<string, string> {
+  const links = new Map(moves.filter((move) => move.fromPath !== move.toPath).map((move) => [move.fromPath, move.toPath]))
+  const prefixes = [...links.keys()].filter((path) => path !== "/")
+  for (const page of pages) {
+    if (!links.has(page.path) && prefixes.some((prefix) => page.path.startsWith(`${prefix}/`))) links.set(page.path, page.path)
+  }
+  return links
+}
+
+/** Whether the changes leave the round of changes as the plan had it, so no page is rebuilt and nothing is charged. */
+export function isFreeSiteChange(before: SitePlan, changes: SiteChanges): boolean {
+  return isDeepStrictEqual(changes.plan.pendingChanges ?? null, before.pendingChanges ?? null)
+}
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+export type ApplySiteChangesDeps = {
+  transaction: <T>(run: (tx: Transaction) => Promise<T>) => Promise<T>
+  runner: Pick<SiteRunner, "sync" | "remove">
+}
+
+export type SavedSiteChanges = {
+  plan: SitePlan
+  /** The files written: moved pages, pages and components whose links changed, and generated files that differed. */
+  put: SiteFile[]
+  /** The files deleted: the removed pages' and the moved pages' old ones. */
+  removed: string[]
+}
+
+function defaultDeps(): ApplySiteChangesDeps {
+  return { transaction: (run) => db.transaction(run), runner: getSiteRunner() }
+}
+
+/** Plan values the changes never set: the design changes through set_theme and the build steps through the build. */
+function savedPlanValues({ design: _design, buildSteps: _buildSteps, backend: _backend, ...plan }: SitePlan): Partial<SitePlan> {
+  // Contact details taken out have to go from the stored plan too, which a merge would otherwise keep.
+  return { ...plan, contact: plan.contact ?? {} }
+}
+
+/**
+ * Saves the changes in one transaction: deletes the removed pages' files, moves each moved page's file (every one
+ * read first, so two pages can swap paths), points every page's and component's links at the moved paths, merges
+ * the plan, and rewrites each generated file whose stored content isn't what the saved plan gives. The page rows
+ * are left to the build, which prepares them. Then the preview's VM gets the same changes, best effort: a VM that
+ * isn't running gets the stored files when it next starts.
+ */
+export async function applySiteChanges(projectId: string, changes: SiteChanges, deps: ApplySiteChangesDeps = defaultDeps()): Promise<SavedSiteChanges> {
+  const { plan, removedFiles, moves } = changes
+  const links = siteLinkMoves(plan.pages, moves)
+  const saved = await deps.transaction(async (tx) => {
+    const codePaths = unique([
+      ...removedFiles,
+      ...moves.flatMap((move) => [move.fromFile, move.toFile]),
+      ...plan.pages.map((page) => pageFilePath(page)),
+      ...plan.components.map(siteComponentPath),
+    ])
+    const stored = new Map((await readSiteFiles(projectId, codePaths, tx)).map((file) => [file.path, file.content]))
+    const next = new Map(stored)
+    for (const path of removedFiles) next.delete(path)
+    const sources = moves.map((move) => ({ move, content: stored.get(move.fromFile) }))
+    for (const { move } of sources) next.delete(move.fromFile)
+    // A page that was never built leaves its new path empty, even when a removed page's file was there.
+    for (const { move, content } of sources) {
+      if (content === undefined) next.delete(move.toFile)
+      else next.set(move.toFile, content)
+    }
+    for (const [path, content] of next) next.set(path, rewriteSiteLinks(content, links))
+
+    const put: SiteFile[] = [...next].filter(([path, content]) => stored.get(path) !== content).map(([path, content]) => ({ path, content }))
+    const removed = [...stored.keys()].filter((path) => !next.has(path))
+    await deleteSiteFiles(projectId, removed, tx)
+    const merged = await mergeSitePlan(projectId, savedPlanValues(plan), tx)
+    // As a theme save does: compared against what's stored, and only once the build has written the shell.
+    if (merged.buildSteps?.shell) {
+      const generated = generatedSiteFiles(merged)
+      const current = new Map((await readSiteFiles(projectId, generated.map((file) => file.path), tx)).map((file) => [file.path, file.content]))
+      put.push(...generated.filter((file) => current.get(file.path) !== file.content))
+    }
+    await putSiteFiles(projectId, put, tx)
+    return { plan: merged, put }
+  })
+
+  const written = new Set(saved.put.map((file) => file.path))
+  const gone = unique([...removedFiles, ...moves.map((move) => move.fromFile)]).filter((path) => !written.has(path))
+  if (gone.length > 0) {
+    await deps.runner.remove(projectId, gone).catch((cause) => {
+      console.error(`Removing a website's files from its preview failed (${cause instanceof Error ? cause.name : "Error"}).`)
+    })
+  }
+  if (saved.put.length > 0) {
+    await deps.runner.sync(projectId, saved.put).catch((cause) => {
+      console.error(`Writing a website's files into its preview failed (${cause instanceof Error ? cause.name : "Error"}).`)
+    })
+  }
+  return { ...saved, removed: gone }
 }
 
 /**

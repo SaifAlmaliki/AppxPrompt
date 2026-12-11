@@ -574,12 +574,15 @@ describe("the runners that aren't the VM", () => {
     })
     await expect(runner.request(A, "https://evil.com")).rejects.toThrow(TypeError)
     await expect(runner.exec(A, "rm", ["-rf", "/"], 1_000)).rejects.toThrow(TypeError)
+    await expect(runner.remove(A, ["../x"])).rejects.toThrow(TypeError)
+    expect(await runner.remove(A, ["app/page.tsx"])).toBe(false)
   })
 
   it("the lazy runner passes openForBuild, request and exec through", async () => {
     const real = {
       open: vi.fn(),
       sync: vi.fn(),
+      remove: vi.fn(async () => true),
       stop: vi.fn(),
       openForBuild: vi.fn(async () => "running" as const),
       request: vi.fn(async () => ({ status: 200, headers: {}, body: "ok" })),
@@ -595,6 +598,8 @@ describe("the runners that aren't the VM", () => {
     expect(real.request).toHaveBeenCalledWith(A, "/x", { method: "GET" })
     expect(await runner.exec(A, "wc", ["-c", "/tmp/appx-dev.log"], 5_000)).toEqual({ exitCode: 0, stdout: "out", stderr: "" })
     expect(real.exec).toHaveBeenCalledWith(A, "wc", ["-c", "/tmp/appx-dev.log"], 5_000)
+    expect(await runner.remove(A, ["app/page.tsx"])).toBe(true)
+    expect(real.remove).toHaveBeenCalledWith(A, ["app/page.tsx"])
   })
 
   it("the lazy runner answers as the disabled one when the real runner can't load", async () => {

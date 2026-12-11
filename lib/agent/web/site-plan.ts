@@ -305,8 +305,12 @@ export function sitePlanTitle(plan: Pick<SitePlan, "siteName">): string | null {
 }
 
 /** Changes these top-level values of the saved site plan and leaves the rest, such as a theme switched meanwhile. */
-export async function mergeSitePlan(projectId: string, changes: Partial<SitePlan>): Promise<SitePlan> {
-  const [project] = await db
+export async function mergeSitePlan(
+  projectId: string,
+  changes: Partial<SitePlan>,
+  tx?: Parameters<Parameters<typeof db.transaction>[0]>[0],
+): Promise<SitePlan> {
+  const [project] = await (tx ?? db)
     .update(projects)
     .set({ plan: sql`${projects.plan} || ${JSON.stringify(changes)}::jsonb` })
     .where(and(eq(projects.id, projectId), eq(projects.platform, "web")))
