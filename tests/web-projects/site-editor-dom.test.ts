@@ -1,0 +1,321 @@
+// The website editor and its hook, rendered for real in happy-dom (the site template's), with fetch stubbed.
+import { pathToFileURL } from "node:url"
+
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+
+import type { SiteInlineEditor } from "@/hooks/use-site-inline-editor"
+import type { SitePlan } from "@/lib/site-protocol"
+
+import { sitePlanFixture } from "../agent/web/fixtures"
+import { templateRequire } from "../generated-site/template-deps"
+
+vi.mock("next-intl", async () => await import("use-intl"))
+
+type ReactModule = typeof import("react")
+let React: ReactModule
+let act: ReactModule["act"]
+let createRoot: typeof import("react-dom/client").createRoot
+let IntlProvider: typeof import("use-intl").IntlProvider
+let SiteElementEditor: typeof import("@/components/workspace/site/site-element-editor").SiteElementEditor
+let useSiteInlineEditor: typeof import("@/hooks/use-site-inline-editor").useSiteInlineEditor
+let sourceVersion: typeof import("@/lib/site-inspector-protocol").sourceVersion
+let messages: Record<string, unknown>
+let win: Window & typeof globalThis
+
+beforeAll(async () => {
+  const { Window } = await import(pathToFileURL(templateRequire.resolve("happy-dom")).href)
+  win = new Window({ url: "http://localhost/" }) as unknown as Window & typeof globalThis
+  for (const key of Object.getOwnPropertyNames(win)) {
+    if (key in globalThis && !["window", "document", "navigator", "location", "Event", "KeyboardEvent", "MouseEvent"].includes(key)) continue
+    try {
+      Object.defineProperty(globalThis, key, { value: (win as unknown as Record<string, unknown>)[key], configurable: true, writable: true })
+    } catch {}
+  }
+  Object.defineProperty(globalThis, "window", { value: win, configurable: true, writable: true })
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  React = await import("react")
+  act = React.act
+  createRoot = (await import("react-dom/client")).createRoot
+  IntlProvider = (await import("use-intl")).IntlProvider
+  SiteElementEditor = (await import("@/components/workspace/site/site-element-editor")).SiteElementEditor
+  useSiteInlineEditor = (await import("@/hooks/use-site-inline-editor")).useSiteInlineEditor
+  sourceVersion = (await import("@/lib/site-inspector-protocol")).sourceVersion
+  messages = (await import("@/messages/en.json")).default as Record<string, unknown>
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ""
+})
+
+const h = (type: unknown, props: Record<string, unknown> | null = null, ...children: React.ReactNode[]) =>
+  React.createElement(type as React.FunctionComponent, props, ...children)
+
+function mount() {
+  const container = document.createElement("div")
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  return {
+    container,
+    render: (node: React.ReactNode) => act(() => root.render(h(IntlProvider, { locale: "en", messages, timeZone: "UTC" }, node))),
+  }
+}
+
+const settle = (ms = 10) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+
+async function until(what: string, check: () => boolean, ms = 3000) {
+  const start = Date.now()
+  while (!check()) {
+    if (Date.now() - start > ms) throw new Error(`timed out: ${what}`)
+    await settle()
+  }
+}
+
+function type(field: HTMLTextAreaElement, value: string) {
+  Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")!.set!.call(field, value)
+  field.dispatchEvent(new win.Event("input", { bubbles: true }))
+}
+
+const SOURCE = "app/(marketing)/page.tsx:3:h1"
+
+function fakeEditor(overrides: Partial<SiteInlineEditor> = {}): SiteInlineEditor {
+  const editor = {
+    locked: false,
+    readOnly: false,
+    editing: true,
+    attached: true,
+    saving: false,
+    saveError: null,
+    saveFailure: null,
+    waitingForSave: false,
+    previewBehind: false,
+    imageTools: false,
+    selectParentSignal: 0,
+    clearSelectionSignal: 0,
+    revision: 0,
+    selectedEdit: undefined,
+    selection: {
+      source: SOURCE,
+      version: "00000000",
+      tag: "h1",
+      rect: { x: 0, y: 0, width: 100, height: 20 },
+      label: "Hello",
+      instances: 1,
+      hasParent: true,
+      file: "app/(marketing)/page.tsx",
+      line: 3,
+      kind: "heading",
+      saveable: true,
+      unavailable: false,
+      info: { editable: true, text: "Hello", classes: { editable: true, current: { "text-align": "text-start" }, responsive: [] } },
+    },
+    updateSelected: vi.fn(),
+    changeImage: vi.fn(async () => true),
+    resetSelected: vi.fn(),
+    reloadFile: vi.fn(),
+    retrySave: vi.fn(async () => true),
+    sendMessage: vi.fn(async () => true),
+    enter: vi.fn(),
+    exit: vi.fn(),
+    handleSelected: vi.fn(),
+    handleMoved: vi.fn(),
+    handleReady: vi.fn(),
+    selectParent: vi.fn(),
+    clearSelection: vi.fn(),
+    detach: vi.fn(),
+    ...overrides,
+  }
+  return editor as unknown as SiteInlineEditor
+}
+
+const editorOf = (editor: SiteInlineEditor, plan: SitePlan = sitePlanFixture()) =>
+  h(SiteElementEditor, { editor, plan, onStartPreview: () => {}, onReloadPreview: () => {} })
+
+describe("SiteElementEditor", () => {
+  it("shows the stored text again after an undo, rather than what was typed", async () => {
+    const { container, render } = mount()
+    const editor = fakeEditor()
+    await render(editorOf(editor))
+    const field = () => container.querySelector("textarea")!
+    expect(field().value).toBe("Hello")
+
+    await act(() => type(field(), "Hello there"))
+    expect(editor.updateSelected).toHaveBeenCalledWith({ text: "Hello there" })
+    await render(editorOf({ ...editor, selectedEdit: { source: SOURCE, text: "Hello there" } }))
+    expect(field().value).toBe("Hello there")
+
+    // Undo: the edit is gone and the revision moved on.
+    await render(editorOf({ ...editor, selectedEdit: undefined, revision: 1 }))
+    expect(field().value).toBe("Hello")
+  })
+
+  it("mirrors the alignment icons by the site's direction, not the workspace's", async () => {
+    const { container, render } = mount()
+    const icons = () => [...container.querySelectorAll("[data-site-dir]")]
+    await render(editorOf(fakeEditor({ selection: { ...fakeEditor().selection!, kind: "text", tag: "p" } }), { ...sitePlanFixture(), locale: "ar" }))
+    expect(icons().length).toBe(3)
+    expect(icons().every((icon) => icon.getAttribute("class")!.split(/\s+/).includes("-scale-x-100"))).toBe(true)
+    await render(editorOf(fakeEditor({ selection: { ...fakeEditor().selection!, kind: "text", tag: "p" } }), { ...sitePlanFixture(), locale: "en" }))
+    expect(icons().some((icon) => icon.getAttribute("class")!.includes("scale-x"))).toBe(false)
+  })
+
+  it("says what a changed page or a refused edit does to unsaved changes", async () => {
+    const { container, render } = mount()
+    await render(editorOf(fakeEditor({ saveError: "This page changed since you started editing. Getting the latest version drops the changes you haven't saved.", saveFailure: "changed" })))
+    expect(container.textContent).toContain("drops the changes you haven't saved")
+    expect(container.textContent).toContain("Get the latest version")
+    await render(editorOf(fakeEditor({ saveError: "This edit can't be saved. It doesn't parse.", saveFailure: "rejected" })))
+    expect(container.textContent).toContain("Your changes are still here, but they aren't saved.")
+    expect(container.textContent).toContain("Discard my unsaved changes")
+  })
+})
+
+const CODE = 'export default function Home() {\n  return (\n    <h1 className="text-4xl">Hello</h1>\n  )\n}\n'
+
+type Request = { method: string; url: string; body: unknown }
+
+function stubServer(options: { synced?: boolean; status?: number; reason?: string } = {}) {
+  const requests: Request[] = []
+  let releaseResync: () => void = () => {}
+  const resyncDone = new Promise<void>((resolve) => (releaseResync = resolve))
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET"
+      const body = typeof init.body === "string" ? JSON.parse(init.body) : null
+      requests.push({ method, url, body })
+      if (method === "GET") return Response.json({ path: "app/(marketing)/page.tsx", content: CODE })
+      if (method === "PUT") {
+        if (options.status) return Response.json({ error: "server words", reason: options.reason }, { status: options.status })
+        return Response.json({ ok: true, code: body.code, synced: options.synced ?? true })
+      }
+      await resyncDone
+      return Response.json({ synced: true })
+    })
+  )
+  return { requests, releaseResync }
+}
+
+function hookHarness() {
+  const seen: { saving: boolean[]; editor: SiteInlineEditor | null } = { saving: [], editor: null }
+  function Harness() {
+    const agent = {
+      plan: sitePlanFixture(),
+      busy: false,
+      status: "ready",
+      files: [{ path: "app/(marketing)/page.tsx", content: CODE }],
+      send: vi.fn(async () => true),
+      apply: vi.fn(),
+    }
+    const editor = useSiteInlineEditor("p1", agent as never, false, false)
+    seen.saving.push(editor.saving)
+    seen.editor = editor
+    return null
+  }
+  return { seen, element: h(Harness) }
+}
+
+async function selectHeading(seen: { editor: SiteInlineEditor | null }) {
+  await act(() => seen.editor!.enter())
+  await act(() =>
+    seen.editor!.handleSelected({
+      source: SOURCE,
+      version: sourceVersion(CODE),
+      tag: "h1",
+      rect: { x: 0, y: 0, width: 10, height: 10 },
+      label: "Hello",
+      instances: 1,
+      hasParent: true,
+    })
+  )
+  await until("the heading is read", () => seen.editor!.selection?.info !== null && seen.editor!.selection?.info !== undefined)
+}
+
+describe("useSiteInlineEditor", () => {
+  it("moves the revision on an undo and on getting the file again, and drops the edit", async () => {
+    stubServer()
+    const { seen, element } = hookHarness()
+    const { render } = mount()
+    await render(element)
+    await selectHeading(seen)
+    const opened = seen.editor!.revision
+    expect(opened).toBeGreaterThan(0)
+
+    await act(() => seen.editor!.updateSelected({ text: "Hi" }))
+    expect(seen.editor!.selectedEdit?.text).toBe("Hi")
+    await act(() => seen.editor!.resetSelected())
+    expect(seen.editor!.selectedEdit).toBeUndefined()
+    expect(seen.editor!.revision).toBe(opened + 1)
+
+    await act(() => seen.editor!.updateSelected({ text: "Hi again" }))
+    await act(() => seen.editor!.reloadFile())
+    expect(seen.editor!.revision).toBeGreaterThan(opened + 1)
+    await until("the file is open again", () => seen.editor!.selection?.info !== null)
+    expect(seen.editor!.selectedEdit).toBeUndefined()
+  })
+
+  it("never says it's saving when there's nothing to save", async () => {
+    stubServer()
+    const { seen, element } = hookHarness()
+    const { render } = mount()
+    await render(element)
+    await selectHeading(seen)
+    seen.saving.length = 0
+    let flushing!: Promise<boolean>
+    // A synchronous act renders what the flush set before its first await.
+    await act(() => {
+      flushing = seen.editor!.retrySave()
+    })
+    const during = seen.editor!.saving
+    await act(async () => {
+      await flushing
+    })
+    expect(during).toBe(false)
+    expect(seen.saving.some(Boolean)).toBe(false)
+  })
+
+  it("finishes a save only once the preview has been written in again after a missed sync", async () => {
+    const server = stubServer({ synced: false })
+    const { seen, element } = hookHarness()
+    const { render } = mount()
+    await render(element)
+    await selectHeading(seen)
+    await act(() => seen.editor!.updateSelected({ text: "Hi" }))
+    let done = false
+    let saving!: Promise<boolean>
+    await act(() => {
+      saving = seen.editor!.retrySave().then((ok) => ((done = true), ok))
+    })
+    await until("the resync is asked for", () => server.requests.some((r) => r.method === "POST"))
+    expect(server.requests.find((r) => r.method === "POST")!.body).toEqual({ path: "app/(marketing)/page.tsx" })
+    expect(seen.saving.at(-1)).toBe(true)
+    await settle(30)
+    expect(done).toBe(false)
+    server.releaseResync()
+    await act(async () => {
+      await saving
+    })
+    expect(done).toBe(true)
+  })
+
+  it("words a busy agent for the site, and a changed page with what it drops", async () => {
+    stubServer({ status: 409, reason: "agentBusyEdit" })
+    const { seen, element } = hookHarness()
+    const { render } = mount()
+    await render(element)
+    await selectHeading(seen)
+    await act(() => seen.editor!.updateSelected({ text: "Hi" }))
+    await act(async () => {
+      await seen.editor!.retrySave()
+    })
+    expect(seen.editor!.saveFailure).toBe("busy")
+    expect(seen.editor!.saveError).toBe("The agent is working on the site. Your edit saves once it's done.")
+
+    stubServer({ status: 409, reason: "fileChanged" })
+    await act(async () => {
+      await seen.editor!.retrySave()
+    })
+    expect(seen.editor!.saveFailure).toBe("changed")
+    expect(seen.editor!.saveError).toContain("drops the changes you haven't saved")
+  })
+})

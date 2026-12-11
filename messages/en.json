@@ -967,7 +967,13 @@
           "reload": "Get the latest version",
           "startPreview": "Start the preview",
           "reloadPreview": "Reload the preview",
-          "tryAgain": "Try again"
+          "tryAgain": "Try again",
+          "discard": "Discard my unsaved changes"
+        },
+        "saveProblems": {
+          "busy": "The agent is working on the site. Your edit saves once it's done.",
+          "changed": "This page changed since you started editing. Getting the latest version drops the changes you haven't saved.",
+          "rejectedKept": "Your changes are still here, but they aren't saved. Discarding them goes back to the saved version."
         },
         "fields": {
           "text": "Text",

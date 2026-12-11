@@ -30,6 +30,7 @@ import {
 
 import { useSiteElementLabel, type SiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { resolveSiteTheme, SITE_COLOR_TOKENS, type SiteColorToken } from "@/lib/generated-site/directions"
+import { siteDirection } from "@/lib/site-canvas"
 import { fieldsForKind, isSiteImageSrc, SITE_CLASS_GROUPS, type SiteClassGroup } from "@/lib/site-class-tokens"
 import type { SiteElementKind } from "@/lib/site-element-kind"
 import type { SiteComponentProp } from "@/lib/site-element-source"
@@ -354,11 +355,14 @@ function ClassSelect({
 function ClassOptions({
   group,
   value,
+  siteDir,
   disabled,
   onChange,
 }: {
   group: SiteClassGroup
   value: string | null
+  /** The site's own direction, which says where its start is, whatever the workspace's language. */
+  siteDir: "ltr" | "rtl"
   disabled: boolean
   onChange: (value: string | null) => void
 }) {
@@ -394,7 +398,7 @@ function ClassOptions({
             value === option && "bg-white text-violet-700 shadow-xs"
           )}
         >
-          {Icon ? <Icon className="size-3.5 rtl:-scale-x-100" /> : t(`options.${label}`)}
+          {Icon ? <Icon data-site-dir={siteDir} className={cn("size-3.5", siteDir === "rtl" && "-scale-x-100")} /> : t(`options.${label}`)}
         </button>
       ))}
     </div>
@@ -469,18 +473,23 @@ function EditWithAi({ editor, label }: { editor: SiteInlineEditor; label: string
 
 function SaveProblem({ editor, onStartPreview }: { editor: SiteInlineEditor; onStartPreview: () => void }) {
   const t = useTranslations("workspace.site.editor.actions")
+  const tProblems = useTranslations("workspace.site.editor.saveProblems")
   const { saveError, saveFailure } = editor
   if (!saveError) return null
+  // Both drop what isn't saved, so the button says so.
   const action =
-    saveFailure === "changed" || saveFailure === "rejected"
+    saveFailure === "changed"
       ? { label: t("reload"), run: editor.reloadFile }
-      : saveFailure === "preview"
-        ? { label: t("startPreview"), run: onStartPreview }
-        : null
+      : saveFailure === "rejected"
+        ? { label: t("discard"), run: editor.reloadFile }
+        : saveFailure === "preview"
+          ? { label: t("startPreview"), run: onStartPreview }
+          : null
   const retry = saveFailure !== "tooBig" && saveFailure !== "busy" && saveFailure !== "changed" && saveFailure !== "rejected"
   return (
     <div role="alert" className="space-y-1.5 rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] leading-snug text-red-800">
       <p dir="auto">{saveError}</p>
+      {saveFailure === "rejected" && <p>{tProblems("rejectedKept")}</p>}
       {(action || retry) && (
         <div className="flex flex-wrap gap-3">
           {action && (
@@ -520,6 +529,7 @@ export function SiteElementEditor({
   const { selection, selectedEdit } = editor
   const panelRef = React.useRef<HTMLElement>(null)
   const colors = React.useMemo(() => themeColors(plan), [plan])
+  const siteDir = siteDirection(plan)
   const baseId = React.useId()
 
   // A new selection takes the keyboard there, so the fields are next.
@@ -630,7 +640,7 @@ export function SiteElementEditor({
         </div>
 
         {!aiOnly && info && (
-          <div key={selection.source} className="space-y-3">
+          <div key={`${selection.source}@${editor.revision}`} className="space-y-3">
             {fields.includes("text") &&
               (info.text === null ? (
                 <Note>{t("notes.textFromCode")}</Note>
@@ -699,7 +709,7 @@ export function SiteElementEditor({
                   if (OPTION_GROUPS[group]) {
                     return (
                       <FieldRow key={group} label={fieldLabel} note={note}>
-                        <ClassOptions group={group} value={classValue(group)} disabled={disabled} onChange={(value) => setClass(group, value)} />
+                        <ClassOptions group={group} value={classValue(group)} siteDir={siteDir} disabled={disabled} onChange={(value) => setClass(group, value)} />
                       </FieldRow>
                     )
                   }

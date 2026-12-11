@@ -65,6 +65,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const { plan, busy, status, files: agentFiles, send, apply } = agent
   const locked = readOnly || busy || status === "building"
   const t = useTranslations("workspace.errors")
+  const tSite = useTranslations("workspace.site.editor.saveProblems")
   const elementLabel = useSiteElementLabel()
 
   const [editing, setEditing] = React.useState(false)
@@ -78,6 +79,9 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const [behindKey, setBehindKey] = React.useState<string | null>(null)
   const [selectParentSignal, setSelectParentSignal] = React.useState(0)
   const [clearSelectionSignal, setClearSelectionSignal] = React.useState(0)
+  // Goes up when the fields' values change under them (an undo, a file opened again), so typed drafts start over.
+  const [revision, setRevision] = React.useState(0)
+  const bumpRevision = React.useCallback(() => setRevision((n) => n + 1), [])
 
   const agentCode = React.useCallback((path: string) => agentFiles.find((file) => file.path === path)?.content, [agentFiles])
 
@@ -162,12 +166,15 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
           setUnavailable((current) => ({ ...current, [path]: true }))
           return
         }
-        if (!filesRef.current[path]) setFile(path, openSiteFile(content))
+        if (!filesRef.current[path]) {
+          setFile(path, openSiteFile(content))
+          bumpRevision()
+        }
         showStored(path, content)
       })
       opening.current.set(path, done)
     },
-    [fetchStored, setFile, showStored]
+    [bumpRevision, fetchStored, setFile, showStored]
   )
 
   // ---------- Saving ----------
@@ -191,6 +198,8 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
         continue
       }
       if (!save) continue
+      // Only once there's something to send, so a flush with nothing waiting never says it's saving.
+      setSaving(true)
       const response = await fetch(`/api/projects/${projectId}/site-files`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -199,8 +208,17 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
       const body = await response?.json().catch(() => null)
       if (!response?.ok || typeof body?.code !== "string") {
         const failure = siteSaveFailure(response?.status ?? null, body)
+        // The site's own words where the server's are an app's; otherwise the server's, which name the problem.
         const message =
-          typeof body?.error === "string" ? body.error : failure === "offline" ? t("saveEditOffline") : t("saveEditFailed")
+          failure === "busy"
+            ? tSite("busy")
+            : failure === "changed"
+              ? tSite("changed")
+              : typeof body?.error === "string"
+                ? body.error
+                : failure === "offline"
+                  ? t("saveEditOffline")
+                  : t("saveEditFailed")
         setSaveError({ failure, message })
         ok = false
         continue
@@ -210,17 +228,16 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
       const latest = filesRef.current[path]
       if (latest) setFile(path, afterSiteSave(latest, save.sent, code))
       apply({ type: "site-files", put: [{ path, content: code }], removed: [] })
-      // Saved, but the preview didn't get it: write it in again.
-      if (body.synced === false) void resync(path)
+      // Saved, but the preview didn't get it: write it in again, before the next save can reach it.
+      if (body.synced === false) await resync(path)
     }
     return ok
-  }, [apply, loadSource, projectId, resync, setFile, t])
+  }, [apply, loadSource, projectId, resync, setFile, t, tSite])
 
   /** Saves in order, so a newer edit can't arrive before an older one. */
   const flush = React.useCallback(() => {
     clearTimeout(saveTimer.current)
     saveTimer.current = undefined
-    setSaving(true)
     saveQueue.current = saveQueue.current.then(saveNow, saveNow).finally(() => setSaving(false))
     return saveQueue.current
   }, [saveNow])
@@ -362,6 +379,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
       // Changed somewhere else: the stored code is the base now.
       if (content !== current.saved) {
         setFile(path, openSiteFile(content))
+        bumpRevision()
         showStored(path, content)
       }
       if (sourceVersion(content) !== version) await resync(path)
@@ -370,7 +388,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
       }, PREVIEW_CATCH_UP_MS)
     }, PREVIEW_CATCH_UP_MS)
     return () => clearTimeout(timer)
-  }, [fetchStored, resync, saveError, saving, setFile, showStored, waitingKey, waitingPath, waitingVersion])
+  }, [bumpRevision, fetchStored, resync, saveError, saving, setFile, showStored, waitingKey, waitingPath, waitingVersion])
 
   // ---------- Edits ----------
 
@@ -424,11 +442,13 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const resetSelected = React.useCallback(() => {
     const target = selectionRef.current
     const file = target && filesRef.current[target.file]
+    if (held.current?.source === target?.source) held.current = null
     if (!target || !file?.edits[target.source]) return
     const { [target.source]: _removed, ...edits } = file.edits
     setFile(target.file, { ...file, edits })
+    bumpRevision()
     scheduleSave()
-  }, [scheduleSave, setFile])
+  }, [bumpRevision, scheduleSave, setFile])
 
   /** Drops what's open of the selected file, unsaved edits included, and gets it from the server again. */
   const reloadFile = React.useCallback(() => {
@@ -436,10 +456,12 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
     clearTimeout(saveTimer.current)
     saveTimer.current = undefined
     setSaveError(null)
+    held.current = null
+    bumpRevision()
     if (!target) return
     setFile(target.file, null)
     setUnavailable(({ [target.file]: _cleared, ...others }) => others)
-  }, [setFile])
+  }, [bumpRevision, setFile])
 
   // ---------- Chat ----------
 
@@ -493,6 +515,8 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
     /** The preview didn't show the last save even after it was written in again. */
     previewBehind: waitingKey !== null && behindKey === waitingKey,
     selectedEdit: selection ? files[selection.file]?.edits[selection.source] : undefined,
+    /** Keys the editor's fields, so an undo or a file opened again shows the stored values, not old drafts. */
+    revision,
     imageTools,
     selectParentSignal,
     clearSelectionSignal,
