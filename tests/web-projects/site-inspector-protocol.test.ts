@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { DESIGN_DIRECTIONS, DIRECTION_IDS, SITE_COLOR_ALIASES, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
+import { DESIGN_DIRECTIONS, DIRECTION_IDS, resolveSiteTheme, SITE_COLOR_ALIASES, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
 import { siteHostsFile } from "@/lib/generated-site/generate/server"
 import { siteThemeCssVariables } from "@/lib/generated-site/generate/tokens"
 import { samplePlan } from "@/lib/generated-site/sample-site"
+import { stampSource } from "@/lib/generated-site/stamp"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import {
   INSPECTOR_CHANNEL,
@@ -149,6 +150,9 @@ describe("readWorkspaceMessage", () => {
     { channel: "appx-inspector", type: "select-parent" },
     { channel: "appx-inspector", type: "clear-selection" },
     theme({ "--primary": "#1d4ed8", "--surface-muted": "oklch(0.97 0.01 250)" }, "dark"),
+    theme({ "--a": "#fff", "--b": "#FFFF", "--c": "#0a0b0c80", "--d": "rgb(29, 78, 216)", "--e": "RGBA(29 78 216 / 50%)" }),
+    theme({ "--f": "hsl(220 80% 48%)", "--g": "hsla(220, 80%, 48%, 0.5)", "--h": "oklab(0.5 -0.1 +0.1)", "--i": "oklch(.5 .2 30 / .8)" }),
+    theme({ "--longest": `rgb(${"1".repeat(195)})` }),
     theme(null, "light"),
     theme(null, null),
   ])("reads %j", (message) => expect(readWorkspaceMessage(message)).toEqual(message))
@@ -160,20 +164,24 @@ describe("readWorkspaceMessage", () => {
     })
   })
 
-  it("accepts every theme a site can have", () => {
+  it("accepts every theme of every direction, as resolveSiteTheme ships it", () => {
     for (const id of DIRECTION_IDS) {
       for (const t of DESIGN_DIRECTIONS[id].themes) {
         const message = theme(siteThemeCssVariables(t), t.mode)
         expect(readWorkspaceMessage(message), `${id}/${t.id}`).toEqual(message)
+        const { light, dark } = resolveSiteTheme({ direction: id, themeId: t.id, mode: t.mode })
+        for (const shipped of [light, dark]) {
+          if (!shipped) continue
+          const resolved = theme(siteThemeCssVariables(shipped), shipped.mode)
+          expect(readWorkspaceMessage(resolved), `${id}/${t.id} → ${shipped.id}`).toEqual(resolved)
+        }
       }
     }
   })
 
   it("allows every colour token and alias", () => {
     expect(SITE_COLOR_TOKENS.length + Object.keys(SITE_COLOR_ALIASES).length).toBeLessThanOrEqual(MAX_THEME_VARIABLES)
-    const all = Object.fromEntries(
-      Array.from({ length: MAX_THEME_VARIABLES }, (_, i) => [`--v${i}`, "red"]),
-    )
+    const all = Object.fromEntries(Array.from({ length: MAX_THEME_VARIABLES }, (_, i) => [`--v${i}`, "#ff0000"]))
     expect(readWorkspaceMessage(theme(all))).toEqual(theme(all))
   })
 
@@ -187,22 +195,45 @@ describe("readWorkspaceMessage", () => {
     ["an inspector message", { channel: "appx-inspector", type: "location", path: "/" }],
     ["edit-mode without a boolean", { channel: "appx-inspector", type: "edit-mode", enabled: 1 }],
     ["an injected value", theme({ "--primary": "red;}body{display:none" })],
-    ["a value with {", theme({ "--primary": "red{" })],
-    ["a value with }", theme({ "--primary": "red}" })],
+    ["a value with {", theme({ "--primary": "rgb(1 2 3){" })],
+    ["a value with }", theme({ "--primary": "#fff}" })],
     ["a value with <", theme({ "--primary": "</style>" })],
     ["a value with \\", theme({ "--primary": "\\72 ed" })],
-    ["a value with a newline", theme({ "--primary": "red\nblue" })],
-    ["a value with a carriage return", theme({ "--primary": "red\rblue" })],
-    ["a long value", theme({ "--primary": "a".repeat(201) })],
+    ["a value with a newline", theme({ "--primary": "rgb(1\n2 3)" })],
+    ["a value with a carriage return", theme({ "--primary": "#fff\r" })],
+    ["a value with a tab", theme({ "--primary": "rgb(1\t2 3)" })],
+    ["a long value", theme({ "--primary": `rgb(${"1".repeat(196)})` })],
     ["a value that isn't a string", theme({ "--primary": 1 })],
-    ["a name without --", theme({ primary: "red" })],
-    ["a name with capitals", theme({ "--Primary": "red" })],
-    ["a name with a space", theme({ "--primary color": "red" })],
-    ["a name with a colon", theme({ "--primary:x": "red" })],
-    ["an empty name", theme({ "--": "red" })],
-    ["too many variables", theme(Object.fromEntries(Array.from({ length: MAX_THEME_VARIABLES + 1 }, (_, i) => [`--v${i}`, "red"])))],
-    ["variables as a list", theme([["--primary", "red"]])],
-    ["variables as a string", theme("--primary: red")],
+    ["an empty value", theme({ "--primary": "" })],
+    // only colour syntax
+    ["a named colour", theme({ "--primary": "red" })],
+    ["a keyword", theme({ "--primary": "inherit" })],
+    ["another variable", theme({ "--primary": "var(--accent)" })],
+    ["a url", theme({ "--primary": "url(https://evil.com/x)" })],
+    ["an image function", theme({ "--primary": "image-set(1x)" })],
+    ["a calc", theme({ "--primary": "calc(1px + 2px)" })],
+    ["a colour function with a unit", theme({ "--primary": "hsl(220deg 80% 48%)" })],
+    ["a colour function with a nested function", theme({ "--primary": "rgb(var(--r) 0 0)" })],
+    ["a colour function not closed", theme({ "--primary": "rgb(1 2 3" })],
+    ["a colour function with text after it", theme({ "--primary": "rgb(1 2 3) x" })],
+    ["a colour function with two closes", theme({ "--primary": "rgb(1 2 3))" })],
+    ["a colour function with a space before (", theme({ "--primary": "rgb (1 2 3)" })],
+    ["an unknown colour function", theme({ "--primary": "lab(50 20 30)" })],
+    ["hex without #", theme({ "--primary": "ffffff" })],
+    ["short hex", theme({ "--primary": "#ff" })],
+    ["long hex", theme({ "--primary": "#ffffffff0" })],
+    ["hex that isn't hex", theme({ "--primary": "#gggggg" })],
+    ["a name without --", theme({ primary: "#ff0000" })],
+    ["a name with capitals", theme({ "--Primary": "#ff0000" })],
+    ["a name with a space", theme({ "--primary color": "#ff0000" })],
+    ["a name with a colon", theme({ "--primary:x": "#ff0000" })],
+    ["an empty name", theme({ "--": "#ff0000" })],
+    [
+      "too many variables",
+      theme(Object.fromEntries(Array.from({ length: MAX_THEME_VARIABLES + 1 }, (_, i) => [`--v${i}`, "#ff0000"]))),
+    ],
+    ["variables as a list", theme([["--primary", "#ff0000"]])],
+    ["variables as a string", theme("--primary: #ff0000")],
     ["no variables", { channel: "appx-inspector", type: "theme", mode: null }],
     ["an unknown mode", theme(null, "sepia")],
     ["no mode", { channel: "appx-inspector", type: "theme", variables: null }],
@@ -221,11 +252,24 @@ describe("readInspectorMessage", () => {
     msg({ type: "hover", element: null }),
     msg({ type: "element-selected", element }),
     msg({ type: "element-selected", element: null }),
-    selected({ source: "components/site/header.tsx:3:motion.div", instances: 0, hasParent: false, label: "" }),
+    // <motion.div> is stamped with its last name part
+    selected({ source: "components/site/header.tsx:3:div", instances: 0, hasParent: false, label: "" }),
+    selected({ source: "app/page.tsx:1:_Row2" }),
     selected({ rect: { x: -100000, y: 100000, width: 0, height: 100000 } }),
     msg({ type: "element-moved", rect }),
     msg({ type: "edit-escape" }),
   ])("reads %j", (message) => expect(readInspectorMessage(message)).toEqual(message))
+
+  it("reads every source and version the stamp writes", () => {
+    const code = "export default function P() {\n  return <motion.div><_Row2 /><Card.Header><section /></Card.Header></motion.div>\n}\n"
+    const stamped = stampSource("app/(marketing)/page.tsx", code)
+    const stamps = [...stamped.matchAll(/data-af-source="([^"]+)" data-af-version="([^"]+)"/g)]
+    expect(stamps.map(([, source]) => source.split(":").at(-1))).toEqual(["div", "_Row2", "Header", "section"])
+    for (const [, source, version] of stamps) {
+      const message = selected({ source, version })
+      expect(readInspectorMessage(message), source).toEqual(message)
+    }
+  })
 
   it("keeps only the message's own fields", () => {
     expect(readInspectorMessage(msg({ type: "hover", element: { source: element.source, tag: "div", rect, label: "x" }, extra: 1 }))).toEqual(
@@ -257,6 +301,9 @@ describe("readInspectorMessage", () => {
     ["a source without a line", selected({ source: "app/page.tsx:div" })],
     ["a source without a tag", selected({ source: "app/page.tsx:1:" })],
     ["a source with a tag that starts with a digit", selected({ source: "app/page.tsx:1:1div" })],
+    ["a source with a member tag, which the stamp never writes", selected({ source: "app/page.tsx:1:motion.div" })],
+    ["a source with a dash in its tag", selected({ source: "app/page.tsx:1:my-el" })],
+    ["a source with $ in its tag", selected({ source: "app/page.tsx:1:$el" })],
     ["a source with a space", selected({ source: "app/my page.tsx:1:div" })],
     ["a source with a quote", selected({ source: 'app/a".tsx:1:div' })],
     ["a source with <", selected({ source: "app/<a>.tsx:1:div" })],

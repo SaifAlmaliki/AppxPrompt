@@ -55,11 +55,13 @@ const MAX_LABEL = 200
 const MAX_THEME_VALUE = 200
 const MAX_COORDINATE = 100000
 
-const SOURCE = /^(app|components)\/[^\s"<>]+\.tsx:\d+:[A-Za-z][\w.]*$/
+// The tag is what stamp.ts writes: an element's last name part (`<motion.div>` is `div`).
+const SOURCE = /^(app|components)\/[^\s"<>]+\.tsx:\d+:[A-Za-z_]\w*$/
 const VERSION = /^[0-9a-f]{8}$/
 const TAG = /^[A-Za-z][\w.-]*$/
 const THEME_NAME = /^--[a-z0-9-]+$/
-const THEME_VALUE_UNSAFE = /[;{}<\\]/
+const HEX_COLOR = /^#[0-9a-f]{3,8}$/i
+const FUNCTION_COLOR = /^(rgb|rgba|hsl|hsla|oklch|oklab)\([0-9.% /,+-]*\)$/i
 const PLAIN_HOSTNAME = /^[a-z0-9.-]+$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -161,7 +163,7 @@ function readThemeVariables(value: unknown): Record<string, string> | null | und
   for (const [name, variable] of entries) {
     if (!THEME_NAME.test(name)) return undefined
     if (typeof variable !== "string" || variable.length > MAX_THEME_VALUE) return undefined
-    if (THEME_VALUE_UNSAFE.test(variable) || hasControlCharacter(variable)) return undefined
+    if (!HEX_COLOR.test(variable) && !FUNCTION_COLOR.test(variable)) return undefined
     variables[name] = variable
   }
   return variables
@@ -169,8 +171,8 @@ function readThemeVariables(value: unknown): Record<string, string> | null | und
 
 /**
  * A message from the workspace, rebuilt from its known fields, or null when it isn't one. Theme variables are
- * `--name`s of lowercase letters, digits and dashes, each at most 200 characters with no `;`, `{`, `}`, `<`, `\` or
- * control character, and at most MAX_THEME_VARIABLES of them.
+ * `--name`s of lowercase letters, digits and dashes, at most MAX_THEME_VARIABLES of them, each a colour of at most
+ * 200 characters: hex, or rgb/rgba/hsl/hsla/oklch/oklab with only numbers, `%`, spaces, `/`, `,`, `+` and `-` inside.
  */
 export function readWorkspaceMessage(data: unknown): WorkspaceMessage | null {
   if (!isRecord(data) || data.channel !== INSPECTOR_CHANNEL) return null
