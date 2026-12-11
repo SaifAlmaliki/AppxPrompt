@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 
-const state = vi.hoisted(() => ({ inserts: 0 }))
+const state = vi.hoisted(() => ({ inserts: 0, updates: [] as { set: Record<string, unknown> }[], updatedRows: [] as unknown[] }))
 
 vi.mock("@/db", () => ({
   siteFiles: { projectId: "projectId", path: "path", content: "content" },
@@ -9,11 +9,17 @@ vi.mock("@/db", () => ({
       state.inserts++
       return { values: () => ({ onConflictDoUpdate: async () => {} }) }
     },
+    update: () => ({
+      set: (set: Record<string, unknown>) => {
+        state.updates.push({ set })
+        return { where: () => ({ returning: async () => state.updatedRows }) }
+      },
+    }),
   },
 }))
 
 import { isSafeSitePath, siteFilesSignature, TEMPLATE_OWNED, type SiteFile } from "@/lib/generated-site/files"
-import { putSiteFiles, StampedSiteFileError, UnsafeSitePathError } from "@/lib/generated-site/store"
+import { putSiteFiles, replaceSiteFile, StampedSiteFileError, UnsafeSitePathError } from "@/lib/generated-site/store"
 
 describe("isSafeSitePath", () => {
   it.each(["app/(marketing)/page.tsx", "components/site-header.tsx", "app/(marketing)/about/page.tsx", "public/logo.svg"])(
@@ -126,5 +132,23 @@ describe("putSiteFiles", () => {
   it("writes safe files", async () => {
     await putSiteFiles("p1", [{ path: "app/layout.tsx", content: "" }])
     expect(state.inserts).toBe(1)
+  })
+})
+
+describe("replaceSiteFile", () => {
+  it("refuses an unsafe path or stamped content before writing anything", async () => {
+    state.updates = []
+    await expect(replaceSiteFile("p1", "proxy.ts", "a", "b")).rejects.toBeInstanceOf(UnsafeSitePathError)
+    await expect(replaceSiteFile("p1", "app/page.tsx", "a", '<a data-af-source="x:1:a" />')).rejects.toBeInstanceOf(StampedSiteFileError)
+    expect(state.updates).toEqual([])
+  })
+
+  it("is true when the stored content was `previous`, and false when no row matched", async () => {
+    state.updates = []
+    state.updatedRows = [{ path: "app/page.tsx" }]
+    expect(await replaceSiteFile("p1", "app/page.tsx", "old", "new")).toBe(true)
+    expect(state.updates[0].set).toMatchObject({ content: "new" })
+    state.updatedRows = []
+    expect(await replaceSiteFile("p1", "app/page.tsx", "stale", "new")).toBe(false)
   })
 })

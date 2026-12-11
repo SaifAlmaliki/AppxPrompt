@@ -5,7 +5,7 @@
 import { cleanSiteOutput, filesInOutput, siteOutputSecrets } from "@/lib/agent/web/tool-output"
 import { isTemplateOwned, type SiteFile } from "@/lib/generated-site/files"
 import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/site-files"
-import { listSiteFiles, putSiteFiles } from "@/lib/generated-site/store"
+import { listSiteFiles, replaceSiteFile } from "@/lib/generated-site/store"
 import type { GateStep, SitePlan } from "@/lib/site-protocol"
 import {
   getSiteRunner,
@@ -105,7 +105,8 @@ export function agentWrittenPaths(files: SiteFile[], plan?: SitePlan | null): st
 export type GateDeps = {
   runner: Pick<SiteRunner, "exec" | "sync" | "format">
   files(projectId: string): Promise<SiteFile[]>
-  save(projectId: string, files: SiteFile[]): Promise<void>
+  /** Saves a formatted file only while it's still `previous`; false when it changed since. */
+  replace(projectId: string, path: string, previous: string, content: string): Promise<boolean>
   /** Values to redact from what the step prints. */
   secrets(projectId: string): string[]
 }
@@ -144,6 +145,8 @@ export function createGateStep(deps: GateDeps): (projectId: string, step: GateSt
       if (!(await deps.runner.sync(projectId, others))) return retry("The site's VM isn't running, so its files couldn't be written to it.")
       if (paths.size === 0) return { ok: true }
       const agents = [...paths].map((path) => files.find((file) => file.path === path)!)
+      // As read now, before Biome runs: what each save expects to replace.
+      const stored = new Map(files.map((file) => [file.path, file.content]))
       let formatted: SiteFile[] | null
       try {
         // Biome exits non-zero for what it can't fix, which lint reports next.
@@ -154,9 +157,19 @@ export function createGateStep(deps: GateDeps): (projectId: string, step: GateSt
         return retry(`Reading back the formatted files failed.\n${clean(printed(error.result), QUOTED_OUTPUT)}`)
       }
       if (formatted === null) return retry("The site's VM isn't running, so its files couldn't be formatted.")
-      const stored = new Map(files.map((file) => [file.path, file.content]))
       const changed = formatted.filter((file) => stored.get(file.path) !== file.content)
-      if (changed.length > 0) await deps.save(projectId, changed)
+      // A file edited while Biome ran keeps the edit: the formatted copy of the older one is dropped.
+      const skipped: string[] = []
+      for (const file of changed) {
+        if (!(await deps.replace(projectId, file.path, stored.get(file.path)!, file.content))) skipped.push(file.path)
+      }
+      if (skipped.length > 0) {
+        console.warn(`[quality-gate] not saving the formatted ${skipped.join(", ")}: changed while it was formatted`)
+        // The VM has the formatted older copy, so it gets the newer one back. Lint and types then check that.
+        const current = await deps.files(projectId)
+        const newer = current.filter((file) => skipped.includes(file.path))
+        if (newer.length > 0) await deps.runner.sync(projectId, newer)
+      }
       return { ok: true }
     }
 
@@ -228,7 +241,7 @@ export function runGateStep(projectId: string, step: GateStep, opts: GateOptions
   return createGateStep({
     runner: getSiteRunner(),
     files: listSiteFiles,
-    save: (id, files) => putSiteFiles(id, files),
+    replace: (id, path, previous, content) => replaceSiteFile(id, path, previous, content),
     secrets: siteOutputSecrets,
   })(projectId, step, opts)
 }

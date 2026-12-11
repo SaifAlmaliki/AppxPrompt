@@ -48,6 +48,21 @@ export async function deleteSiteFiles(projectId: string, paths: string[], tx?: T
   await (tx ?? db).delete(siteFiles).where(and(eq(siteFiles.projectId, projectId), inArray(siteFiles.path, [...new Set(paths)])))
 }
 
+/**
+ * Replaces one file's content, but only while it's still `previous`, so a save never overwrites a newer version.
+ * False when the file isn't stored or changed. Refuses an unsafe path and stamped content like `putSiteFiles`.
+ */
+export async function replaceSiteFile(projectId: string, path: string, previous: string, content: string, tx?: Transaction): Promise<boolean> {
+  if (!isSafeSitePath(path)) throw new UnsafeSitePathError(path)
+  if (isStamped(content)) throw new StampedSiteFileError(path)
+  const replaced = await (tx ?? db)
+    .update(siteFiles)
+    .set({ content, updatedAt: new Date() })
+    .where(and(eq(siteFiles.projectId, projectId), eq(siteFiles.path, path), eq(siteFiles.content, previous)))
+    .returning({ path: siteFiles.path })
+  return replaced.length > 0
+}
+
 /** Adds or replaces each file. Every file is checked first, so an unsafe path or stamped content means nothing is written. */
 export async function putSiteFiles(projectId: string, files: SiteFile[], tx?: Transaction): Promise<void> {
   for (const file of files) {

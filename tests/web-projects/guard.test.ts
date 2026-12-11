@@ -27,6 +27,9 @@ const MOBILE_ONLY_ROUTES = [
 // Routes with a web branch of their own, which took them off the list above.
 const PLATFORM_BRANCHED_ROUTES = ["app/api/projects/[projectId]/agent/route.ts", "app/api/jobs/build-step/route.ts"]
 
+// Routes only a website's owner may use.
+const SITE_OWNER_ROUTES = ["app/api/projects/[projectId]/site-files/route.ts"]
+
 describe("mobileOnly", () => {
   it("lets mobile projects through", async () => {
     expect(await mobileOnly({ platform: "ios-android" })).toBeNull()
@@ -46,5 +49,14 @@ describe("mobileOnly", () => {
 
   it("every route with a web branch checks the platform", () => {
     for (const file of PLATFORM_BRANCHED_ROUTES) expect(readFileSync(file, "utf8"), file).toContain("isWebPlatform(")
+  })
+
+  it("every website-only route asks for the site's owner in each handler", () => {
+    for (const file of SITE_OWNER_ROUTES) {
+      const source = readFileSync(file, "utf8")
+      const handlers = source.match(/export async function (?:GET|POST|PUT|PATCH|DELETE)\b/g) ?? []
+      expect(handlers.length, file).toBeGreaterThan(0)
+      expect(source.match(/requireSiteOwner\(/g)?.length ?? 0, file).toBe(handlers.length)
+    }
   })
 })

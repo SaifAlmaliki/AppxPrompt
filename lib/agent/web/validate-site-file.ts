@@ -845,8 +845,23 @@ function isClientFile(program: Node): boolean {
   return (program.directives ?? []).some((directive: Node) => directive.value?.value === "use client")
 }
 
-const STAMPED_PROBLEM =
+export const STAMPED_PROBLEM =
   "It has data-af-source or data-af-version attributes, which only the preview adds to its own copy, so remove every one of them."
+
+function unparsedProblem(error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error)
+  return `It doesn't parse (${reason}), so write the complete file as valid TypeScript and JSX.`
+}
+
+/** Why the code isn't valid TypeScript and JSX, or null when it parses. */
+export function siteParseProblem(code: string): string | null {
+  try {
+    parseModule(code)
+    return null
+  } catch (error) {
+    return unparsedProblem(error)
+  }
+}
 
 /** Everything wrong with a file the agent wrote: `fatal` keeps it from being saved, `style` asks for one rewrite. */
 export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: string[]; style: string[] } {
@@ -860,8 +875,7 @@ export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: st
   try {
     program = parseModule(file.content)
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    return { fatal: [`It doesn't parse (${reason}), so write the complete file as valid TypeScript and JSX.`, ...stamped], style: [] }
+    return { fatal: [unparsedProblem(error), ...stamped], style: [] }
   }
 
   const isClient = isClientFile(program)

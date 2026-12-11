@@ -172,6 +172,31 @@ export function pageFilePath(page: Pick<PlannedPage, "path" | "kind">): string {
   return page.path === "/" ? `app/${group}/page.tsx` : `app/${group}${page.path}/page.tsx`
 }
 
+/** The template's own component folders, which a planned component never lands in. */
+const TEMPLATE_COMPONENT_FOLDERS = ["components/ui/", "components/sections/"]
+
+export type SiteFileOwner = { kind: "page"; page: PlannedPage } | { kind: "component"; name: string }
+
+/**
+ * The plan's page or component whose file `path` is, the only files a person may edit by hand. Null for anything
+ * else: the generated files (the layout shell among them), the template's files and paths the plan doesn't have.
+ */
+export function siteFileOwner(plan: SitePlan, path: string): SiteFileOwner | null {
+  if (typeof path !== "string" || path === "") return null
+  for (const page of plan.pages ?? []) {
+    let file: string
+    try {
+      file = pageFilePath(page)
+    } catch {
+      continue
+    }
+    if (file === path) return { kind: "page", page }
+  }
+  if (TEMPLATE_COMPONENT_FOLDERS.some((folder) => path.startsWith(folder))) return null
+  const component = (plan.components ?? []).find((candidate) => siteComponentPath(candidate) === path)
+  return component ? { kind: "component", name: component.name } : null
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }

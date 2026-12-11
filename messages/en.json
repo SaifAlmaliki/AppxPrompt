@@ -1812,6 +1812,8 @@
     "saveEditFailed": "The server couldn't save your edit. Please try again.",
     "editRejected": "This edit can't be saved. {problem}",
     "fileChanged": "This file changed since you started editing. Reload the page to get the latest version.",
+    "sitePreviewNeededToSave": "Your edit saves through the live preview, which isn't running. Open the preview, then save again.",
+    "siteFileNotEditable": "This file can't be edited by hand. Only the site's pages and its own components can.",
     "exportBusy": "The agent is still working on the app. You can export it once it's done.",
     "exportEmpty": "There's nothing to export yet. Build the app's screens first.",
     "exportFailed": "We couldn't package your project. Please try again.",

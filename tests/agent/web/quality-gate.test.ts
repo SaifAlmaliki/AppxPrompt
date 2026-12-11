@@ -43,6 +43,8 @@ function setup(
     secrets?: string[]
     /** What runner.format answers. Defaults to the files as given. */
     format?: (files: SiteFile[]) => Promise<SiteFile[] | null>
+    /** Whether replacing the file finds it as the gate read it. Defaults to true. */
+    replaces?: (path: string) => boolean
   } = {},
 ) {
   const files = opts.files ?? [f(PAGE, "old page"), f(FORM, "old form"), f("app/globals.css", ":root{}"), f("lib/site-config.ts", "x")]
@@ -55,8 +57,8 @@ function setup(
   })
   const sync = vi.fn(async (_projectId: string, _files: SiteFile[]) => opts.sync ?? true)
   const format = vi.fn(async (_projectId: string, given: SiteFile[]) => (opts.format ? opts.format(given) : given))
-  const save = vi.fn(async () => {})
-  const step = createGateStep({ runner: { exec, sync, format }, files: async () => files, save, secrets: () => opts.secrets ?? [] })
+  const save = vi.fn(async (_projectId: string, path: string, _previous: string, _content: string) => opts.replaces?.(path) ?? true)
+  const step = createGateStep({ runner: { exec, sync, format }, files: async () => files, replace: save, secrets: () => opts.secrets ?? [] })
   async function runAll(build: boolean): Promise<GateResult> {
     let current = nextGateStep(null, { build })
     while (current) {
@@ -171,11 +173,31 @@ describe("the quality gate", () => {
     expect(gate.exec.mock.calls.map((call) => call[1])).toEqual(["node"])
   })
 
-  it("saves files Biome rewrote, and only those", async () => {
+  it("saves files Biome rewrote, and only those, each only if it's still as the gate read it", async () => {
     const gate = setup({ format: async () => [f(PAGE, "new page"), f(FORM, "old form")] })
     expect(await gate.step("p1", "format", { build: false })).toEqual({ ok: true })
     expect(gate.save).toHaveBeenCalledTimes(1)
-    expect(gate.save).toHaveBeenCalledWith("p1", [f(PAGE, "new page")])
+    expect(gate.save).toHaveBeenCalledWith("p1", PAGE, "old page", "new page")
+  })
+
+  it("never overwrites a file that changed while it was formatted, and puts the newer one back in the VM", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const files = [f(PAGE, "old page"), f(FORM, "old form")]
+    const gate = setup({
+      files,
+      format: async () => {
+        // The owner's edit lands while Biome runs.
+        files[0] = f(PAGE, "owner's page")
+        return [f(PAGE, "new page"), f(FORM, "new form")]
+      },
+      replaces: (path) => path !== PAGE,
+    })
+    expect(await gate.step("p1", "format", { build: false })).toEqual({ ok: true })
+    expect(gate.save).toHaveBeenCalledWith("p1", PAGE, "old page", "new page")
+    expect(gate.save).toHaveBeenCalledWith("p1", FORM, "old form", "new form")
+    expect(gate.sync).toHaveBeenLastCalledWith("p1", [f(PAGE, "owner's page")])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(PAGE))
+    warn.mockRestore()
   })
 
   it("reports a format with no VM as one to retry, saving nothing", async () => {
