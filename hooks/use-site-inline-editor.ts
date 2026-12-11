@@ -266,6 +266,8 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const reset = React.useCallback(() => {
     setSelected(null)
     setAttached(false)
+    // The next selection, even of the same element, is read again from the code as it is by then.
+    setInspected(null)
   }, [])
 
   const exit = React.useCallback(() => {

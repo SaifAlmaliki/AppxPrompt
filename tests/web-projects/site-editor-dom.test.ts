@@ -269,6 +269,62 @@ describe("useSiteInlineEditor", () => {
     expect(seen.editor!.selectedEdit).toBeUndefined()
   })
 
+  it("reads an element again when it's picked again after the panel was closed and the save settled", async () => {
+    const server = stubServer()
+    const { seen, element } = hookHarness({ withEditor: true })
+    const { container, render } = mount()
+    await render(element)
+    await selectHeading(seen)
+    const field = () => container.querySelector("textarea")
+    await until("the text field", () => field()?.value === "Hello")
+
+    await act(() => type(field()!, "Hi"))
+    await act(() => seen.editor!.clearSelection())
+    expect(seen.editor!.selection).toBeNull()
+    await until("the save settles", () => server.requests.some((r) => r.method === "PUT") && !seen.editor!.saving, 3000)
+    const saved = (server.requests.find((r) => r.method === "PUT")!.body as { code: string }).code
+    expect(saved).toContain(">Hi<")
+
+    // The preview now draws it from the saved code.
+    await act(() => seen.editor!.handleSelected({ ...HEADING, version: sourceVersion(saved) }))
+    await until("the saved text", () => field()?.value === "Hi")
+    expect(seen.editor!.selectedEdit).toBeUndefined()
+  })
+
+  it("lets the save queue move on when a resync never answers, once its 10 s run out", async () => {
+    const server = stubServer({ synced: false })
+    const timeouts: { ms: number; controller: AbortController }[] = []
+    // Node's own timers run AbortSignal.timeout, so the test runs it out by hand.
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      const controller = new AbortController()
+      timeouts.push({ ms, controller })
+      return controller.signal
+    })
+    const hung = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init = {}) => {
+      if (init.method !== "POST") return hung(url as string, init)
+      server.requests.push({ method: "POST", url: String(url), body: null })
+      // Never answers; only an abort ends it.
+      return new Promise<Response>((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError"))))
+    })
+    const { seen, element } = hookHarness()
+    const { render } = mount()
+    await render(element)
+    await selectHeading(seen)
+    await act(() => seen.editor!.updateSelected({ text: "Hi" }))
+    let done = false
+    await act(() => {
+      void seen.editor!.retrySave().then(() => (done = true))
+    })
+    await until("the resync is asked for", () => server.requests.some((r) => r.method === "POST"))
+    expect(timeouts.map((t) => t.ms)).toEqual([10_000])
+    await settle(30)
+    expect(done).toBe(false)
+    await act(() => timeouts[0].controller.abort())
+    await until("the queue moves on", () => done)
+    vi.restoreAllMocks()
+  })
+
   it("never says it's saving when there's nothing to save", async () => {
     stubServer()
     const { seen, element } = hookHarness()
