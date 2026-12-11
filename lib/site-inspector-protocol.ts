@@ -1,5 +1,7 @@
 // What the website preview's inspector and AppxPrompt share. Pure, so the client and the server compute the same.
 
+export * from "@/site-template/appx/inspector-protocol"
+
 const FNV_OFFSET = 0x811c9dc5
 const FNV_PRIME = 0x01000193
 
