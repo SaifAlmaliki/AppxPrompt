@@ -5,6 +5,8 @@
 import { randomBytes } from "node:crypto"
 import { Readable } from "node:stream"
 import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
+import { previewSiteFiles } from "@/lib/generated-site/stamp"
+import { unstampText } from "@/lib/generated-site/stamp-marks"
 import { PLANS, type PlanId } from "@/lib/plans"
 import { sandboxAllowedFor } from "@/lib/sandbox/allowed"
 import type { SitePreviewStatus } from "@/lib/site-preview-protocol"
@@ -12,8 +14,11 @@ import {
   checkSiteExec,
   checkSiteRequestPath,
   SITE_BUILD_LIMITS,
+  SITE_FORMAT_LIMITS,
   SITE_PREVIEW_LIMITS,
+  type SiteExecCommand,
   type SiteExecResult,
+  SiteFormatError,
   SiteNotRunningError,
   type SiteRunner,
 } from "@/lib/site-sandbox/runner"
@@ -101,14 +106,55 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
 /**
- * The project's files as the VM's paths, leaving out any path a site may not have. Absolute, because a VM started
- * from the snapshot resolves relative writes against /vercel rather than SANDBOX_HOME.
+ * The project's files as the VM's paths, leaving out any path a site may not have, and stamped (previewSiteFiles)
+ * unless `raw`: only `format` writes them as stored, for Biome, and stamps them again after. Absolute, because a VM
+ * started from the snapshot resolves relative writes against /vercel rather than SANDBOX_HOME.
  */
-function siteWrites(files: SiteFile[]) {
-  return files
-    .filter((file) => isSafeSitePath(file.path))
-    .map((file) => ({ path: `${SANDBOX_HOME}/${SITE_PREFIX}${file.path}`, content: Buffer.from(file.content) }))
+function siteWrites(files: SiteFile[], { raw = false } = {}) {
+  const safe = files.filter((file) => isSafeSitePath(file.path))
+  return (raw ? safe : previewSiteFiles(safe)).map((file) => ({
+    path: `${SANDBOX_HOME}/${SITE_PREFIX}${file.path}`,
+    content: Buffer.from(file.content),
+  }))
 }
+
+/** Paths in batches whose content stays under readBatchBytes. A larger file gets a batch of its own. */
+function readBatches(files: SiteFile[]): string[][] {
+  const batches: string[][] = []
+  let batch: string[] = []
+  let size = 0
+  for (const file of files) {
+    const entry = Buffer.byteLength(file.content) + file.path.length
+    if (batch.length > 0 && size + entry > SITE_FORMAT_LIMITS.readBatchBytes) {
+      batches.push(batch)
+      batch = []
+      size = 0
+    }
+    batch.push(file.path)
+    size += entry
+  }
+  if (batch.length > 0) batches.push(batch)
+  return batches
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((content) => typeof content === "string")
+  )
+}
+
+/** `biome lint` sorts the Tailwind classes (an unsafe fix, so `check --write` doesn't), then `check` formats. */
+const FORMAT_RUNS: readonly { args: readonly string[]; timeoutMs: number }[] = [
+  {
+    args: ["lint", "--write", "--unsafe", "--only=nursery/useSortedClasses"],
+    timeoutMs: SITE_FORMAT_LIMITS.sortClassesMs,
+  },
+  // --no-errors-on-unmatched: a path Biome's includes leave out isn't a failure.
+  { args: ["check", "--write", "--no-errors-on-unmatched"], timeoutMs: SITE_FORMAT_LIMITS.checkMs },
+]
 
 /** The last `max` bytes of `text`, starting on a whole character. */
 function lastBytes(text: string, max: number) {
@@ -617,45 +663,124 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
       return { status: response.status, headers: answered, body }
     },
 
-    async exec(projectId, cmd, args, timeoutMs) {
-      // Checked and run as one copy, so what was checked is what runs.
-      const argv = [...args]
-      checkSiteExec(cmd, argv)
+    exec,
+
+    async format(projectId, files) {
       const running = runningOf(await state.get(projectId))
-      if (!running) throw new SiteNotRunningError()
+      if (!running) return null
       let handle: SiteSandboxHandle
       try {
         handle = await sdk.get(running.sandboxId)
       } catch {
-        throw new SiteNotRunningError()
+        return null
       }
-      const signal = AbortSignal.timeout(timeoutMs)
-      const timedOut: SiteExecResult = { exitCode: 124, stdout: "", stderr: `timed out after ${timeoutMs / 1000}s` }
-      const max = SITE_BUILD_LIMITS.maxOutputBytes
-      const run = (async (): Promise<SiteExecResult> => {
-        const result = await handle.runCommand({
-          cmd,
-          args: argv,
-          cwd: SITE_DIR,
-          signal,
-          timeoutMs: timeoutMs + EXEC_KILL_GRACE_MS,
-        })
-        const [stdout, stderr] = await Promise.all([result.stdout(), result.stderr()])
-        return { exitCode: result.exitCode, stdout: lastBytes(stdout, max), stderr: lastBytes(stderr, max) }
-      })()
-      // Settles once the timeout fires, even if the SDK never does.
-      const aborted = new Promise<null>((resolve) => {
-        if (signal.aborted) resolve(null)
-        else signal.addEventListener("abort", () => resolve(null), { once: true })
-      })
-      run.catch(() => {})
+      const safe = files.filter((file) => isSafeSitePath(file.path))
+      const fits = (file: SiteFile) => Buffer.byteLength(file.content) <= SITE_FORMAT_LIMITS.maxFileBytes
+      const formattable = safe.filter(fits)
+      // A file too large to format still reaches the VM, stamped as sync would write it.
+      const unformatted = safe.filter((file) => !fits(file))
       try {
-        return (await Promise.race([run, aborted])) ?? timedOut
-      } catch (error) {
-        if (signal.aborted) return timedOut
-        throw error
+        if (unformatted.length > 0) await handle.writeFiles(siteWrites(unformatted))
+        if (formattable.length > 0) await handle.writeFiles(siteWrites(formattable, { raw: true }))
+      } catch {
+        return null
       }
+      if (formattable.length === 0) return files
+      const paths = formattable.map((file) => file.path)
+      let formatted: Map<string, string> | null = null
+      try {
+        for (const run of FORMAT_RUNS) {
+          const result = await exec(projectId, "node_modules/.bin/biome", [...run.args, ...paths], run.timeoutMs)
+          if (result.exitCode === 124 || result.exitCode === 127) throw new SiteFormatError("biome", result)
+        }
+        formatted = await readBack(projectId, formattable)
+      } finally {
+        // Stamped again whatever happened: as Biome left them, or as stored when it didn't finish.
+        const restamp = formattable.map((file) => ({ path: file.path, content: formatted?.get(file.path) ?? file.content }))
+        await handle.writeFiles(siteWrites(restamp)).catch(() => console.warn("[site-sandbox] restamping formatted files failed"))
+      }
+      const read = formatted ?? new Map<string, string>()
+      return files.map((file) => {
+        const content = read.get(file.path)
+        // Written raw just before, so unstamped unless a sync raced the format; never let a stamp reach the store.
+        return content === undefined ? file : { path: file.path, content: unstampText(content) }
+      })
     },
+  }
+
+  async function exec(projectId: string, cmd: SiteExecCommand, args: string[], timeoutMs: number): Promise<SiteExecResult> {
+    // Checked and run as one copy, so what was checked is what runs.
+    const argv = [...args]
+    checkSiteExec(cmd, argv)
+    const running = runningOf(await state.get(projectId))
+    if (!running) throw new SiteNotRunningError()
+    let handle: SiteSandboxHandle
+    try {
+      handle = await sdk.get(running.sandboxId)
+    } catch {
+      throw new SiteNotRunningError()
+    }
+    const signal = AbortSignal.timeout(timeoutMs)
+    const timedOut: SiteExecResult = { exitCode: 124, stdout: "", stderr: `timed out after ${timeoutMs / 1000}s` }
+    const max = SITE_BUILD_LIMITS.maxOutputBytes
+    const run = (async (): Promise<SiteExecResult> => {
+      const result = await handle.runCommand({
+        cmd,
+        args: argv,
+        cwd: SITE_DIR,
+        signal,
+        timeoutMs: timeoutMs + EXEC_KILL_GRACE_MS,
+      })
+      const [stdout, stderr] = await Promise.all([result.stdout(), result.stderr()])
+      return { exitCode: result.exitCode, stdout: lastBytes(stdout, max), stderr: lastBytes(stderr, max) }
+    })()
+    // Settles once the timeout fires, even if the SDK never does.
+    const aborted = new Promise<null>((resolve) => {
+      if (signal.aborted) resolve(null)
+      else signal.addEventListener("abort", () => resolve(null), { once: true })
+    })
+    run.catch(() => {})
+    try {
+      return (await Promise.race([run, aborted])) ?? timedOut
+    } catch (error) {
+      if (signal.aborted) return timedOut
+      throw error
+    }
+  }
+
+  /**
+   * What Biome left in each of `files`, read with appx/read-files.mjs in batches under its cap. A file it can't read
+   * is left out. Throws SiteFormatError when the script fails or prints something other than its JSON.
+   */
+  async function readBack(projectId: string, files: SiteFile[]): Promise<Map<string, string>> {
+    const read = new Map<string, string>()
+    for (const batch of readBatches(files)) {
+      let pending = batch
+      while (pending.length > 0) {
+        const result = await exec(projectId, "node", ["appx/read-files.mjs", ...pending], SITE_FORMAT_LIMITS.readBackMs)
+        if (result.exitCode !== 0) throw new SiteFormatError("read-back", result)
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(result.stdout)
+        } catch {
+          parsed = undefined
+        }
+        if (!isStringRecord(parsed)) {
+          throw new SiteFormatError("read-back", {
+            exitCode: result.exitCode,
+            stdout: "",
+            stderr: "read-files.mjs printed something other than its JSON of files.",
+          })
+        }
+        const got = Object.entries(parsed).filter(([path]) => pending.includes(path))
+        for (const [path, content] of got) read.set(path, content)
+        // The paths the cap left out. None read means a file over the cap on its own: it can't be read back.
+        const left = result.stderr.split("\n").filter((path) => pending.includes(path) && !read.has(path))
+        if (got.length === 0) break
+        pending = left
+      }
+    }
+    return read
   }
 }
 

@@ -7,7 +7,15 @@ import { isTemplateOwned, type SiteFile } from "@/lib/generated-site/files"
 import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { listSiteFiles, putSiteFiles } from "@/lib/generated-site/store"
 import type { GateStep, SitePlan } from "@/lib/site-protocol"
-import { getSiteRunner, type SiteExecCommand, type SiteExecResult, SiteNotRunningError, type SiteRunner } from "@/lib/site-sandbox/runner"
+import {
+  getSiteRunner,
+  SITE_FORMAT_LIMITS,
+  type SiteExecCommand,
+  type SiteExecResult,
+  SiteFormatError,
+  SiteNotRunningError,
+  type SiteRunner,
+} from "@/lib/site-sandbox/runner"
 
 export { filesInOutput }
 
@@ -24,15 +32,15 @@ export const GATE_STEPS: readonly GateStep[] = ["format", "lint", "types", "test
 
 type GateCommand = { cmd: SiteExecCommand; args: readonly string[]; timeoutMs: number; label: string }
 
-/** Format and lint also take the agent's paths. */
-export const GATE_COMMANDS: Readonly<Record<GateStep, GateCommand>> = {
+/** Format runs in the VM's runner (SiteRunner.format), on the agent's files as stored rather than the VM's stamped copy. */
+export const GATE_FORMAT = {
+  label: "Biome's formatter",
+  timeoutMs: SITE_FORMAT_LIMITS.sortClassesMs + SITE_FORMAT_LIMITS.checkMs,
+} as const
+
+/** Lint also takes the agent's paths. */
+export const GATE_COMMANDS: Readonly<Record<Exclude<GateStep, "format">, GateCommand>> = {
   // --no-errors-on-unmatched: a path Biome's includes leave out isn't a failure.
-  format: {
-    cmd: "node_modules/.bin/biome",
-    args: ["check", "--write", "--no-errors-on-unmatched"],
-    timeoutMs: 60_000,
-    label: "Biome's formatter",
-  },
   lint: { cmd: "node_modules/.bin/biome", args: ["check", "--no-errors-on-unmatched"], timeoutMs: 60_000, label: "Biome" },
   types: { cmd: "node_modules/.bin/tsc", args: ["--noEmit", "-p", "tsconfig.json"], timeoutMs: 120_000, label: "TypeScript" },
   tests: { cmd: "node_modules/.bin/vitest", args: ["run", "--passWithNoTests"], timeoutMs: 90_000, label: "Vitest" },
@@ -53,9 +61,6 @@ const READ_NEXT_ENV =
 const WRITE_NEXT_ENV = "require('fs').writeFileSync('next-env.d.ts',process.argv[1])"
 const REMOVE_NEXT_ENV = "require('fs').rmSync('next-env.d.ts',{force:true})"
 
-const READ_BACK_TIMEOUT_MS = 15_000
-/** Well under read-files.mjs's 60,000-byte cap, so formatting and JSON escaping rarely push a batch over it. */
-const READ_BATCH_BYTES = 30_000
 /** Room for a step's first sentence within the 4000 characters a fix prompt quotes. */
 const QUOTED_OUTPUT = 3_800
 
@@ -96,40 +101,11 @@ export function agentWrittenPaths(files: SiteFile[], plan?: SitePlan | null): st
 }
 
 export type GateDeps = {
-  runner: Pick<SiteRunner, "exec" | "sync">
+  runner: Pick<SiteRunner, "exec" | "sync" | "format">
   files(projectId: string): Promise<SiteFile[]>
   save(projectId: string, files: SiteFile[]): Promise<void>
   /** Values to redact from what the step prints. */
   secrets(projectId: string): string[]
-}
-
-/** Paths in batches whose stored content stays under READ_BATCH_BYTES. A larger file gets a batch of its own. */
-function readBatches(paths: string[], files: SiteFile[]): string[][] {
-  const sizes = new Map(files.map((file) => [file.path, Buffer.byteLength(file.content) + file.path.length]))
-  const batches: string[][] = []
-  let batch: string[] = []
-  let size = 0
-  for (const path of paths) {
-    const entry = sizes.get(path) ?? 0
-    if (batch.length > 0 && size + entry > READ_BATCH_BYTES) {
-      batches.push(batch)
-      batch = []
-      size = 0
-    }
-    batch.push(path)
-    size += entry
-  }
-  if (batch.length > 0) batches.push(batch)
-  return batches
-}
-
-function isStringRecord(value: unknown): value is Record<string, string> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.values(value).every((content) => typeof content === "string")
-  )
 }
 
 export function createGateStep(deps: GateDeps): (projectId: string, step: GateStep, opts: GateOptions) => Promise<GateResult> {
@@ -139,7 +115,7 @@ export function createGateStep(deps: GateDeps): (projectId: string, step: GateSt
     const exec = (cmd: SiteExecCommand, args: string[], timeoutMs: number) => deps.runner.exec(projectId, cmd, args, timeoutMs)
 
     const failure = (result: SiteExecResult): GateResult => {
-      const command = GATE_COMMANDS[step]
+      const command = step === "format" ? GATE_FORMAT : GATE_COMMANDS[step]
       if (result.exitCode === 127) {
         return { ok: false, step, output: `${command.label} couldn't run: its command wasn't found in the site's VM.\n${clean(printed(result), QUOTED_OUTPUT)}` }
       }
@@ -151,53 +127,30 @@ export function createGateStep(deps: GateDeps): (projectId: string, step: GateSt
     const retry = (output: string): GateResult => ({ ok: false, step, output, retry: true })
 
     const runCommand = async (paths: string[] = []): Promise<SiteExecResult> => {
-      const command = GATE_COMMANDS[step]
+      const command = GATE_COMMANDS[step as Exclude<GateStep, "format">]
       return exec(command.cmd, [...command.args, ...paths], command.timeoutMs)
-    }
-
-    /** What Biome left in each of `paths`, read in batches under read-files.mjs's cap. */
-    const readBack = async (
-      paths: string[],
-      files: SiteFile[],
-    ): Promise<{ ok: true; read: Record<string, string> } | { ok: false; output: string }> => {
-      const read: Record<string, string> = {}
-      for (const batch of readBatches(paths, files)) {
-        let pending = batch
-        while (pending.length > 0) {
-          const result = await exec("node", ["appx/read-files.mjs", ...pending], READ_BACK_TIMEOUT_MS)
-          if (result.exitCode !== 0) return { ok: false, output: printed(result) }
-          let parsed: unknown
-          try {
-            parsed = JSON.parse(result.stdout)
-          } catch {
-            parsed = undefined
-          }
-          if (!isStringRecord(parsed)) return { ok: false, output: "read-files.mjs printed something other than its JSON of files." }
-          const got = Object.entries(parsed).filter(([path]) => pending.includes(path))
-          for (const [path, content] of got) read[path] = content
-          // The paths the cap left out. None read means a file over the cap on its own: it can't be read back.
-          const left = result.stderr.split("\n").filter((path) => pending.includes(path) && !Object.hasOwn(read, path))
-          if (got.length === 0) break
-          pending = left
-        }
-      }
-      return { ok: true, read }
     }
 
     const format = async (): Promise<GateResult> => {
       const files = await deps.files(projectId)
-      if (!(await deps.runner.sync(projectId, files))) return retry("The site's VM isn't running, so its files couldn't be written to it.")
-      const paths = agentWrittenPaths(files, opts.plan)
-      if (paths.length === 0) return { ok: true }
-      // Biome exits non-zero for what it can't fix, which lint reports next.
-      const run = await runCommand(paths)
-      if (run.exitCode === 127 || run.exitCode === 124) return failure(run)
-      const back = await readBack(paths, files)
-      if (!back.ok) return retry(`Reading back the formatted files failed.\n${clean(back.output, QUOTED_OUTPUT)}`)
+      const paths = new Set(agentWrittenPaths(files, opts.plan))
+      // The other files as stored; the agent's are written by the formatter, which formats them unstamped.
+      const others = files.filter((file) => !paths.has(file.path))
+      if (!(await deps.runner.sync(projectId, others))) return retry("The site's VM isn't running, so its files couldn't be written to it.")
+      if (paths.size === 0) return { ok: true }
+      const agents = [...paths].map((path) => files.find((file) => file.path === path)!)
+      let formatted: SiteFile[] | null
+      try {
+        // Biome exits non-zero for what it can't fix, which lint reports next.
+        formatted = await deps.runner.format(projectId, agents)
+      } catch (error) {
+        if (!(error instanceof SiteFormatError)) throw error
+        if (error.stage === "biome") return failure(error.result)
+        return retry(`Reading back the formatted files failed.\n${clean(printed(error.result), QUOTED_OUTPUT)}`)
+      }
+      if (formatted === null) return retry("The site's VM isn't running, so its files couldn't be formatted.")
       const stored = new Map(files.map((file) => [file.path, file.content]))
-      const changed = Object.entries(back.read)
-        .filter(([path, content]) => stored.get(path) !== content)
-        .map(([path, content]) => ({ path, content }))
+      const changed = formatted.filter((file) => stored.get(file.path) !== file.content)
       if (changed.length > 0) await deps.save(projectId, changed)
       return { ok: true }
     }

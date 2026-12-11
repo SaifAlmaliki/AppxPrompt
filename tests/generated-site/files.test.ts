@@ -13,7 +13,7 @@ vi.mock("@/db", () => ({
 }))
 
 import { isSafeSitePath, siteFilesSignature, TEMPLATE_OWNED, type SiteFile } from "@/lib/generated-site/files"
-import { putSiteFiles, UnsafeSitePathError } from "@/lib/generated-site/store"
+import { putSiteFiles, StampedSiteFileError, UnsafeSitePathError } from "@/lib/generated-site/store"
 
 describe("isSafeSitePath", () => {
   it.each(["app/(marketing)/page.tsx", "components/site-header.tsx", "app/(marketing)/about/page.tsx", "public/logo.svg"])(
@@ -108,6 +108,18 @@ describe("putSiteFiles", () => {
     await expect(putSiteFiles("p1", files)).rejects.toBeInstanceOf(UnsafeSitePathError)
     await expect(putSiteFiles("p1", files)).rejects.toThrow("proxy.ts")
     expect(state.inserts).toBe(0)
+  })
+
+  it("refuses stamped content before writing anything", async () => {
+    const before = state.inserts
+    await expect(
+      putSiteFiles("p1", [
+        { path: "app/layout.tsx", content: "" },
+        { path: "app/page.tsx", content: '<a data-af-source="x:1:a" />' },
+      ]),
+    ).rejects.toBeInstanceOf(StampedSiteFileError)
+    await expect(putSiteFiles("p1", [{ path: "app/page.tsx", content: '<a data-af-version="0123abcd" />' }])).rejects.toThrow("app/page.tsx")
+    expect(state.inserts).toBe(before)
   })
 
   it("writes safe files", async () => {

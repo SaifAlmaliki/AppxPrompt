@@ -2,6 +2,7 @@
 
 import { stripVTControlCharacters } from "node:util"
 
+import { unstampText } from "@/lib/generated-site/stamp-marks"
 import { redactKeys } from "@/lib/services/key-patterns"
 import { siteInternalSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 
@@ -11,11 +12,12 @@ const MIN_SECRET_LENGTH = 8
 const REDACTED = "[redacted]"
 
 /**
- * Strips ANSI codes, replaces each of `secrets` (8 characters or more) with [redacted], removes API keys, and keeps the
- * last `max` characters without splitting a surrogate pair.
+ * Strips ANSI codes and the preview VM's source stamps (its code frames quote the stamped copy), replaces each of
+ * `secrets` (8 characters or more) with [redacted], removes API keys, and keeps the last `max` characters without
+ * splitting a surrogate pair.
  */
 export function cleanToolOutput(text: string, max = 4000, secrets: string[] = []): string {
-  let out = stripVTControlCharacters(text)
+  let out = unstampText(stripVTControlCharacters(text))
   for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
     if (typeof secret === "string" && secret.length >= MIN_SECRET_LENGTH) out = out.split(secret).join(REDACTED)
   }

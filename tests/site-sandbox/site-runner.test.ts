@@ -1,7 +1,9 @@
 import { Readable } from "node:stream"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { siteHostsFile } from "@/lib/generated-site/generate/server"
-import { getSiteRunner, SITE_PREVIEW_LIMITS } from "@/lib/site-sandbox/runner"
+import { stampSource } from "@/lib/generated-site/stamp"
+import { isStamped } from "@/lib/generated-site/stamp-marks"
+import { getSiteRunner, type SiteExecResult, SiteFormatError, SITE_PREVIEW_LIMITS } from "@/lib/site-sandbox/runner"
 import { siteInternalSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 import { siteAllowedHosts } from "@/lib/site-sandbox/vercel-site-runner"
 import { verifyPreviewToken } from "@/site-template/appx/preview-auth"
@@ -142,6 +144,19 @@ describe("the VM's start", () => {
     expect(handle.runArgs).toMatchObject({ cmd: "node", args: ["site/appx/launcher.mjs"], detached: true })
   })
 
+  it("writes stamped .tsx to the VM but reads unstamped files from the store", async () => {
+    const page = { path: "app/(marketing)/page.tsx", content: "export default function Page() {\n  return <main>Hi</main>\n}\n" }
+    const css = { path: "app/globals.css", content: ":root{}" }
+    const t = setup({ files: [page, css] })
+    await startRunning(t)
+    const written = [...t.handles.values()][0].writes.flat()
+    expect(written.find((file) => file.path.endsWith("page.tsx"))?.content).toBe(stampSource(page.path, page.content))
+    expect(written.find((file) => file.path.endsWith("page.tsx"))?.content).toContain('data-af-source="app/(marketing)/page.tsx:2:main"')
+    expect(written.find((file) => file.path.endsWith("globals.css"))?.content).toBe(":root{}")
+    expect(t.files()).toEqual([page, css, expect.objectContaining({ path: "lib/site-hosts.json" })])
+    for (const saved of t.saved.flat()) expect(isStamped(saved.content)).toBe(false)
+  })
+
   it("sends credentials only on stdin", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {})
     const error = vi.spyOn(console, "error").mockImplementation(() => {})
@@ -222,11 +237,168 @@ describe("sync", () => {
     expect(handle.writes.slice(before).flat()).toEqual([{ path: "/vercel/sandbox/site/app/about/page.tsx", content: "about" }])
   })
 
+  it("stamps files written by sync", async () => {
+    const t = setup()
+    await startRunning(t)
+    const handle = [...t.handles.values()][0]
+    const before = handle.writes.length
+    const files = [
+      { path: "components/hero.tsx", content: "export function Hero() {\n  return <section />\n}\n" },
+      { path: "app/(marketing)/layout.tsx", content: "<div/>" },
+    ]
+    expect(await t.runner.sync(P, files)).toBe(true)
+    expect(handle.writes.slice(before).flat()).toEqual([
+      { path: "/vercel/sandbox/site/components/hero.tsx", content: stampSource(files[0].path, files[0].content) },
+      { path: "/vercel/sandbox/site/app/(marketing)/layout.tsx", content: "<div/>" },
+    ])
+    expect(files[0].content).not.toContain("data-af")
+  })
+
   it("answers false once the VM's session has run out", async () => {
     const t = setup()
     await startRunning(t)
     t.advance(SITE_PREVIEW_LIMITS.sessionMs + 1)
     expect(await t.runner.sync(P, [{ path: "app/page.tsx", content: "x" }])).toBe(false)
+  })
+})
+
+describe("format", () => {
+  const SITE = "/vercel/sandbox/site/"
+  const PAGE = "app/(marketing)/page.tsx"
+  const FORM = "components/booking/booking-form.tsx"
+  const messy = (name: string) => `export function ${name}() {\n        return <div className="p-4 flex">hi</div>\n}\n`
+  const tidy = (name: string) => `export function ${name}() {\n  return <div className="flex p-4">hi</div>\n}\n`
+
+  /** A VM whose disk follows the runner's writes, and whose Biome sorts classes and fixes indentation. */
+  function vm(options: { biome?: (args: string[]) => SiteExecResult | undefined; readBack?: (asked: string[]) => SiteExecResult | undefined } = {}) {
+    const disk = new Map<string, string>()
+    const stampedWhenBiomeRan: boolean[] = []
+    const edit = (args: string[], change: (content: string) => string) => {
+      for (const path of args.filter((arg) => disk.has(arg))) disk.set(path, change(disk.get(path)!))
+    }
+    const t = setup({
+      files: [
+        { path: PAGE, content: messy("Page") },
+        { path: FORM, content: messy("Form") },
+      ],
+      exec: async (params) => {
+        const args = params.args
+        if (params.cmd === "node_modules/.bin/biome") {
+          stampedWhenBiomeRan.push(args.some((arg) => disk.has(arg) && isStamped(disk.get(arg)!)))
+          const answer = options.biome?.(args)
+          if (answer) return answer
+          if (args[0] === "lint") edit(args, (content) => content.replace('"p-4 flex"', '"flex p-4"'))
+          if (args[0] === "check") edit(args, (content) => content.replace("        return", "  return"))
+          return { exitCode: 0, stdout: "", stderr: "" }
+        }
+        if (params.cmd === "node" && args[0] === "appx/read-files.mjs") {
+          const asked = args.slice(1)
+          const answer = options.readBack?.(asked)
+          if (answer) return answer
+          return { exitCode: 0, stdout: JSON.stringify(Object.fromEntries(asked.filter((path) => disk.has(path)).map((path) => [path, disk.get(path)]))), stderr: "" }
+        }
+        return { exitCode: 0, stdout: "", stderr: "" }
+      },
+    })
+    const follow = () => {
+      const handle = [...t.handles.values()][0]
+      const write = handle.writeFiles.bind(handle)
+      handle.writeFiles = async (list) => {
+        await write(list)
+        for (const file of list) disk.set(file.path.slice(SITE.length), Buffer.from(file.content).toString("utf8"))
+      }
+      return handle
+    }
+    return { t, disk, stampedWhenBiomeRan, follow }
+  }
+
+  it("formats the files raw in the VM, returns them unstamped, and leaves the VM stamped", async () => {
+    const { t, disk, stampedWhenBiomeRan, follow } = vm()
+    await startRunning(t)
+    const handle = follow()
+    const files = t.files().filter((file) => file.path !== "lib/site-hosts.json")
+    const formatted = await t.runner.format(P, files)
+    expect(formatted).toEqual([
+      { path: PAGE, content: tidy("Page") },
+      { path: FORM, content: tidy("Form") },
+    ])
+    expect(stampedWhenBiomeRan).toEqual([false, false])
+    const commands = handle.commands.map((command) => [command.cmd, ...command.args].join(" "))
+    expect(commands).toEqual([
+      `node_modules/.bin/biome lint --write --unsafe --only=nursery/useSortedClasses ${PAGE} ${FORM}`,
+      `node_modules/.bin/biome check --write --no-errors-on-unmatched ${PAGE} ${FORM}`,
+      `node appx/read-files.mjs ${PAGE} ${FORM}`,
+    ])
+    expect(handle.commands.slice(0, 2).reduce((sum, command) => sum + (command.timeoutMs ?? 0), 0)).toBeLessThanOrEqual(
+      60_000 + 2 * 5_000,
+    )
+    expect(disk.get(PAGE)).toBe(stampSource(PAGE, tidy("Page")))
+    expect(disk.get(FORM)).toBe(stampSource(FORM, tidy("Form")))
+    // Nothing was stored by the runner itself.
+    expect(t.saved.flat().filter((file) => file.path !== "lib/site-hosts.json")).toEqual([])
+  })
+
+  it("returns null without a running VM", async () => {
+    const { t } = vm()
+    expect(await t.runner.format(P, [{ path: PAGE, content: messy("Page") }])).toBeNull()
+  })
+
+  it("leaves a file over 50,000 bytes unformatted and unchanged, and writes it to the VM stamped", async () => {
+    const { t, disk, follow } = vm()
+    await startRunning(t)
+    const handle = follow()
+    const big = { path: FORM, content: `${messy("Form")}// ${"x".repeat(50_000)}\n` }
+    const formatted = await t.runner.format(P, [{ path: PAGE, content: messy("Page") }, big])
+    expect(formatted).toEqual([{ path: PAGE, content: tidy("Page") }, big])
+    for (const command of handle.commands) expect(command.args).not.toContain(FORM)
+    expect(disk.get(FORM)).toBe(stampSource(FORM, big.content))
+    expect(await t.runner.format(P, [big])).toEqual([big])
+  })
+
+  it("throws SiteFormatError for a Biome step that timed out or is missing, and restamps the VM", async () => {
+    for (const exitCode of [124, 127]) {
+      const { t, disk, follow } = vm({ biome: (args) => (args[0] === "check" ? { exitCode, stdout: "", stderr: "boom" } : undefined) })
+      await startRunning(t)
+      follow()
+      const error = await t.runner.format(P, [{ path: PAGE, content: messy("Page") }]).catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(SiteFormatError)
+      expect(error).toMatchObject({ stage: "biome", result: { exitCode } })
+      expect(isStamped(disk.get(PAGE)!)).toBe(true)
+    }
+  })
+
+  it("ignores Biome's other exit codes, since lint reports what it couldn't fix", async () => {
+    const { t, follow } = vm({ biome: () => ({ exitCode: 1, stdout: "", stderr: "some diagnostics" }) })
+    await startRunning(t)
+    follow()
+    expect(await t.runner.format(P, [{ path: PAGE, content: messy("Page") }])).toEqual([{ path: PAGE, content: messy("Page") }])
+  })
+
+  it("throws SiteFormatError when the files can't be read back", async () => {
+    const { t, follow } = vm({ readBack: () => ({ exitCode: 0, stdout: "not json", stderr: "" }) })
+    await startRunning(t)
+    follow()
+    await expect(t.runner.format(P, [{ path: PAGE, content: messy("Page") }])).rejects.toMatchObject({ stage: "read-back" })
+  })
+
+  it("reads back in batches, following the paths read-files.mjs left out", async () => {
+    const big = "x".repeat(12_000)
+    const paths = [PAGE, FORM, "components/booking/slot.tsx"]
+    const { t, follow } = vm({
+      readBack: (asked) => {
+        // Pretend the script's cap left the last path out of a call for more than one.
+        const [first, ...rest] = asked
+        const stderr = asked.length > 1 ? `${rest.join("\n")}\n` : ""
+        return { exitCode: 0, stdout: JSON.stringify({ [first]: `${first}!` }), stderr }
+      },
+    })
+    await startRunning(t)
+    const handle = follow()
+    const formatted = await t.runner.format(P, paths.map((path) => ({ path, content: `// ${big}\n` })))
+    expect(formatted).toEqual(paths.map((path) => ({ path, content: `${path}!` })))
+    const reads = handle.commands.filter((command) => command.args[0] === "appx/read-files.mjs").map((command) => command.args.slice(1))
+    for (const batch of reads) expect(batch.length * big.length).toBeLessThan(60_000)
+    expect(new Set(reads.flat())).toEqual(new Set(paths))
   })
 })
 

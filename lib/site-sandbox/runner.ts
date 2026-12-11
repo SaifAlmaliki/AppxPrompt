@@ -35,6 +35,36 @@ export interface SiteRunner {
    * never the model. Throws TypeError for a command or args `checkSiteExec` refuses, and SiteNotRunningError without a VM.
    */
   exec(projectId: string, cmd: SiteExecCommand, args: string[], timeoutMs: number): Promise<SiteExecResult>
+  /**
+   * Formats the files with the VM's Biome, as written (unstamped): sorts their Tailwind classes, then `biome check
+   * --write`. Returns what Biome left, unstamped, in the order given, and leaves the VM with that stamped. A file over
+   * `maxFileBytes` isn't formatted and comes back as it is. Null when no VM is running. Throws SiteFormatError when a
+   * Biome run timed out or wasn't found, or the files couldn't be read back; Biome's other exit codes are ignored, since
+   * the gate's lint reports what it couldn't fix.
+   */
+  format(projectId: string, files: SiteFile[]): Promise<SiteFile[] | null>
+}
+
+/** `format`'s limits. Its two Biome runs together stay within the gate's 60 s format step. */
+export const SITE_FORMAT_LIMITS = {
+  sortClassesMs: 20_000,
+  checkMs: 40_000,
+  readBackMs: 15_000,
+  /** The largest file `format` formats: the read-back must fit read-files.mjs's 60,000-byte cap. */
+  maxFileBytes: 50_000,
+  /** Well under read-files.mjs's cap, so formatting and JSON escaping rarely push a batch over it. */
+  readBatchBytes: 30_000,
+}
+
+/** `format` couldn't finish: a Biome run timed out (124) or wasn't found (127), or reading the files back failed. */
+export class SiteFormatError extends Error {
+  constructor(
+    readonly stage: "biome" | "read-back",
+    readonly result: SiteExecResult,
+  ) {
+    super(stage === "biome" ? "Biome couldn't format the site's files." : "Reading back the formatted files failed.")
+    this.name = "SiteFormatError"
+  }
 }
 
 /**
@@ -154,6 +184,7 @@ const disabledRunner: SiteRunner = {
     checkSiteExec(cmd, args)
     throw new SiteNotRunningError()
   },
+  format: async () => null,
 }
 
 /** Builds the real runner on first use, so nothing from the SDK or the database loads until it is needed. */
@@ -179,6 +210,7 @@ export function lazySiteRunner(factory: () => Promise<SiteRunner>): SiteRunner {
     openForBuild: async (input) => (await load())?.openForBuild(input) ?? "unavailable",
     request: async (projectId, path, init) => (await load() ?? disabledRunner).request(projectId, path, init),
     exec: async (projectId, cmd, args, timeoutMs) => (await load() ?? disabledRunner).exec(projectId, cmd, args, timeoutMs),
+    format: async (projectId, files) => (await load())?.format(projectId, files) ?? null,
   }
 }
 

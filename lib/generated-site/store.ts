@@ -5,6 +5,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm"
 
 import { db, siteFiles } from "@/db"
 import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
+import { isStamped } from "@/lib/generated-site/stamp-marks"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -12,6 +13,14 @@ export class UnsafeSitePathError extends Error {
   constructor(readonly path: string) {
     super(`A website can't have a file at ${JSON.stringify(path)}.`)
     this.name = "UnsafeSitePathError"
+  }
+}
+
+/** The preview VM's stamps reached a stored file: only the VM's copy may have them. */
+export class StampedSiteFileError extends Error {
+  constructor(readonly path: string) {
+    super(`${JSON.stringify(path)} has the preview's source stamps in it, which a stored file never has.`)
+    this.name = "StampedSiteFileError"
   }
 }
 
@@ -39,10 +48,11 @@ export async function deleteSiteFiles(projectId: string, paths: string[], tx?: T
   await (tx ?? db).delete(siteFiles).where(and(eq(siteFiles.projectId, projectId), inArray(siteFiles.path, [...new Set(paths)])))
 }
 
-/** Adds or replaces each file. Every path is checked first, so an unsafe one means nothing is written. */
+/** Adds or replaces each file. Every file is checked first, so an unsafe path or stamped content means nothing is written. */
 export async function putSiteFiles(projectId: string, files: SiteFile[], tx?: Transaction): Promise<void> {
   for (const file of files) {
     if (!isSafeSitePath(file.path)) throw new UnsafeSitePathError(file.path)
+    if (isStamped(file.content)) throw new StampedSiteFileError(file.path)
   }
   if (files.length === 0) return
   // A path given twice keeps its last content, since one upsert can't change a row twice.

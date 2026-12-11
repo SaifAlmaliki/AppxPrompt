@@ -39,6 +39,13 @@ describe("cleanToolOutput", () => {
     expect(cleanToolOutput(`${secret}tail`, 8, [secret])).toBe("ted]tail")
   })
 
+  it("removes the preview VM's stamps, as they are and escaped", () => {
+    const stamp = ` data-af-source="${PAGE}:3:main" data-af-version="0123abcd"`
+    expect(cleanToolOutput(`> 3 |     <main${stamp} className="p-4">`)).toBe('> 3 |     <main className="p-4">')
+    expect(cleanToolOutput(`data-msg="&lt;main${stamp.replaceAll('"', "&quot;")}&gt;"`)).toBe('data-msg="&lt;main&gt;"')
+    expect(cleanSiteOutput(`"<main${stamp.replaceAll('"', '\\"')}>"`, "p1", [])).toBe('"<main>"')
+  })
+
   it("cleanSiteOutput also redacts the project's preview tokens", () => {
     const token = `p1.7.1765000000.${"A".repeat(43)}`
     const out = cleanSiteOutput(`cookie: appx_preview=${token}; other p2.7.1.${"B".repeat(43)}`, "p1", [])
@@ -186,6 +193,27 @@ describe("createPageChecker", () => {
     expect(result.problem).toContain("./app/(marketing)/page.tsx")
     expect(result.problem).not.toContain(secret)
     expect(result.problem).not.toContain("\u001b")
+  })
+
+  it("quotes a dev error without the VM's stamps, still naming the page's file and line", async () => {
+    const stamp = ` data-af-source="${PAGE}:3:main" data-af-version="0123abcd"`
+    const tail = ` ⨯ ./${PAGE}:3:61\nError: boom\n> 3 |     <main${stamp} className={x}>\n    |                                                             ^`
+    const result = await createPageChecker(fakeRunner({ sizes: ["0", "50"], tail }), () => [])("p1", "/", [PAGE])
+    expect(result).toEqual({ ok: false, problem: expect.stringContaining(`./${PAGE}:3:61`) })
+    if (result.ok) return
+    expect(result.problem).toContain("> 3 |     <main className={x}>")
+    expect(result.problem).not.toContain("data-af")
+  })
+
+  it("doesn't count a stamp as naming a file", async () => {
+    const tail = `Error: boom\n  2 | <div data-af-source="${PAGE}:2:div" data-af-version="0123abcd">`
+    expect(await createPageChecker(fakeRunner({ sizes: ["0", "50"], tail }), () => [])("p1", "/", [PAGE])).toEqual({ ok: true })
+  })
+
+  it("quotes a failed boundary's message without the VM's stamps", async () => {
+    const body = `<!--$!--><template data-dgst="1" data-msg="bad &lt;main data-af-source=&quot;${PAGE}:3:main&quot; data-af-version=&quot;0123abcd&quot;&gt;"></template>`
+    const result = await createPageChecker(fakeRunner({ sizes: ["0", "0"], tail: "", response: response(200, body) }), () => [])("p1", "/", [PAGE])
+    expect(result).toEqual({ ok: false, problem: expect.stringContaining("bad <main>") })
   })
 
   it("redacts secrets from a failed boundary's message", async () => {

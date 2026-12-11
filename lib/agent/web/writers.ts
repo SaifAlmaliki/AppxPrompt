@@ -21,6 +21,7 @@ import { siteFileCheck, type SiteFileContext, type SiteFileKind } from "@/lib/ag
 import { isSafeSitePath } from "@/lib/generated-site/files"
 import { checkSiteCollections, RESERVED_TYPE_NAMES, SitePlanError } from "@/lib/generated-site/generate/data"
 import { SECTION_LIBRARY, SITE_TEMPLATE_EXPORTS, UI_KIT } from "@/lib/generated-site/sections"
+import { unstampText } from "@/lib/generated-site/stamp-marks"
 import { fillGeneratedImages, hasGeneratedImages } from "@/lib/imagekit"
 import { type PlannedPage, type SiteComponent, siteComponentPath, type SitePlan } from "@/lib/site-protocol"
 
@@ -208,14 +209,17 @@ const PLACEHOLDER_SVG =
  */
 export const SITE_IMAGE_PLACEHOLDER = `data:image/svg+xml,${encodeURIComponent(PLACEHOLDER_SVG).replaceAll("'", "%27")}`
 
-/** The first fenced code block of an answer with words before or after it, or more than one block; otherwise the visible code. */
+/**
+ * The first fenced code block of an answer with words before or after it, or more than one block; otherwise the
+ * visible code. Without any stamp the model copied from a quoted code frame of the preview VM's copy.
+ */
 function finishedCode(raw: string): string {
   const fences = raw.match(/(?:^|\n)[ \t]*```/g)?.length ?? 0
   const block = fences >= 2 ? /(?:^|\n)[ \t]*```[\w-]*[ \t]*\n([\s\S]*?)\n[ \t]*```/.exec(raw) : null
-  if (!block) return visibleCode(raw)
+  if (!block) return unstampText(visibleCode(raw))
   const startsFenced = /^\s*```/.test(raw)
   const textAfter = raw.slice(block.index + block[0].length).trim() !== ""
-  return !startsFenced || fences > 2 || textAfter ? block[1] : visibleCode(raw)
+  return unstampText(!startsFenced || fences > 2 || textAfter ? block[1] : visibleCode(raw))
 }
 
 /**

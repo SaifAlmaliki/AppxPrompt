@@ -376,6 +376,12 @@ describe("writeSiteFile", () => {
     expect(result).toEqual({ code, style: [] })
   })
 
+  it("removes stamps the model copied from the preview VM's code", async () => {
+    const stamped = homePage(`<p data-af-source="app/(marketing)/page.tsx:17:p" data-af-version="0123abcd" className="text-muted-foreground">Near the shore</p>`)
+    answers(`\`\`\`tsx\n${stamped}\`\`\``)
+    expect(await writeSiteFile("page", input())).toEqual({ code: homePage(`<p className="text-muted-foreground">Near the shore</p>`), style: [] })
+  })
+
   it("throws on an abort during the first write and never rewrites", async () => {
     const controller = new AbortController()
     const chunks = [homePage(`<p className="ml-4">x</p>`).slice(0, 50)]
@@ -500,6 +506,11 @@ describe("fixSiteFile", () => {
   it("keeps a fix with style problems", async () => {
     answers(homePage(`<p className="ml-4">x</p>`))
     expect(await fixSiteFile({ ...input(), code: homePage(), problem: "boom" })).toBe(homePage(`<p className="ml-4">x</p>`))
+  })
+
+  it("removes stamps from a fix that copied them from a quoted code frame", async () => {
+    answers(homePage(`<p data-af-source="app/(marketing)/page.tsx:17:p" data-af-version="0123abcd">x</p>`))
+    expect(await fixSiteFile({ ...input(), code: homePage(), problem: "boom" })).toBe(homePage("<p>x</p>"))
   })
 
   it("returns null when the fix has fatal problems", async () => {

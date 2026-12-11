@@ -557,6 +557,7 @@ describe("the runners that aren't the VM", () => {
     expect(await runner.openForBuild(build)).toBe("unavailable")
     await expect(runner.request(A, "/")).rejects.toThrow(SiteNotRunningError)
     await expect(runner.exec(A, "node", ["x.mjs"], 1_000)).rejects.toThrow(SiteNotRunningError)
+    expect(await runner.format(A, [{ path: "app/page.tsx", content: "x" }])).toBeNull()
   })
 
   it("the disabled runner refuses a bad path or command with TypeError, as the VM's runner does", async () => {
@@ -583,8 +584,11 @@ describe("the runners that aren't the VM", () => {
       openForBuild: vi.fn(async () => "running" as const),
       request: vi.fn(async () => ({ status: 200, headers: {}, body: "ok" })),
       exec: vi.fn(async () => ({ exitCode: 0, stdout: "out", stderr: "" })),
+      format: vi.fn(async () => [{ path: "app/page.tsx", content: "y" }]),
     } satisfies SiteRunner
     const runner = lazySiteRunner(async () => real)
+    expect(await runner.format(A, [{ path: "app/page.tsx", content: "x" }])).toEqual([{ path: "app/page.tsx", content: "y" }])
+    expect(real.format).toHaveBeenCalledWith(A, [{ path: "app/page.tsx", content: "x" }])
     expect(await runner.openForBuild(build)).toBe("running")
     expect(real.openForBuild).toHaveBeenCalledWith(build)
     expect(await runner.request(A, "/x", { method: "GET" })).toEqual({ status: 200, headers: {}, body: "ok" })
@@ -600,5 +604,6 @@ describe("the runners that aren't the VM", () => {
     expect(await runner.openForBuild(build)).toBe("unavailable")
     await expect(runner.request(A, "/")).rejects.toThrow(SiteNotRunningError)
     await expect(runner.exec(A, "node", ["x.mjs"], 1_000)).rejects.toThrow(SiteNotRunningError)
+    expect(await runner.format(A, [])).toBeNull()
   })
 })

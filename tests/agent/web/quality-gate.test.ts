@@ -10,6 +10,7 @@ import {
   createGateStep,
   filesInOutput,
   GATE_COMMANDS,
+  GATE_FORMAT,
   GATE_STEPS,
   type GateResult,
   nextGateStep,
@@ -17,7 +18,13 @@ import {
 import type { SiteFile } from "@/lib/generated-site/files"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import type { GateStep } from "@/lib/site-protocol"
-import { checkSiteExec, type SiteExecResult, SiteNotRunningError } from "@/lib/site-sandbox/runner"
+import {
+  checkSiteExec,
+  SITE_FORMAT_LIMITS,
+  type SiteExecResult,
+  SiteFormatError,
+  SiteNotRunningError,
+} from "@/lib/site-sandbox/runner"
 
 import { sitePlanFixture } from "./fixtures"
 
@@ -28,21 +35,28 @@ const ok = (stdout = ""): SiteExecResult => ({ exitCode: 0, stdout, stderr: "" }
 
 type Handler = (cmd: string, args: string[]) => SiteExecResult | undefined
 
-function setup(opts: { files?: SiteFile[]; handler?: Handler; sync?: boolean; secrets?: string[] } = {}) {
+function setup(
+  opts: {
+    files?: SiteFile[]
+    handler?: Handler
+    sync?: boolean
+    secrets?: string[]
+    /** What runner.format answers. Defaults to the files as given. */
+    format?: (files: SiteFile[]) => Promise<SiteFile[] | null>
+  } = {},
+) {
   const files = opts.files ?? [f(PAGE, "old page"), f(FORM, "old form"), f("app/globals.css", ":root{}"), f("lib/site-config.ts", "x")]
   const exec = vi.fn(async (_projectId: string, cmd: string, args: string[], _timeoutMs: number): Promise<SiteExecResult> => {
     checkSiteExec(cmd, args)
     const handled = opts.handler?.(cmd, args)
     if (handled) return handled
-    if (cmd === "node" && args[0] === "appx/read-files.mjs") {
-      return ok(JSON.stringify(Object.fromEntries(files.filter((file) => args.includes(file.path)).map((file) => [file.path, file.content]))))
-    }
     if (cmd === "node" && args[0] === "-e" && args[1].includes("readFileSync")) return ok(JSON.stringify("/// <reference types=\"next\" />\n"))
     return ok()
   })
-  const sync = vi.fn(async () => opts.sync ?? true)
+  const sync = vi.fn(async (_projectId: string, _files: SiteFile[]) => opts.sync ?? true)
+  const format = vi.fn(async (_projectId: string, given: SiteFile[]) => (opts.format ? opts.format(given) : given))
   const save = vi.fn(async () => {})
-  const step = createGateStep({ runner: { exec, sync }, files: async () => files, save, secrets: () => opts.secrets ?? [] })
+  const step = createGateStep({ runner: { exec, sync, format }, files: async () => files, save, secrets: () => opts.secrets ?? [] })
   async function runAll(build: boolean): Promise<GateResult> {
     let current = nextGateStep(null, { build })
     while (current) {
@@ -53,7 +67,7 @@ function setup(opts: { files?: SiteFile[]; handler?: Handler; sync?: boolean; se
     return { ok: true }
   }
   const commands = () => exec.mock.calls.map((call) => [call[1], ...call[2]].join(" "))
-  return { exec, sync, save, step, runAll, commands, files }
+  return { exec, sync, format, save, step, runAll, commands, files }
 }
 
 describe("gate steps", () => {
@@ -69,8 +83,15 @@ describe("gate steps", () => {
   })
 
   it("keep every step under the worker's 300 s, with build's cleanup", () => {
-    for (const step of GATE_STEPS) expect(GATE_COMMANDS[step].timeoutMs).toBeLessThanOrEqual(240_000)
+    for (const step of GATE_STEPS) {
+      expect(step === "format" ? GATE_FORMAT.timeoutMs : GATE_COMMANDS[step].timeoutMs).toBeLessThanOrEqual(240_000)
+    }
     expect(GATE_COMMANDS.build.timeoutMs).toBe(220_000)
+  })
+
+  it("keep format's two Biome runs within its 60 s", () => {
+    expect(SITE_FORMAT_LIMITS.sortClassesMs + SITE_FORMAT_LIMITS.checkMs).toBeLessThanOrEqual(60_000)
+    expect(GATE_FORMAT.timeoutMs).toBe(60_000)
   })
 })
 
@@ -79,22 +100,24 @@ describe("the quality gate", () => {
     const gate = setup()
     expect(await gate.runAll(false)).toEqual({ ok: true })
     expect(gate.commands()).toEqual([
-      `node_modules/.bin/biome check --write --no-errors-on-unmatched ${PAGE} ${FORM}`,
-      `node appx/read-files.mjs ${PAGE} ${FORM}`,
       `node_modules/.bin/biome check --no-errors-on-unmatched ${PAGE} ${FORM}`,
       "node_modules/.bin/tsc --noEmit -p tsconfig.json",
       "node_modules/.bin/vitest run --passWithNoTests",
     ])
+    // The other files as they are, then the agent's through the VM's formatter, which writes them itself.
     expect(gate.sync).toHaveBeenCalledTimes(1)
-    expect(gate.sync).toHaveBeenCalledWith("p1", gate.files)
-    expect(gate.sync.mock.invocationCallOrder[0]).toBeLessThan(gate.exec.mock.invocationCallOrder[0])
+    expect(gate.sync).toHaveBeenCalledWith("p1", [gate.files[2], gate.files[3]])
+    expect(gate.format).toHaveBeenCalledTimes(1)
+    expect(gate.format).toHaveBeenCalledWith("p1", [gate.files[0], gate.files[1]])
+    expect(gate.sync.mock.invocationCallOrder[0]).toBeLessThan(gate.format.mock.invocationCallOrder[0])
+    expect(gate.format.mock.invocationCallOrder[0]).toBeLessThan(gate.exec.mock.invocationCallOrder[0])
     expect(gate.save).not.toHaveBeenCalled()
   })
 
   it("runs next build only when asked, then removes .next-build and restores next-env.d.ts", async () => {
     const gate = setup()
     expect(await gate.runAll(true)).toEqual({ ok: true })
-    const calls = gate.exec.mock.calls.slice(5)
+    const calls = gate.exec.mock.calls.slice(3)
     expect(calls.map((call) => call[1])).toEqual(["node", "env", "rm", "node"])
     expect(calls[0][2][0]).toBe("-e")
     expect(calls[1][2]).toEqual(["APPX_DIST_DIR=.next-build", "node_modules/.bin/next", "build"])
@@ -149,41 +172,46 @@ describe("the quality gate", () => {
   })
 
   it("saves files Biome rewrote, and only those", async () => {
-    const gate = setup({
-      handler: (cmd, args) => {
-        if (cmd === "node" && args[0] === "appx/read-files.mjs") return ok(JSON.stringify({ [PAGE]: "new page", [FORM]: "old form" }))
-      },
-    })
+    const gate = setup({ format: async () => [f(PAGE, "new page"), f(FORM, "old form")] })
     expect(await gate.step("p1", "format", { build: false })).toEqual({ ok: true })
     expect(gate.save).toHaveBeenCalledTimes(1)
     expect(gate.save).toHaveBeenCalledWith("p1", [f(PAGE, "new page")])
   })
 
-  it("reads back in batches, following the paths read-files.mjs left out", async () => {
-    const big = "x".repeat(40_000)
-    const files = [f(PAGE, big), f(FORM, big), f("components/booking/slot.tsx", "a")]
-    const gate = setup({
-      files,
-      handler: (cmd, args) => {
-        if (cmd !== "node" || args[0] !== "appx/read-files.mjs") return
-        const asked = args.slice(1)
-        // Pretend the script's cap left the last path out of the first call.
-        if (asked.length > 1) {
-          const [first, ...rest] = asked
-          return { exitCode: 0, stdout: JSON.stringify({ [first]: `${first}!` }), stderr: `${rest.join("\n")}\n` }
-        }
-        return ok(JSON.stringify({ [asked[0]]: `${asked[0]}!` }))
+  it("reports a format with no VM as one to retry, saving nothing", async () => {
+    const gate = setup({ format: async () => null })
+    expect(await gate.step("p1", "format", { build: false })).toMatchObject({ ok: false, step: "format", retry: true })
+    expect(gate.save).not.toHaveBeenCalled()
+  })
+
+  it("fails format when a Biome run timed out or is missing", async () => {
+    const timedOut = setup({
+      format: async () => {
+        throw new SiteFormatError("biome", { exitCode: 124, stdout: "", stderr: "timed out after 40s" })
       },
     })
-    expect(await gate.step("p1", "format", { build: false })).toEqual({ ok: true })
-    const reads = gate.exec.mock.calls.filter((call) => call[2][0] === "appx/read-files.mjs").map((call) => call[2].slice(1))
-    for (const batch of reads) {
-      const size = batch.reduce((sum, path) => sum + (files.find((file) => file.path === path)?.content.length ?? 0), 0)
-      expect(size).toBeLessThan(60_000)
-    }
-    expect(new Set(reads.flat())).toEqual(new Set(files.map((file) => file.path)))
-    expect(gate.save).toHaveBeenCalledWith("p1", expect.arrayContaining(files.map((file) => f(file.path, `${file.path}!`))))
-    expect((gate.save.mock.calls as unknown as [string, SiteFile[]][]).flatMap((call) => call[1])).toHaveLength(3)
+    expect(await timedOut.step("p1", "format", { build: false })).toEqual({ ok: false, step: "format", output: expect.stringMatching(/timed out after 60 s/) })
+    const missing = setup({
+      format: async () => {
+        throw new SiteFormatError("biome", { exitCode: 127, stdout: "", stderr: "not found" })
+      },
+    })
+    expect(await missing.step("p1", "format", { build: false })).toEqual({ ok: false, step: "format", output: expect.stringMatching(/wasn't found/) })
+    expect(missing.save).not.toHaveBeenCalled()
+  })
+
+  it("retries format when the formatted files couldn't be read back", async () => {
+    const gate = setup({
+      format: async () => {
+        throw new SiteFormatError("read-back", { exitCode: 1, stdout: "", stderr: "EIO" })
+      },
+    })
+    expect(await gate.step("p1", "format", { build: false })).toEqual({
+      ok: false,
+      step: "format",
+      output: expect.stringMatching(/Reading back[\s\S]*EIO/),
+      retry: true,
+    })
   })
 
   it("passes format and lint without running Biome when no file is the agent's", async () => {
@@ -191,7 +219,20 @@ describe("the quality gate", () => {
     expect(await gate.step("p1", "format", { build: false })).toEqual({ ok: true })
     expect(await gate.step("p1", "lint", { build: false })).toEqual({ ok: true })
     expect(gate.exec).not.toHaveBeenCalled()
+    expect(gate.format).not.toHaveBeenCalled()
     expect(gate.sync).toHaveBeenCalledTimes(1)
+  })
+
+  it("never quotes a stamp from the VM's files in its output", async () => {
+    const gate = setup({
+      handler: (cmd, args) => {
+        if (cmd === "node_modules/.bin/biome" && args[0] === "check") {
+          return { exitCode: 1, stdout: `${PAGE}:3:5 lint\n  3 | <main data-af-source="${PAGE}:3:main" data-af-version="0123abcd">`, stderr: "" }
+        }
+      },
+    })
+    const result = await gate.step("p1", "lint", { build: false })
+    expect(result).toEqual({ ok: false, step: "lint", output: `${PAGE}:3:5 lint\n  3 | <main>` })
   })
 
   it("stops at the first failing step with cleaned output", async () => {
@@ -231,6 +272,16 @@ describe("the quality gate", () => {
     const result = await gate.step("p1", "format", { build: false })
     expect(result).toMatchObject({ ok: false, step: "format", retry: true })
     expect(gate.exec).not.toHaveBeenCalled()
+    expect(gate.format).not.toHaveBeenCalled()
+  })
+
+  it("reports a VM that stopped during format as one to retry", async () => {
+    const gate = setup({
+      format: async () => {
+        throw new SiteNotRunningError()
+      },
+    })
+    expect(await gate.step("p1", "format", { build: false })).toMatchObject({ ok: false, step: "format", retry: true })
   })
 
   it("reports a VM that stopped as one to retry", async () => {
