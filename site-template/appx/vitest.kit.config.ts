@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url"
 import { defineConfig } from "vitest/config"
 
-// The UI kit's and the section library's tests, run with `npm run test:kit`.
+// The UI kit's, the section library's and the preview inspector's tests, run with `npm run test:kit`.
 export default defineConfig({
   resolve: {
     alias: {
@@ -12,6 +12,6 @@ export default defineConfig({
   test: {
     root: fileURLToPath(new URL("..", import.meta.url)),
     environment: "node",
-    include: ["appx/tests/**/*.test.tsx"],
+    include: ["appx/tests/**/*.test.{ts,tsx}"],
   },
 })

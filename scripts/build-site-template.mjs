@@ -168,6 +168,10 @@ let sandbox = null
 let snapshotId = null
 try {
   const files = await templateFiles()
+  // The preview's inspector, and the placeholder hosts it imports until AppxPrompt writes the real ones.
+  for (const required of ["appx/inspector.ts", "appx/inspector-protocol.ts", "instrumentation-client.ts", "lib/site-hosts.json"]) {
+    if (!files.some((file) => file.path === `${SITE_DIR}/${required}`)) throw new Error(`site-template/${required} is missing.`)
+  }
   log(`creating the sandbox (${files.length} template files)`)
   sandbox = await Sandbox.create({
     teamId,

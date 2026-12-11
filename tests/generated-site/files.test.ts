@@ -29,6 +29,7 @@ describe("isSafeSitePath", () => {
     "appx/launcher.mjs",
     "package.json",
     "next.config.ts",
+    "instrumentation-client.ts",
     "node_modules/x/index.ts",
     ".next/x",
     "app\\page.tsx",
@@ -79,7 +80,7 @@ describe("isSafeSitePath", () => {
 
   it("lists the template's own files and directories", () => {
     expect(TEMPLATE_OWNED).toEqual(
-      expect.arrayContaining(["proxy.ts", "next.config.ts", "package.json", "package-lock.json", "tsconfig.json", "postcss.config.mjs", "next-env.d.ts", "appx/", "node_modules/", ".next/"]),
+      expect.arrayContaining(["proxy.ts", "next.config.ts", "instrumentation-client.ts", "package.json", "package-lock.json", "tsconfig.json", "postcss.config.mjs", "next-env.d.ts", "appx/", "node_modules/", ".next/"]),
     )
   })
 })

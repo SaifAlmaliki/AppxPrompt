@@ -5,6 +5,7 @@
 const TEMPLATE_OWNED = [
   "proxy.ts",
   "next.config.ts",
+  "instrumentation-client.ts",
   "package.json",
   "package-lock.json",
   "tsconfig.json",

@@ -8,6 +8,7 @@ export type SiteFile = { path: string; content: string }
 export const TEMPLATE_OWNED: readonly string[] = [
   "proxy.ts",
   "next.config.ts",
+  "instrumentation-client.ts",
   "package.json",
   "package-lock.json",
   "tsconfig.json",
