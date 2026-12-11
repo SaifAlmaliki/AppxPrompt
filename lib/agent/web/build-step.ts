@@ -1,29 +1,32 @@
 // One step of a website's build per CloudHike Jobs delivery: the foundation, the shell, each of the site's own
 // components, each page (written, opened in the site's VM, design-reviewed), one quality gate command, a gate fix, and
-// the summary. What's done is kept, so a step can run again after an interruption. Server only. It never charges: the
-// build was paid for when it was confirmed, and only a refund happens here.
+// the summary. What's done is kept, so a step can run again after an interruption. A round of chat changes runs the
+// same steps for only what it changed, and a page or component it changes keeps its old code until the new code
+// passes. Server only. It never charges: the build was paid for when it was confirmed, and only a refund happens here.
 
 import { eq } from "drizzle-orm"
 
 import { db, messages, projects, type Project } from "@/db"
-import { statusEvent } from "@/lib/agent-protocol"
+import { componentLabel, statusEvent } from "@/lib/agent-protocol"
 import { stepTime } from "@/lib/agent/builder"
 import { BuildLostError, type BuildLog } from "@/lib/agent/builds"
 import { configureAgents } from "@/lib/agent/config"
 import { getSiteBuild, updateSiteBuild } from "@/lib/agent/web/build-state"
-import { siteComponentPrompt, sitePagePrompt } from "@/lib/agent/web/instructions"
+import { type SiteFileEdit, siteComponentPrompt, sitePagePrompt } from "@/lib/agent/web/instructions"
 import { checkPage, pageRelevantFiles } from "@/lib/agent/web/page-check"
 import {
+  endSiteChanges,
   failWaitingSitePages,
   listSitePages,
+  saveSiteComponent,
   saveSitePage,
   type SitePageRow,
   setSitePage,
   toProjectPage,
 } from "@/lib/agent/web/pages-store"
 import { agentWrittenPaths, filesInOutput, nextGateStep, runGateStep } from "@/lib/agent/web/quality-gate"
-import { mergeSitePlan } from "@/lib/agent/web/site-plan"
-import { siteBuildSummary } from "@/lib/agent/web/summary"
+import { mergeSitePlan, type SitePendingUpdate } from "@/lib/agent/web/site-plan"
+import { siteBuildSummary, siteChangesSummary } from "@/lib/agent/web/summary"
 import { siteFileKind } from "@/lib/agent/web/validate-site-file"
 import {
   fixSiteFile,
@@ -51,8 +54,12 @@ import {
   pageFilePath,
   type PlannedPage,
   type SiteChatMessage,
+  type SiteComponent,
+  type SiteComponentRewrite,
   siteComponentPath,
   siteComponentStreamId,
+  type SitePendingChanges,
+  type SitePendingComponent,
   type SitePlan,
   type SiteWritingFile,
 } from "@/lib/site-protocol"
@@ -62,6 +69,9 @@ export const MAX_GATE_FIX_ROUNDS = 2
 export const MAX_VM_WAITS = 5
 export const VM_WAIT_MS = 60_000
 export const VM_POLL_MS = 3_000
+
+/** The most built pages one step renders to check a changed component. More are checked in the steps after. */
+export const MAX_COMPONENT_CHECKS = 3
 
 /** The most files one gate fix rewrites. */
 const MAX_GATE_FIX_FILES = 3
@@ -73,13 +83,22 @@ export type SiteBuildSnapshot = {
   plan: SitePlan
   pages: Pick<SitePageRow, "pageId" | "position" | "status" | "stage" | "fixRounds">[]
   filePaths: ReadonlySet<string>
-  build: { gateRounds: number; gatePassed: boolean; gateFailure: GateFailure | null; vmUnavailable: boolean; gateStep: GateStep | null }
+  build: {
+    /** The build this is, so a component change that failed in it isn't tried again until the next. */
+    buildId?: string
+    gateRounds: number
+    gatePassed: boolean
+    gateFailure: GateFailure | null
+    vmUnavailable: boolean
+    gateStep: GateStep | null
+  }
 }
 
 export type SiteStep =
   | { kind: "foundation" }
   | { kind: "shell" }
   | { kind: "component"; name: string }
+  | { kind: "component-edit"; name: string; stage: "write" | "check" }
   | { kind: "page"; pageId: string; stage: "write" | "check" | "review" }
   | { kind: "gate" }
   | { kind: "gate-fix" }
@@ -87,12 +106,20 @@ export type SiteStep =
 
 const isWaiting = (page: Pick<SitePageRow, "status">) => page.status === "pending" || page.status === "generating"
 
-/** What the build does next, from what's stored. */
+/**
+ * What the build does next, from what's stored. A round of changes goes the same way: its new components, then each
+ * component it changes (written, then checked against the built pages that import it), then its edited and new pages,
+ * which are pending, then the gate.
+ */
 export function nextSiteStep({ plan, pages, filePaths, build }: SiteBuildSnapshot): SiteStep {
   if (!plan.buildSteps?.foundation) return { kind: "foundation" }
   if (!plan.buildSteps.shell) return { kind: "shell" }
   const component = plan.components.find((candidate) => !filePaths.has(siteComponentPath(candidate)))
   if (component) return { kind: "component", name: component.name }
+  const change = Object.entries(plan.pendingChanges?.components ?? {}).find(
+    ([, entry]) => entry.failedBuild === undefined || entry.failedBuild !== build.buildId,
+  )
+  if (change) return { kind: "component-edit", name: change[0], stage: change[1].rewrite ? "check" : "write" }
   // Checking a page and the gate both need the VM, so without one the build ends. A page already checked still
   // finishes first, without the polish that would need the VM to try it.
   const ordered = [...pages].sort((a, b) => a.position - b.position)
@@ -120,10 +147,13 @@ export type SiteBuildDeps = {
     save: typeof saveSitePage
   }
   files: { list: typeof listSiteFiles; put: typeof putSiteFiles; remove: typeof deleteSiteFiles }
+  /** A component's file with the plan's components and round of changes, in one transaction. */
+  saveComponent: typeof saveSiteComponent
   build: { get: typeof getSiteBuild; update: typeof updateSiteBuild }
   mergePlan: typeof mergeSitePlan
   setProjectStatus(projectId: string, status: ProjectStatus): Promise<void>
-  saveMessage(projectId: string, content: string, markHandled: boolean): Promise<SiteChatMessage>
+  /** With `pending`, a round of changes ends in the same transaction: see endSiteChanges. */
+  saveMessage(projectId: string, content: string, markHandled: boolean, pending?: SitePendingChanges | null): Promise<SiteChatMessage>
   runner: Pick<SiteRunner, "openForBuild" | "sync" | "exec">
   checkPage: typeof checkPage
   runGateStep: typeof runGateStep
@@ -138,15 +168,17 @@ export function productionSiteBuildDeps(): SiteBuildDeps {
   return {
     pages: { list: listSitePages, set: setSitePage, failWaiting: failWaitingSitePages, save: saveSitePage },
     files: { list: listSiteFiles, put: putSiteFiles, remove: deleteSiteFiles },
+    saveComponent: saveSiteComponent,
     build: { get: getSiteBuild, update: updateSiteBuild },
     mergePlan: mergeSitePlan,
     async setProjectStatus(projectId, status) {
       await db.update(projects).set({ status }).where(eq(projects.id, projectId))
     },
-    saveMessage(projectId, content, markHandled) {
+    saveMessage(projectId, content, markHandled, pending) {
       return db.transaction(async (tx) => {
         // Everything asked for so far is done. This message says what was, so later requests can still refer to it.
         if (markHandled) await tx.update(messages).set({ handled: true }).where(eq(messages.projectId, projectId))
+        if (pending !== undefined) await endSiteChanges(projectId, pending, tx)
         const [message] = await tx
           .insert(messages)
           .values({ projectId, role: "assistant", content })
@@ -271,6 +303,74 @@ function styleReferenceOf(c: Step, pageId: string): string | null {
   return null
 }
 
+// ---- A round of changes ----
+
+/** `record[key]` when it's the record's own, so a page id such as "constructor" never reads a prototype's. */
+function own<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined
+}
+
+function without<T>(record: Record<string, T> | undefined, key: string): Record<string, T> {
+  const { [key]: _gone, ...rest } = record ?? {}
+  return rest
+}
+
+/** A page finished: its edit leaves the queue for `built`, where a failed quality gate can still hand it back. */
+const pageBuilt =
+  (pageId: string): SitePendingUpdate =>
+  (pending) =>
+    pending && { ...pending, edits: without(pending.edits, pageId), built: { ...pending.built, [pageId]: own(pending.edits, pageId) ?? "" } }
+
+/** A page the quality gate blamed has its old code back: its edit goes back in the queue, so a retry makes it again. */
+const pageHandedBack =
+  (pageId: string): SitePendingUpdate =>
+  (pending) => {
+    if (!pending) return pending
+    const request = own(pending.built, pageId) || own(pending.edits, pageId)
+    return { ...pending, built: without(pending.built, pageId), edits: request ? { ...pending.edits, [pageId]: request } : pending.edits }
+  }
+
+const componentRewritten =
+  (name: string, rewrite: SiteComponentRewrite): SitePendingUpdate =>
+  (pending) => {
+    const entry = own(pending?.components, name)
+    return pending && entry ? { ...pending, components: { ...pending.components, [name]: { ...entry, rewrite } } } : pending
+  }
+
+const componentDone =
+  (name: string): SitePendingUpdate =>
+  (pending) =>
+    pending && {
+      ...pending,
+      components: without(pending.components, name),
+      ...(pending.failed ? { failed: pending.failed.filter((label) => label !== componentLabel(name)) } : {}),
+    }
+
+/**
+ * A component couldn't be written or changed. With `buildId`, its change stays queued, marked as failed in that
+ * build, so the next build tries it again; without, it leaves the queue.
+ */
+const componentFailed =
+  (name: string, buildId: string | null): SitePendingUpdate =>
+  (pending) => {
+    if (!pending) return pending
+    const label = componentLabel(name)
+    const entry = own(pending.components, name)
+    const components = without(pending.components, name)
+    if (entry && buildId !== null) {
+      const { rewrite: _rewrite, ...rest } = entry
+      components[name] = { ...rest, failedBuild: buildId }
+    }
+    return { ...pending, components, failed: [...(pending.failed ?? []).filter((other) => other !== label), label] }
+  }
+
+/** The page's current code and what to change, when the round of changes edits it. */
+function pageEditOf(c: Step, row: SitePageRow, path: string): SiteFileEdit | null {
+  const request = own(c.plan.pendingChanges?.edits, row.pageId)
+  const code = c.files.find((file) => file.path === path)?.content ?? row.previousCode
+  return request && code ? { code, request } : null
+}
+
 // ---- Whole-site steps ----
 
 async function foundationStep(c: Step) {
@@ -307,46 +407,254 @@ async function shellStep(c: Step) {
   return true
 }
 
-async function componentStep(c: Step, name: string) {
-  const component = c.plan.components.find((candidate) => candidate.name === name)!
+/** One model write of a component, streamed under its stream id. A failure that isn't a lost build is `{ failed }`. */
+async function writeComponent(c: Step, component: SiteComponent, prompt: string): Promise<Awaited<ReturnType<typeof writeSiteFile>>> {
   const path = siteComponentPath(component)
-  c.log.emit(statusEvent("writingSiteComponent", { name }))
-  const earlier = componentFiles(c).filter((file) => file.path !== path)
-  const stream = streamFile(c, { path, streamId: siteComponentStreamId(name), name, kind: "component" })
-  let result: Awaited<ReturnType<typeof writeSiteFile>>
+  const stream = streamFile(c, { path, streamId: siteComponentStreamId(component.name), name: component.name, kind: "component" })
   try {
-    result = await c.deps.writers.write("component", {
-      ...writing(c, path, c.files, name),
-      prompt: siteComponentPrompt({ plan: c.plan, component, earlier }),
+    return await c.deps.writers.write("component", {
+      ...writing(c, path, c.files, component.name),
+      prompt,
       onDelta: stream.onDelta,
       onRewrite: stream.onRewrite,
     })
   } catch (error) {
     throwIfLost(c, error)
-    console.error(`Writing the site component ${name} failed`, error)
-    result = { failed: [] }
+    console.error(`Writing the site component ${component.name} failed`, error)
+    return { failed: [] }
   } finally {
     stream.end()
   }
+}
+
+async function componentStep(c: Step, name: string) {
+  const component = c.plan.components.find((candidate) => candidate.name === name)!
+  const path = siteComponentPath(component)
+  // A component a round of changes adds is written with what the owner asked of it, and leaves the queue with its file.
+  const queued = own(c.plan.pendingChanges?.components, name)
+  c.log.emit(statusEvent("writingSiteComponent", { name }))
+  const earlier = componentFiles(c).filter((file) => file.path !== path)
+  const result = await writeComponent(c, component, siteComponentPrompt({ plan: c.plan, component, earlier, request: queued?.request ?? null }))
 
   await c.log.flush()
   if ("code" in result) {
     const file = { path, content: result.code }
-    await c.deps.files.put(c.project.id, [file])
-    c.log.emit({ type: "site-files", put: [file], removed: [] })
+    if (queued) {
+      const plan = await c.deps.saveComponent(c.project.id, { put: [file], pending: componentDone(name) })
+      c.log.emit({ type: "site-files", put: [file], removed: [] })
+      c.log.emit({ type: "site-plan", plan })
+    } else {
+      await c.deps.files.put(c.project.id, [file])
+      c.log.emit({ type: "site-files", put: [file], removed: [] })
+    }
     await c.deps.runner.sync(c.project.id, [file])
   } else {
     // Its pages then draw it themselves, as a mobile screen does without its component.
-    const plan = await c.deps.mergePlan(c.project.id, { components: c.plan.components.filter((other) => other.name !== name) })
+    const components = c.plan.components.filter((other) => other.name !== name)
+    const plan = queued
+      ? await c.deps.saveComponent(c.project.id, { components, pending: componentFailed(name, null) })
+      : await c.deps.mergePlan(c.project.id, { components })
     c.log.emit({ type: "site-plan", plan })
   }
   return true
 }
 
+/**
+ * A component change that failed: the component keeps its old file, in the store and the VM, and its change stays
+ * queued for the next build. `restore` is the old file, when the store or the Code tab may have another.
+ */
+async function failComponentEdit(c: Step, name: string, restore: SiteFile | null, keep = true) {
+  await c.log.flush()
+  const plan = await c.deps.saveComponent(c.project.id, {
+    ...(restore ? { put: [restore] } : {}),
+    pending: componentFailed(name, keep ? c.build.buildId : null),
+  })
+  if (restore) {
+    c.log.emit({ type: "site-files", put: [restore], removed: [] })
+    await syncQuietly(c, [restore])
+  }
+  c.log.emit({ type: "site-plan", plan })
+  return true
+}
+
+async function componentEditStep(c: Step, name: string, stage: "write" | "check") {
+  const entry = own(c.plan.pendingChanges?.components, name)!
+  const component = c.plan.components.find((candidate) => candidate.name === name)
+  const current = component && c.files.find((file) => file.path === siteComponentPath(component))
+  // A change to a component the site doesn't have can't be made, and trying again wouldn't change that.
+  if (!component || !current) return failComponentEdit(c, name, null, false)
+  if (stage === "write" || !entry.rewrite) return writeComponentEdit(c, component, entry, current)
+  return checkComponentEdit(c, component, entry.rewrite, current)
+}
+
+/** Writes the change from the component's current file. The old file is kept in the queue until the change passes. */
+async function writeComponentEdit(c: Step, component: SiteComponent, entry: SitePendingComponent, current: SiteFile) {
+  // The change couldn't be checked, so it isn't made.
+  if (c.build.vmUnavailable) return failComponentEdit(c, component.name, null)
+  c.log.emit(statusEvent("updatingComponent", { name: component.name }))
+  const earlier = componentFiles(c).filter((file) => file.path !== current.path)
+  const edit = { code: current.content, request: entry.request }
+  const result = await writeComponent(c, component, siteComponentPrompt({ plan: c.plan, component, earlier, edit }))
+  // The Code tab streamed the attempt, so it's told what's stored again.
+  if ("failed" in result) return failComponentEdit(c, component.name, current)
+
+  const file = { path: current.path, content: result.code }
+  await c.log.flush()
+  const plan = await c.deps.saveComponent(c.project.id, {
+    put: [file],
+    pending: componentRewritten(component.name, { previousCode: current.content, checked: [], fixRounds: 0 }),
+  })
+  c.log.emit({ type: "site-files", put: [file], removed: [] })
+  c.log.emit({ type: "site-plan", plan })
+  await c.deps.runner.sync(c.project.id, [file])
+  return true
+}
+
+/**
+ * Renders the built pages that import the changed component, up to MAX_COMPONENT_CHECKS per step, carrying on from
+ * the ones already passed. Pages still waiting in this round are checked in their own stages, with the new component.
+ * A page that fails gets the component fixed, up to MAX_PAGE_FIX_ROUNDS, and the pages are checked again from the first.
+ */
+async function checkComponentEdit(c: Step, component: SiteComponent, rewrite: SiteComponentRewrite, current: SiteFile) {
+  const name = component.name
+  const restore = { path: current.path, content: rewrite.previousCode }
+  const importers = c.pages
+    .filter((row) => row.status === "done" && !rewrite.checked.includes(row.pageId))
+    .sort((a, b) => a.position - b.position)
+    .map((row) => ({ row, relevant: pageRelevantFiles(pageFilePath(row), c.files) }))
+    .filter(({ relevant }) => relevant.includes(current.path))
+
+  const saveRewrite = async (next: SiteComponentRewrite) => {
+    await c.log.flush()
+    const plan = await c.deps.saveComponent(c.project.id, { pending: componentRewritten(name, next) })
+    c.log.emit({ type: "site-plan", plan })
+  }
+  if (importers.length === 0) {
+    await c.log.flush()
+    const plan = await c.deps.saveComponent(c.project.id, { pending: componentDone(name) })
+    c.log.emit({ type: "site-plan", plan })
+    return true
+  }
+  if (c.build.vmUnavailable) return failComponentEdit(c, name, restore)
+  if (!(await vmRunning(c))) return true
+
+  const batch = importers.slice(0, MAX_COMPONENT_CHECKS)
+  const checked = [...rewrite.checked]
+  const progress = () => (checked.length > rewrite.checked.length ? saveRewrite({ ...rewrite, checked }) : Promise.resolve())
+  let failure: { row: SitePageRow; problem: string } | null = null
+  try {
+    const paths = new Set(batch.flatMap(({ relevant }) => relevant))
+    if (!(await c.deps.runner.sync(c.project.id, c.files.filter((file) => paths.has(file.path))))) return waitForVm(c)
+    for (const { row, relevant } of batch) {
+      c.log.emit(statusEvent("checkingPage", { name: row.name }))
+      const check = await c.deps.checkPage(c.project.id, row.path, relevant)
+      if (!check.ok && check.retry) {
+        await progress()
+        return waitForVm(c)
+      }
+      if (!check.ok) {
+        failure = { row, problem: check.problem }
+        break
+      }
+      checked.push(row.pageId)
+    }
+  } catch (error) {
+    if (!(error instanceof SiteNotRunningError)) throw error
+    await progress()
+    return waitForVm(c)
+  }
+
+  if (!failure) {
+    if (checked.length - rewrite.checked.length < importers.length) {
+      await saveRewrite({ ...rewrite, checked })
+    } else {
+      await c.log.flush()
+      const plan = await c.deps.saveComponent(c.project.id, { pending: componentDone(name) })
+      c.log.emit({ type: "site-plan", plan })
+    }
+    await vmAnswered(c)
+    return true
+  }
+
+  if (rewrite.fixRounds >= MAX_PAGE_FIX_ROUNDS) {
+    await failComponentEdit(c, name, restore)
+    await vmAnswered(c)
+    return true
+  }
+  // As with a page: the next delivery checks again and fixes from the start of its time, counted as a wait.
+  if (c.time.timeLeftMs() < MIN_WRITE_MS) {
+    await progress()
+    return waitForVm(c)
+  }
+
+  c.log.emit(statusEvent("fixingPage", { name }))
+  const stream = streamFile(c, { path: current.path, streamId: siteComponentStreamId(name), name, kind: "component" })
+  let fixed: string | null
+  try {
+    fixed = await c.deps.writers.fix({
+      ...writing(c, current.path, c.files, name),
+      onDelta: stream.onDelta,
+      onRewrite: stream.onRewrite,
+      code: current.content,
+      problem: `The ${failure.row.name} page (${failure.row.path}) imports this component, and it broke after the component changed:\n${failure.problem}`,
+    })
+  } catch (error) {
+    throwIfLost(c, error)
+    console.error(`Fixing the site component ${name} failed`, error)
+    fixed = null
+  } finally {
+    stream.end()
+  }
+  if (fixed === null) {
+    await failComponentEdit(c, name, restore)
+    await vmAnswered(c)
+    return true
+  }
+
+  const file = { path: current.path, content: fixed }
+  await c.log.flush()
+  const plan = await c.deps.saveComponent(c.project.id, {
+    put: [file],
+    pending: componentRewritten(name, { previousCode: rewrite.previousCode, checked: [], fixRounds: rewrite.fixRounds + 1 }),
+  })
+  await vmAnswered(c)
+  c.log.emit({ type: "site-files", put: [file], removed: [] })
+  c.log.emit({ type: "site-plan", plan })
+  await c.deps.runner.sync(c.project.id, [file])
+  return true
+}
+
 // ---- Pages ----
 
-/** Fails a page: its file goes from the store and the VM, so the site never serves half a page. */
+/**
+ * Puts back the code an edited page had before this round, in the store, the VM and the Code tab. The page reads as
+ * built, with its old version, and its edit stays queued, so a retry makes it again. `pending` changes the round in
+ * the same save.
+ */
+async function restorePage(c: Step, row: SitePageRow, path: string, pending?: SitePendingUpdate): Promise<SitePageRow> {
+  const file = { path, content: row.previousCode! }
+  await c.log.flush()
+  const kept = await c.deps.pages.save(
+    c.project.id,
+    row.pageId,
+    { status: "done", stage: "done", reviewNotes: null },
+    { put: [file], ...(pending ? { pending } : {}) },
+  )
+  c.log.emit({ type: "site-files", put: [file], removed: [] })
+  await syncQuietly(c, [file])
+  c.log.emit({ type: "page", page: toProjectPage(kept, file.content) })
+  return kept
+}
+
+/**
+ * Fails a page: its file goes from the store and the VM, so the site never serves half a page. A page being rebuilt
+ * for an edit gets its old code back instead.
+ */
 async function failPage(c: Step, row: SitePageRow, path: string) {
+  if (row.previousCode !== null) {
+    await restorePage(c, row, path)
+    return true
+  }
   const removed = c.files.some((file) => file.path === path) ? [path] : []
   await c.log.flush()
   const failed = await c.deps.pages.save(c.project.id, row.pageId, { status: "failed" }, { remove: removed })
@@ -367,6 +675,8 @@ async function writePage(c: Step, row: SitePageRow, page: PlannedPage) {
   const stream = streamFile(c, { path, streamId: page.id, name: page.name, kind: "page" }, () =>
     c.log.emit(statusEvent("polishingPage", { name: page.name })),
   )
+  // An edited page is changed from its current code, which is also the look to keep, so it needs no style reference.
+  const edit = pageEditOf(c, row, path)
   // Designing shows until the code starts, as on mobile.
   let started = false
   let result: Awaited<ReturnType<typeof writeSiteFile>>
@@ -377,7 +687,8 @@ async function writePage(c: Step, row: SitePageRow, page: PlannedPage) {
         plan: c.plan,
         page,
         components: componentFiles(c),
-        styleReference: trimStyleReference(styleReferenceOf(c, row.pageId)),
+        styleReference: edit ? null : trimStyleReference(styleReferenceOf(c, row.pageId)),
+        edit,
       }),
       onDelta: (delta) => {
         if (!started) c.log.emit(statusEvent("writingPage", { name: page.name }))
@@ -473,15 +784,21 @@ async function checkPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
   return true
 }
 
-/** The page's own prompt without its closing line, the current code, then the fixes asked for as a rewrite. */
-function polishPrompt(pagePrompt: string, code: string, fixes: string[]) {
+/** Said in the design review's rewrite of a page changed at the owner's request, whose words are theirs to change. */
+const KEEP_EDITED_WORDS = "This page was just changed at the owner's request: keep its words exactly as they are, and apply only the fixes to its layout and style."
+
+/**
+ * The page's own prompt without its closing line, the current code, then the fixes asked for as a rewrite. `edited`:
+ * the page was just changed for the owner, so its words stay.
+ */
+function polishPrompt(pagePrompt: string, code: string, fixes: string[], edited = false) {
   const intro = pagePrompt.replace(/\s*Write the complete file now\.\s*$/, "")
   const file = code.endsWith("\n") ? code : `${code}\n`
   return `${intro}
 
 # The current file
 ${file}
-${rewriteRequest(fixes, code.includes("data:image/svg+xml"))}`
+${edited ? `${KEEP_EDITED_WORDS}\n` : ""}${rewriteRequest(fixes, code.includes("data:image/svg+xml"))}`
 }
 
 /**
@@ -524,6 +841,7 @@ async function reviewPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
           sitePagePrompt({ plan: c.plan, page, components: componentFiles(c), styleReference: trimStyleReference(styleReference) }),
           current.content,
           fixes,
+          own(c.plan.pendingChanges?.edits, row.pageId) !== undefined,
         ),
         onDelta: stream.onDelta,
         onRewrite: stream.onRewrite,
@@ -549,11 +867,13 @@ async function reviewPageStep(c: Step, row: SitePageRow, page: PlannedPage) {
   }
 
   await c.log.flush()
+  // In a round of changes, the page's edit leaves the queue in the same save. Its old code stays on the row until the
+  // round ends, so a failed quality gate can still put it back.
   const done = await c.deps.pages.save(
     c.project.id,
     row.pageId,
     { status: "done", stage: "done", reviewNotes: applied.length > 0 ? applied.join("\n") : null },
-    { put },
+    { put, ...(c.plan.pendingChanges ? { pending: pageBuilt(row.pageId) } : {}) },
   )
   if (checked) await vmAnswered(c)
   if (put.length > 0) c.log.emit({ type: "site-files", put, removed: [] })
@@ -703,11 +1023,19 @@ async function gateFixStep(c: Step) {
 
 async function finishStep(c: Step) {
   const { deps, project, plan, build } = c
+  /** A round of changes, as it stands once finish has handed back what failed. */
+  const changes = plan.pendingChanges
+  let pending = changes
   const failedNow: SitePageRow[] = []
+  const restored: SitePageRow[] = []
   const removed: string[] = []
   const stored = new Set(c.files.map((file) => file.path))
 
   if (build.vmUnavailable) {
+    // An edited page still waiting keeps the version it had.
+    for (const row of c.pages.filter((row) => isWaiting(row) && row.previousCode !== null)) {
+      restored.push(await restorePage(c, row, pageFilePath(row)))
+    }
     await c.log.flush()
     const waiting = await deps.pages.failWaiting(project.id)
     const paths = waiting.map((row) => pageFilePath(row)).filter((path) => stored.has(path))
@@ -723,8 +1051,10 @@ async function finishStep(c: Step) {
   let blamed = gateFailure?.blamedPageIds ?? []
   if (gateFailure && !gateFailure.blamedPageIds) {
     const named = filesInOutput(gateFailure.output, agentWrittenPaths(c.files, plan))
+    // In a round of changes only what it built can be to blame: a page it didn't touch passed before.
+    const builtNow = (row: SitePageRow) => !changes || own(changes.built, row.pageId) !== undefined
     blamed = c.pages
-      .filter((row) => row.status === "done" && pageRelevantFiles(pageFilePath(row), c.files).some((file) => named.includes(file)))
+      .filter((row) => row.status === "done" && builtNow(row) && pageRelevantFiles(pageFilePath(row), c.files).some((file) => named.includes(file)))
       .map((row) => row.pageId)
     await c.log.flush()
     await deps.build.update(c.log.buildId, { gateFailure: { ...gateFailure, blamedPageIds: blamed } })
@@ -733,6 +1063,13 @@ async function finishStep(c: Step) {
     for (const row of c.pages) {
       if (row.status !== "done" || !blamed.includes(row.pageId)) continue
       const path = pageFilePath(row)
+      // An edited page goes back to the code it had, with its edit queued again; a new page goes, as in a first build.
+      if (row.previousCode !== null) {
+        const handBack = pageHandedBack(row.pageId)
+        restored.push(await restorePage(c, row, path, handBack))
+        pending = handBack(pending)
+        continue
+      }
       await c.log.flush()
       failedNow.push(await deps.pages.save(project.id, row.pageId, { status: "failed" }, { remove: [path] }))
       removed.push(path)
@@ -744,13 +1081,15 @@ async function finishStep(c: Step) {
   }
   for (const row of failedNow) c.log.emit({ type: "page", page: toProjectPage(row, null) })
 
+  const changed = [...failedNow, ...restored]
   const pages = c.pages
-    .map((row) => failedNow.find((failed) => failed.pageId === row.pageId) ?? row)
+    .map((row) => changed.find((other) => other.pageId === row.pageId) ?? row)
     .sort((a, b) => a.position - b.position)
   const done = pages.filter((row) => row.status === "done")
   const notDone = pages.filter((row) => row.status !== "done")
-  const status: ProjectStatus = notDone.length === 0 && (build.gatePassed || done.length === 0) ? "ready" : "failed"
   const gateUnblamed = gateFailure !== null && blamed.length === 0
+  if (pending) return finishChanges(c, pending, { done, notDone, gateUnblamed, gateFailed: gateFailure !== null })
+  const status: ProjectStatus = notDone.length === 0 && (build.gatePassed || done.length === 0) ? "ready" : "failed"
 
   await c.log.flush()
   await deps.setProjectStatus(project.id, status)
@@ -775,6 +1114,63 @@ async function finishStep(c: Step) {
   return false
 }
 
+/**
+ * The end of a round of changes. It's ready when every page is built with its change, every component change passed
+ * and the gate passed. Otherwise it fails, with Phase 3's refund, and only what failed stays queued for a retry:
+ * the edits of pages that kept their old version, the component changes that didn't pass, and the new pages that
+ * weren't built. A new component that couldn't be written is named, but isn't queued: its pages draw it themselves,
+ * as in a first build. The summary names what changed, what was added, what kept its old version and what was removed.
+ */
+async function finishChanges(
+  c: Step,
+  pending: SitePendingChanges,
+  { done, notDone, gateUnblamed, gateFailed }: { done: SitePageRow[]; notDone: SitePageRow[]; gateUnblamed: boolean; gateFailed: boolean },
+) {
+  const { deps, project, build } = c
+  const kept = done.filter((row) => own(pending.edits, row.pageId) !== undefined)
+  const failedEdits = Object.keys(pending.components ?? {}).map(componentLabel)
+  const notAddedComponents = (pending.failed ?? []).filter((label) => !failedEdits.includes(label))
+  const ok = notDone.length === 0 && kept.length === 0 && failedEdits.length === 0
+  const status: ProjectStatus = ok && (build.gatePassed || done.length === 0) ? "ready" : "failed"
+
+  await c.log.flush()
+  await deps.setProjectStatus(project.id, status)
+  // Refunded before the round ends, so the ledger still counts its edit.
+  const refunded = gateUnblamed ? await deps.refund(c.log.buildId, { all: true }) : status === "failed" ? await deps.refund(c.log.buildId) : 0
+
+  const names = (rows: SitePageRow[]) => rows.map((row) => row.name)
+  const left: SitePendingChanges = {
+    edits: pending.edits,
+    components: Object.fromEntries(
+      Object.entries(pending.components ?? {}).map(([name, { rewrite: _rewrite, failedBuild: _failedBuild, ...entry }]) => [name, entry]),
+    ),
+    failed: failedEdits,
+    added: names(notDone),
+    updated: [...names(kept), ...failedEdits],
+    removed: [],
+  }
+  const queued = Object.keys(left.edits).length + Object.keys(left.components!).length + left.added.length > 0
+  const failedNames = new Set([...names(notDone), ...names(kept), ...failedEdits, ...notAddedComponents])
+  const content = siteChangesSummary(
+    {
+      added: pending.added.filter((name) => !failedNames.has(name)),
+      updated: pending.updated.filter((name) => !failedNames.has(name)),
+      removed: pending.removed,
+      kept: [...names(kept), ...failedEdits],
+      notAdded: [...names(notDone), ...notAddedComponents],
+      gateFailed: gateFailed && gateUnblamed,
+      unavailable: status === "failed" && build.vmUnavailable,
+      refunded,
+    },
+    chatLocale(project),
+  )
+  const message = await deps.saveMessage(project.id, content, status === "ready", status === "ready" || !queued ? null : left)
+  c.log.emit({ type: "status", label: null })
+  c.log.emit({ type: "project-status", status })
+  c.log.emit({ type: "site-message", message })
+  return false
+}
+
 /** Runs one step of a website's build with `deps`. Returns whether another step is needed. */
 export function createSiteBuildStep(deps: SiteBuildDeps): (log: BuildLog, project: Project) => Promise<boolean> {
   return async (log, project) => {
@@ -792,6 +1188,8 @@ export function createSiteBuildStep(deps: SiteBuildDeps): (log: BuildLog, projec
         return shellStep(c)
       case "component":
         return componentStep(c, next.name)
+      case "component-edit":
+        return componentEditStep(c, next.name, next.stage)
       case "page":
         return pageStep(c, next.pageId, next.stage)
       case "gate":

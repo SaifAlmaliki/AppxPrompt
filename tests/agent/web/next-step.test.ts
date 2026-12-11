@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { MAX_GATE_FIX_ROUNDS, nextSiteStep, type SiteBuildSnapshot } from "@/lib/agent/web/build-step"
-import { siteComponentPath, type GateFailure, type SiteBuildSteps, type SiteComponent } from "@/lib/site-protocol"
+import { siteComponentPath, type GateFailure, type SiteBuildSteps, type SiteComponent, type SitePendingChanges } from "@/lib/site-protocol"
 
 import { sitePlanFixture } from "./fixtures"
 
@@ -90,5 +90,53 @@ describe("nextSiteStep", () => {
     })
     expect(nextSiteStep(snap({ pages: [pend("home", "write", 0, 0)], build: { vmUnavailable: true } }))).toEqual({ kind: "finish" })
     expect(nextSiteStep(snap({ pages: [failed("home")] }))).toEqual({ kind: "finish" })
+  })
+})
+
+describe("nextSiteStep in a round of changes", () => {
+  const card = { name: "Card", feature: "shared", purpose: "A card" }
+  const entry = { purpose: "A card", request: "Round the corners" }
+  const changes = (extra: Partial<SitePendingChanges> = {}): SitePendingChanges => ({ edits: {}, added: [], updated: [], removed: [], ...extra })
+  const withChanges = (pendingChanges: SitePendingChanges, pages: Page[], build: Partial<SiteBuildSnapshot["build"]> = {}): SiteBuildSnapshot => {
+    const base = snap({ components: [card], pages, build: { buildId: "b1", ...build } })
+    return { ...base, plan: { ...base.plan, pendingChanges } }
+  }
+
+  it("changes each component first, one per step, at its stage", () => {
+    const rows = [done("home", 0), pend("services", "write", 0, 1)]
+    expect(nextSiteStep(withChanges(changes({ components: { Card: entry }, edits: { services: "y" } }), rows))).toEqual({
+      kind: "component-edit",
+      name: "Card",
+      stage: "write",
+    })
+    const written = { ...entry, rewrite: { previousCode: "old", checked: [], fixRounds: 0 } }
+    expect(nextSiteStep(withChanges(changes({ components: { Card: written } }), rows))).toEqual({ kind: "component-edit", name: "Card", stage: "check" })
+  })
+
+  it("skips a component change that already failed in this build, but tries it again in the next", () => {
+    const failedHere = { ...entry, failedBuild: "b1" }
+    const rows = [done("home", 0), pend("services", "write", 0, 1)]
+    expect(nextSiteStep(withChanges(changes({ components: { Card: failedHere } }), rows))).toEqual({ kind: "page", pageId: "services", stage: "write" })
+    expect(nextSiteStep(withChanges(changes({ components: { Card: failedHere } }), rows, { buildId: "b2" }))).toEqual({
+      kind: "component-edit",
+      name: "Card",
+      stage: "write",
+    })
+  })
+
+  it("then rebuilds the edited and new pages by position, then runs the gate and finishes", () => {
+    expect(nextSiteStep(withChanges(changes({ edits: { services: "y" } }), [done("home", 0), pend("services", "write", 0, 1)]))).toEqual({
+      kind: "page",
+      pageId: "services",
+      stage: "write",
+    })
+    expect(nextSiteStep(withChanges(changes(), [done("home", 0), done("services", 1), pend("faq", "check", 1, 2)]))).toEqual({
+      kind: "page",
+      pageId: "faq",
+      stage: "check",
+    })
+    const doneRows = [done("home", 0), done("services", 1)]
+    expect(nextSiteStep(withChanges(changes(), doneRows))).toEqual({ kind: "gate" })
+    expect(nextSiteStep(withChanges(changes(), doneRows, { gatePassed: true }))).toEqual({ kind: "finish" })
   })
 })
