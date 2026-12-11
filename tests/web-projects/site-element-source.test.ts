@@ -237,6 +237,126 @@ describe("section call sites", () => {
   })
 })
 
+describe("copy in a section's lists", () => {
+  const faq = `<Faq title="Questions" items={[{ question: "Q1", answer: "A1" }, { question: "Q2", answer: "A2" }]} />`
+  const at = src(1, "Faq")
+
+  it("reads each item's literal copy fields", () => {
+    const info = inspectSiteElement(faq, at)
+    expect(info.lists).toEqual([
+      {
+        prop: "items",
+        editable: true,
+        items: [
+          { index: 0, fields: [{ name: "question", value: "Q1" }, { name: "answer", value: "A1" }] },
+          { index: 1, fields: [{ name: "question", value: "Q2" }, { name: "answer", value: "A2" }] },
+        ],
+      },
+    ])
+    expect(info.chatOnly).toEqual([])
+    expect(inspectSiteElement(`<h1>Hi</h1>`, src(1, "h1")).lists).toBeUndefined()
+  })
+
+  it("writes one field of one item, and reads it back", () => {
+    const answer = `حجز {موعد} <الآن> & "x"`
+    const edited = apply(faq, { source: at, lists: { items: { 1: { answer } } } })
+    expect(edited).toBe(faq.replace(`answer: "A2"`, `answer: ${JSON.stringify(answer)}`))
+    expect(inspectSiteElement(edited, at).lists![0].items[1].fields).toEqual([{ name: "question", value: "Q2" }, { name: "answer", value: answer }])
+    expect(inspectSiteElement(edited, at).lists![0].items[0].fields).toEqual([{ name: "question", value: "Q1" }, { name: "answer", value: "A1" }])
+  })
+
+  it("round-trips any text the owner types", () => {
+    for (const text of ["</script>", "a\u2028b\u2029c", "`tick` ${x}", "back\\slash", "line\nbreak", "{/* x */}", " padded ", ""]) {
+      const edited = apply(faq, { source: at, lists: { items: { 0: { question: text } } } })
+      expect([text, inspectSiteElement(edited, at).lists![0].items[0].fields[0].value]).toEqual([text, text])
+      expect(edited).not.toMatch(/[\u2028\u2029]/)
+    }
+  })
+
+  it("changes nothing when the value is what's there, byte for byte", () => {
+    const code = `<Faq title="Q" items={[\n  { question: 'Single "quoted"', answer: \`Tick\` },\n  { "question": "Q2", answer: "A\\u00e9" },\n]} />`
+    const info = inspectSiteElement(code, at)
+    const lists = Object.fromEntries(info.lists!.map((list) => [list.prop, Object.fromEntries(list.items.map((item) => [item.index, Object.fromEntries(item.fields.map((f) => [f.name, f.value]))]))]))
+    expect(info.lists![0].items[1].fields).toEqual([{ name: "question", value: "Q2" }, { name: "answer", value: "Aé" }])
+    expect(apply(code, { source: at, lists })).toBe(code)
+  })
+
+  it("skips an index or a field that isn't there, and never adds, removes or reorders items", () => {
+    const edit = { source: at, lists: { items: { 2: { question: "new" }, 0: { nope: "x", answer: "B1" } }, other: { 0: { question: "x" } } } }
+    const edited = apply(faq, edit as SiteElementEdit)
+    expect(edited).toBe(faq.replace(`answer: "A1"`, `answer: "B1"`))
+    expect(inspectSiteElement(edited, at).lists![0].items.length).toBe(2)
+  })
+
+  it("leaves a list it can't read for sure to the AI", () => {
+    const spread = `<Faq title="Q" items={[...base, { question: "Q" }]} />`
+    expect(inspectSiteElement(spread, at)).toMatchObject({ lists: [{ prop: "items", editable: false, items: [] }], chatOnly: ["items"] })
+    expect(apply(spread, { source: at, lists: { items: { 1: { question: "x" } } } })).toBe(spread)
+    for (const items of ["faqs", "[faq, { question: \"Q\" }]", "[{ ...faq, question: \"Q\" }]", "[, { question: \"Q\" }]", "[{ question() { return \"Q\" } }]"]) {
+      const code = `<Faq title="Q" items={${items}} />`
+      const info = inspectSiteElement(code, at)
+      expect([items, info.chatOnly]).toEqual([items, ["items"]])
+      expect([items, info.lists?.some((list) => list.editable)]).toEqual([items, false])
+      expect(apply(code, { source: at, lists: { items: { 0: { question: "x" }, 1: { question: "x" } } } })).toBe(code)
+    }
+    // Before a spread, the spread may replace it.
+    const before = `<Faq items={[{ question: "Q" }]} {...copy.faq} />`
+    expect(inspectSiteElement(before, at)).toMatchObject({ lists: [], chatOnly: ["items"], spread: true })
+    expect(apply(before, { source: at, lists: { items: { 0: { question: "x" } } } })).toBe(before)
+  })
+
+  it("skips fields worked out in code, and notes them", () => {
+    const code = `<Faq title="Q" items={[{ question, answer: t("a"), extra: "x" }, { question: \`Q \${n}\`, answer: "A" }]} />`
+    const info = inspectSiteElement(code, at)
+    expect(info.lists).toEqual([
+      {
+        prop: "items",
+        editable: true,
+        items: [
+          { index: 0, fields: [], chatOnly: ["question", "answer"] },
+          { index: 1, fields: [{ name: "answer", value: "A" }], chatOnly: ["question"] },
+        ],
+      },
+    ])
+    expect(apply(code, { source: at, lists: { items: { 0: { question: "x", answer: "y", extra: "z" }, 1: { question: "x" } } } })).toBe(code)
+  })
+
+  it("offers only the fields the library types string", () => {
+    const pricing = `<Pricing title="Plans" highlightLabel="Popular" tiers={[{ name: "Basic", price: "£40", period: "a month", description: "One visit", features: ["A", "B"], cta: { label: "Book", href: "/book" }, highlighted: true }]} />`
+    const info = inspectSiteElement(pricing, src(1, "Pricing"))
+    expect(info.lists).toEqual([
+      {
+        prop: "tiers",
+        editable: true,
+        items: [{ index: 0, fields: [{ name: "name", value: "Basic" }, { name: "price", value: "£40" }, { name: "period", value: "a month" }, { name: "description", value: "One visit" }] }],
+      },
+    ])
+    const bad = { source: src(1, "Pricing"), lists: { tiers: { 0: { highlighted: "false", features: "x", cta: "x", name: 3, price: null } } } } as unknown as SiteElementEdit
+    expect(apply(pricing, bad)).toBe(pricing)
+    const features = `<FeatureGrid title="Why" items={[{ title: "Calm", text: "Quiet rooms", icon: LeafIcon }]} />`
+    expect(inspectSiteElement(features, src(1, "FeatureGrid")).lists![0].items[0].fields.map((f) => f.name)).toEqual(["title", "text"])
+    // A component outside the library has no lists to edit.
+    expect(inspectSiteElement(`<PromoList items={[{ title: "A" }]} />`, src(1, "PromoList"))).toMatchObject({ lists: [], chatOnly: ["items"] })
+  })
+
+  it("ignores lists that aren't objects of objects", () => {
+    const code = `<Faq title="Q" items={[{ question: "Q" }]} />`
+    for (const lists of [null, "x", { items: "x" }, { items: { 0: "x" } }, { items: { "-1": { question: "x" } } }, { items: { "0.5": { question: "x" } } }, { items: { __proto__: { question: "x" } } }]) {
+      expect(apply(code, { source: at, lists } as unknown as SiteElementEdit)).toBe(code)
+    }
+  })
+
+  it("merges list edits to one element field by field", () => {
+    const edited = applySiteElementEdits(faq, [
+      { source: at, lists: { items: { 0: { question: "X1" } } } },
+      { source: at, lists: { items: { 0: { answer: "Y1" }, 1: { question: "X2" } } } },
+      { source: at, props: { title: "FAQ" } },
+    ])
+    results.push(edited)
+    expect(edited).toBe(`<Faq title="FAQ" items={[{ question: "X1", answer: "Y1" }, { question: "X2", answer: "A2" }]} />`)
+  })
+})
+
 describe("edits that change nothing", () => {
   it("leave the code byte for byte as it was", () => {
     const cases: [string, string][] = [
@@ -349,12 +469,52 @@ describe("owner edits on the sample pages", () => {
         { source: find("h2"), text: `لماذا نحن؟ {الآن} & "هنا"`, classes: { "font-size": "text-3xl", "text-align": "text-center" } },
         { source: find("p"), text: `Tom & Jerry's "clinic" <3`, classes: { "text-color": "text-primary" } },
         { source: find("section"), classes: { "bg-color": "bg-surface-muted", pt: "pt-16", py: null } },
-        ...sources.filter((source) => /:[A-Z]\w*$/.test(source)).map((source) => ({ source, props: { title: "Ignored" }, classes: { px: "px-4" } })),
+        ...sources
+          .filter((source) => /:[A-Z]\w*$/.test(source))
+          .map((source) => ({ source, props: { title: "Ignored" }, classes: { px: "px-4" }, lists: { items: { 0: { title: "Ignored", question: "Ignored" } }, services: { 0: { name: "Ignored" } } } })),
       ])
       results.push(edited)
       expect(edited).not.toBe(content)
       expect([file.path, siteFileCheck({ path: file.path, content: edited }, ctx).fatal]).toEqual([file.path, []])
     }
+  })
+
+  it("keep a page that writes its lists in place free of fatal problems", () => {
+    const files = sampleSiteFiles("Clinic")
+    const ctx = { plan: samplePlan("Clinic"), existing: files }
+    const services = files.find((file) => file.path.startsWith("app/") && file.content.includes("<ServiceList {...copy.services} />"))!
+    const content = services.content
+      .replace(
+        "<ServiceList {...copy.services} />",
+        `<ServiceList\n        title="Treatments"\n        services={[\n          { name: "Assessment", description: "A first visit.", price: "£60", duration: "60 min" },\n          { name: "Follow-up", description: "Treatment and exercises.", price: "£45", duration: "45 min", href: "/book" },\n        ]}\n      />`,
+      )
+      .replace(
+        '<Pricing id="packages" {...copy.pricing} />',
+        `<Pricing\n        id="packages"\n        title="Packages"\n        tiers={[\n          { name: "Single", price: "£45", description: "One session.", features: ["45 min"], cta: { label: "Book", href: "/book" } },\n          { name: "Five", price: "£200", period: "five sessions", description: "A course.", features: ["Save £25"], cta: { label: "Book", href: "/book" }, highlighted: true },\n        ]}\n        highlightLabel="Most popular"\n      />`,
+      )
+      .replace("<Faq {...copy.faq} />", `<Faq\n        title="Questions"\n        items={[\n          { question: "Do I need a referral?", answer: "No." },\n          { question: "What should I wear?", answer: "Something loose." },\n        ]}\n      />`)
+    expect(content).not.toContain("{...copy.services}")
+    expect(siteFileCheck({ path: services.path, content }, ctx).fatal).toEqual([])
+    const sources = stampsOf(stampSource(services.path, content))
+    const find = (tag: string) => sources.find((source) => source.endsWith(`:${tag}`))!
+    const tricky = `حجز {موعد} <الآن> & "x" \\ \`y\` \${z} </script>\u2028`
+    const all = (source: string) => {
+      const info = inspectSiteElement(content, source)
+      expect(info.lists!.every((list) => list.editable && list.items.length === 2)).toBe(true)
+      return Object.fromEntries(info.lists!.map((list) => [list.prop, Object.fromEntries(list.items.map((item) => [item.index, Object.fromEntries(item.fields.map((f) => [f.name, `${tricky}${f.value}`]))]))]))
+    }
+    const edits = ["ServiceList", "Pricing", "Faq"].map((tag) => ({ source: find(tag), lists: all(find(tag)) }))
+    const edited = applySiteElementEdits(content, edits)
+    results.push(edited)
+    expect(edited).not.toBe(content)
+    expect(siteFileCheck({ path: services.path, content: edited }, ctx).fatal).toEqual([])
+    // The edited page reads back what was typed, item by item.
+    for (const edit of edits) {
+      const info = inspectSiteElement(edited, edit.source)
+      for (const list of info.lists!) for (const item of list.items) for (const field of item.fields) expect(field.value).toBe(edit.lists[list.prop][item.index][field.name])
+    }
+    expect(edited).toContain('href: "/book"')
+    expect(edited).toContain("highlighted: true")
   })
 })
 

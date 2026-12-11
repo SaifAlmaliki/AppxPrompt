@@ -9,10 +9,13 @@ import { SECTION_LIBRARY, UI_KIT } from "@/lib/generated-site/sections"
 import {
   COPY_PROP_NAMES,
   classGroupOf,
+  copyListFieldsOf,
   copyPropsOf,
   fieldsForKind,
   isSiteImageSrc,
+  listCopyFields,
   SITE_CLASS_GROUPS,
+  SITE_COPY_LIST_FIELDS,
   SITE_COPY_PROPS,
   type SiteClassGroup,
   siteElementKind,
@@ -163,6 +166,50 @@ describe("copy props", () => {
     expect(copyPropsOf("PromoCard")).toEqual({ text: COPY_PROP_NAMES, image: true })
     expect(COPY_PROP_NAMES).toEqual(["title", "eyebrow", "lede", "text", "caption", "note", "label", "tagline", "description", "placeholder", "highlightLabel", "siteName", "aria-label"])
     expect(copyPropsOf("HeroSplit")).toBe(SITE_COPY_PROPS.HeroSplit)
+  })
+})
+
+describe("copy in list props", () => {
+  // Written out by hand from lib/generated-site/sections.ts, so a change to the library shows here.
+  const EXPECTED: Record<string, Record<string, string[]>> = {
+    HeroStatement: { details: ["label", "value"] },
+    FeatureGrid: { items: ["title", "text"] },
+    ServiceList: { services: ["name", "description", "price", "duration"] },
+    Testimonials: { items: ["quote", "name", "detail"] },
+    Pricing: { tiers: ["name", "price", "period", "description"] },
+    Faq: { items: ["question", "answer"] },
+    Team: { members: ["name", "role", "bio"] },
+    BookingWidget: { services: ["name", "duration", "price"] },
+  }
+
+  it("takes the fields typed exactly string of a library component's lists of objects, less ids and links", () => {
+    expect(SITE_COPY_LIST_FIELDS).toEqual(EXPECTED)
+  })
+
+  it("never takes a field the library types as anything but string", () => {
+    for (const entry of [...SECTION_LIBRARY, ...UI_KIT]) {
+      for (const [prop, fields] of Object.entries(SITE_COPY_LIST_FIELDS[entry.name] ?? {})) {
+        // The list prop is an array of an object type, written in the entry's summary.
+        const list = entry.props.match(new RegExp(`(?:^|[{;]\\s*)${prop}\\??: \\{([^{}]*)\\}\\[\\]`))
+        expect([entry.name, prop, Boolean(list)]).toEqual([entry.name, prop, true])
+        for (const field of fields) {
+          expect([entry.name, prop, field, new RegExp(`(?:^|;)\\s*${field}\\??: string\\s*(?:;|$)`).test(list![1])]).toEqual([entry.name, prop, field, true])
+        }
+      }
+    }
+    const offered = Object.values(SITE_COPY_LIST_FIELDS).flatMap((lists) => Object.values(lists).flat())
+    for (const never of ["id", "href", "icon", "image", "highlighted", "features", "cta"]) expect([never, offered.includes(never)]).toEqual([never, false])
+  })
+
+  it("reads a list typed any way TypeScript writes an array, and only of one object type", () => {
+    expect(listCopyFields("{ a: { q: string; n?: string; k: \"x\" | \"y\"; m: string | null }[]; b: readonly { q: string }[] }")).toEqual({ a: ["q", "n"], b: ["q"] })
+    expect(listCopyFields("a: Array<{ q: string; nested: { t: string } }>; b: ReadonlyArray<{ q: string }>")).toEqual({ a: ["q"], b: ["q"] })
+    expect(listCopyFields("{ a: { q: string } | { r: string }[]; b: { id: string; href: string; className: string }[]; c: string[]; d: NavLink[]; e: { q: number }[] }")).toEqual({})
+  })
+
+  it("has no lists for a component outside the library", () => {
+    expect(copyListFieldsOf("PromoCard")).toEqual({})
+    expect(copyListFieldsOf("Faq")).toBe(SITE_COPY_LIST_FIELDS.Faq)
   })
 })
 

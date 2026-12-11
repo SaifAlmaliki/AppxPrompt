@@ -9,8 +9,10 @@
 import { parse } from "@babel/parser"
 
 import { parseSource } from "@/lib/element-source"
+import { mergeSiteLists } from "@/lib/site-edit-state"
 import {
   classGroupOf,
+  copyListFieldsOf,
   copyPropsOf,
   isSiteImageSrc,
   responsiveGroupOf,
@@ -33,9 +35,20 @@ export type SiteElementEdit = {
   props?: Record<string, string>
   /** A section call site's literal `image={{ src, alt }}`. */
   image?: { src?: string; alt?: string }
+  /** The copy in a section call site's literal lists, by list prop, item index and field. */
+  lists?: Record<string, Record<number, Record<string, string>>>
 }
 
 export type SiteComponentProp = { name: string; value: string; kind: "text" | "image-src" | "image-alt" }
+
+/** A list prop of a call site, such as a Faq's `items={[{ question: "…", answer: "…" }]}`. */
+export type SiteComponentList = {
+  prop: string
+  /** Its items' copy fields written as literals, by their place in the array. Empty when it's not editable. */
+  items: { index: number; fields: { name: string; value: string }[]; chatOnly?: string[] }[]
+  /** False when the array holds a spread or anything but plain objects: then only the AI can edit it. */
+  editable: boolean
+}
 
 export type SiteElementInfo = {
   /** False when the element can't be found for sure: then only the AI can edit it. */
@@ -54,6 +67,8 @@ export type SiteElementInfo = {
   spread?: boolean
   /** Its other props, which only the AI can edit: worked out when the site runs, written before a spread, or not copy. */
   chatOnly?: string[]
+  /** Its lists written as array literals after any spread, whose copy the owner can edit by hand. */
+  lists?: SiteComponentList[]
 }
 
 const CLASS_FUNCTIONS = new Set(["cn", "clsx", "cva", "tw"])
@@ -282,22 +297,61 @@ function propertyName(property: Node) {
 }
 
 type PropSite = SiteComponentProp & { node: Node }
+type ListSite = Omit<SiteComponentList, "items"> & {
+  items: { index: number; fields: { name: string; value: string; node: Node }[]; chatOnly?: string[] }[]
+}
+
+/**
+ * A list prop written as an array literal of plain objects, and each object's copy fields written as literals. Any
+ * spread, computed key, method or other element could change what the items say or where they are, so then it's left
+ * to the AI. Null when it's not an array literal at all.
+ */
+function listSite(prop: string, value: Node | null | undefined, fields: readonly string[]): ListSite | null {
+  const array = value?.type === "JSXExpressionContainer" ? value.expression : null
+  if (array?.type !== "ArrayExpression") return null
+  const objects = array.elements as (Node | null)[]
+  const plain = objects.every(
+    (object) => object?.type === "ObjectExpression" && (object.properties as Node[]).every((p) => p.type === "ObjectProperty" && !p.computed),
+  )
+  if (!plain) return { prop, editable: false, items: [] }
+  const items = (objects as Node[]).map((object, index) => {
+    const found: ListSite["items"][number]["fields"] = []
+    const chatOnly: string[] = []
+    for (const field of fields) {
+      // The last of a key is the one that counts.
+      const property = (object.properties as Node[]).findLast((p) => propertyName(p) === field)
+      if (!property) continue
+      if (isStaticString(property.value)) found.push({ name: field, value: cooked(property.value), node: property.value })
+      else chatOnly.push(field)
+    }
+    return chatOnly.length > 0 ? { index, fields: found, chatOnly } : { index, fields: found }
+  })
+  return { prop, editable: true, items }
+}
 
 /**
  * A call site's props the owner can edit by hand: literal copy after the last spread, since a spread may override
- * any prop before it. Copy is what lib/site-class-tokens.ts's copyPropsOf names, so an unknown prop fails closed.
- * Every other prop is chat-only.
+ * any prop before it. Copy is what lib/site-class-tokens.ts's copyPropsOf names, so an unknown prop fails closed,
+ * and the copy in a list is the fields its copyListFieldsOf names. Every other prop is chat-only.
  */
-function componentProps(element: Node): { props: PropSite[]; chatOnly: string[]; spread: boolean } {
+function componentProps(element: Node): { props: PropSite[]; lists: ListSite[]; chatOnly: string[]; spread: boolean } {
   const copy = copyPropsOf(tagName(element))
+  const listFields = copyListFieldsOf(tagName(element))
   const attributes = element.openingElement.attributes as Node[]
   const lastSpread = attributes.findLastIndex((attr) => attr.type === "JSXSpreadAttribute")
   const props: PropSite[] = []
+  const lists = new Map<string, ListSite>()
   const chatOnly = new Set<string>()
   attributes.forEach((attr, i) => {
     if (attr.type !== "JSXAttribute") return
     const name = attr.name.type === "JSXIdentifier" ? String(attr.name.name) : `${attr.name.namespace.name}:${attr.name.name.name}`
     if (i < lastSpread || attr.name.type !== "JSXIdentifier") return chatOnly.add(name)
+    if (Object.hasOwn(listFields, name)) {
+      const list = listSite(name, attr.value, listFields[name])
+      if (list) lists.set(name, list)
+      if (!list?.editable) chatOnly.add(name)
+      return
+    }
     if (name === "image" && copy.image) {
       const object = attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : null
       if (object?.type !== "ObjectExpression") return chatOnly.add(name)
@@ -314,12 +368,33 @@ function componentProps(element: Node): { props: PropSite[]; chatOnly: string[];
     if (value === undefined) chatOnly.add(name)
     else props.push({ name, value, kind: "text", node: attr })
   })
-  return { props, chatOnly: [...chatOnly], spread: lastSpread >= 0 }
+  return { props, lists: [...lists.values()], chatOnly: [...chatOnly], spread: lastSpread >= 0 }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+/** Each field edit to a list's copy, written as a string literal in place of the one there; nothing is added or moved. */
+function listSplices(lists: ListSite[], edit: SiteElementEdit["lists"]): Splice[] {
+  if (!isRecord(edit)) return []
+  const splices: Splice[] = []
+  for (const list of lists) {
+    const byIndex = Object.hasOwn(edit, list.prop) ? edit[list.prop] : undefined
+    if (!list.editable || !isRecord(byIndex)) continue
+    for (const [key, fields] of Object.entries(byIndex)) {
+      const item = /^(?:0|[1-9]\d*)$/.test(key) ? list.items[Number(key)] : undefined
+      if (!item || !isRecord(fields)) continue
+      for (const [name, value] of Object.entries(fields)) {
+        const field = item.fields.find((f) => f.name === name)
+        if (field && isString(value) && value !== field.value) splices.push({ start: field.node.start, end: field.node.end, text: stringLiteral(value) })
+      }
+    }
+  }
+  return splices
 }
 
 function propSplices(element: Node, edit: SiteElementEdit): Splice[] {
-  if (!isComponentCall(element) || (!edit.props && !edit.image)) return []
-  const { props } = componentProps(element)
+  if (!isComponentCall(element) || (!edit.props && !edit.image && !edit.lists)) return []
+  const { props, lists } = componentProps(element)
   const splices: Splice[] = []
   const texts = edit.props && typeof edit.props === "object" ? Object.entries(edit.props) : []
   for (const [name, value] of texts) {
@@ -332,7 +407,7 @@ function propSplices(element: Node, edit: SiteElementEdit): Splice[] {
     if (!prop || !isString(value) || value === prop.value || (key === "src" && !isSiteImageSrc(value))) continue
     splices.push({ start: prop.node.start, end: prop.node.end, text: stringLiteral(value) })
   }
-  return splices
+  return [...splices, ...listSplices(lists, edit.lists)]
 }
 
 // ---------- Reading ----------
@@ -347,11 +422,15 @@ export function inspectSiteElement(code: string, source: string): SiteElementInf
   if (src !== undefined) info.src = src
   if (alt !== undefined) info.alt = alt
   if (isComponentCall(element)) {
-    const { props, chatOnly, spread } = componentProps(element)
+    const { props, lists, chatOnly, spread } = componentProps(element)
     info.componentName = tagName(element)
     info.props = props.map(({ name, value, kind }) => ({ name, value, kind }))
     info.spread = spread
     info.chatOnly = chatOnly
+    info.lists = lists.map(({ items, ...list }) => ({
+      ...list,
+      items: items.map(({ fields, ...item }) => ({ ...item, fields: fields.map(({ name, value }) => ({ name, value })) })),
+    }))
   }
   return info
 }
@@ -365,6 +444,7 @@ function merge(a: SiteElementEdit, b: SiteElementEdit): SiteElementEdit {
     classes: { ...a.classes, ...b.classes },
     props: { ...a.props, ...b.props },
     image: { ...a.image, ...b.image },
+    lists: mergeSiteLists(a.lists, b.lists),
   }
 }
 

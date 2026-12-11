@@ -33,7 +33,7 @@ import { resolveSiteTheme, SITE_COLOR_TOKENS, type SiteColorToken } from "@/lib/
 import { siteDirection } from "@/lib/site-canvas"
 import { fieldsForKind, isSiteImageSrc, SITE_CLASS_GROUPS, type SiteClassGroup } from "@/lib/site-class-tokens"
 import type { SiteElementKind } from "@/lib/site-element-kind"
-import type { SiteComponentProp } from "@/lib/site-element-source"
+import type { SiteComponentList, SiteComponentProp } from "@/lib/site-element-source"
 import type { SitePlan } from "@/lib/site-protocol"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -95,7 +95,26 @@ const PROP_KEYS: Record<string, PropKey> = {
   highlightLabel: "highlightLabel",
   siteName: "siteName",
   "aria-label": "ariaLabel",
+  items: "items",
+  services: "services",
+  tiers: "tiers",
+  details: "details",
+  members: "members",
+  question: "question",
+  answer: "answer",
+  name: "name",
+  price: "price",
+  period: "period",
+  duration: "duration",
+  quote: "quote",
+  detail: "detail",
+  role: "role",
+  bio: "bio",
+  value: "value",
 }
+
+/** A list item's fields that hold sentences rather than a few words, so they get room to wrap. */
+const LONG_FIELDS: ReadonlySet<string> = new Set(["answer", "description", "text", "quote", "bio"])
 
 /** A prop's name as words, for one without a label of its own: "ctaLabel" is "Cta label". */
 function propWords(name: string) {
@@ -164,9 +183,41 @@ function HeaderAction({ label, children, ...props }: React.ComponentProps<typeof
   )
 }
 
-/** A text the owner types, kept as typed while the preview catches up. */
-function TextField({ id, label, value, disabled, onChange }: { id: string; label: string; value: string; disabled: boolean; onChange: (text: string) => void }) {
+/** A text the owner types, kept as typed while the preview catches up. A single line when `multiline` is false. */
+function TextField({
+  id,
+  label,
+  value,
+  disabled,
+  multiline = true,
+  onChange,
+}: {
+  id: string
+  label: string
+  value: string
+  disabled: boolean
+  multiline?: boolean
+  onChange: (text: string) => void
+}) {
   const [draft, setDraft] = React.useState(value)
+  if (!multiline) {
+    return (
+      <FieldRow label={label} id={id}>
+        <input
+          id={id}
+          type="text"
+          dir="auto"
+          value={draft}
+          disabled={disabled}
+          onChange={(event) => {
+            setDraft(event.target.value)
+            onChange(event.target.value)
+          }}
+          className={inputClass}
+        />
+      </FieldRow>
+    )
+  }
   return (
     <FieldRow label={label} id={id}>
       <textarea
@@ -182,6 +233,54 @@ function TextField({ id, label, value, disabled, onChange }: { id: string; label
         className={cn(inputClass, "h-auto min-h-8 resize-none py-1.5 leading-relaxed")}
       />
     </FieldRow>
+  )
+}
+
+/** The copy in a section's list, item by item. Items are added, removed and reordered through the AI. */
+function ListFields({
+  idPrefix,
+  list,
+  edits,
+  label,
+  disabled,
+  onChange,
+}: {
+  idPrefix: string
+  list: SiteComponentList
+  edits: Record<number, Record<string, string>> | undefined
+  label: (name: string) => string
+  disabled: boolean
+  onChange: (index: number, field: string, value: string) => void
+}) {
+  const t = useTranslations("workspace.site.editor")
+  const items = list.items.filter((item) => item.fields.length > 0)
+  if (items.length === 0) return null
+  return (
+    <div className="space-y-2">
+      <h3 className="text-xs font-medium text-foreground">{label(list.prop)}</h3>
+      {items.map((item) => {
+        const itemLabel = t("item", { n: item.index + 1 })
+        return (
+          <div key={item.index} role="group" aria-label={itemLabel} className="space-y-2 rounded-lg border border-border/60 p-2">
+            <p aria-hidden className="text-[11px] font-medium text-muted-foreground">
+              {itemLabel}
+            </p>
+            {item.fields.map((field) => (
+              <TextField
+                key={field.name}
+                id={`${idPrefix}-${item.index}-${field.name}`}
+                label={label(field.name)}
+                // From what's stored, so the field doesn't change kind while it's typed in.
+                multiline={field.value.length > 80 || LONG_FIELDS.has(field.name)}
+                value={edits?.[item.index]?.[field.name] ?? field.value}
+                disabled={disabled}
+                onChange={(value) => onChange(item.index, field.name, value)}
+              />
+            ))}
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
@@ -583,7 +682,9 @@ export function SiteElementEditor({
   const textProps = (info?.props ?? []).filter((prop): prop is SiteComponentProp & { kind: "text" } => prop.kind === "text")
   const imageSrc = info?.props?.find((prop) => prop.kind === "image-src")
   const imageAlt = info?.props?.find((prop) => prop.kind === "image-alt")
-  const chatOnly = info?.chatOnly ?? []
+  const lists = (info?.lists ?? []).filter((list) => list.editable)
+  // A list whose items hold copy worked out in code is partly the AI's too.
+  const chatOnly = [...(info?.chatOnly ?? []), ...lists.filter((list) => list.items.some((item) => item.chatOnly?.length)).map((list) => list.prop)]
   const propLabel = (name: string) => (Object.hasOwn(PROP_KEYS, name) ? t(`props.${PROP_KEYS[name]}`) : propWords(name))
 
   return (
@@ -686,6 +787,18 @@ export function SiteElementEditor({
                 onAlt={(alt) => editor.updateSelected({ image: { alt } })}
               />
             )}
+
+            {lists.map((list) => (
+              <ListFields
+                key={list.prop}
+                idPrefix={`${baseId}-list-${list.prop}`}
+                list={list}
+                edits={selectedEdit?.lists?.[list.prop]}
+                label={propLabel}
+                disabled={disabled}
+                onChange={(index, field, value) => editor.updateSelected({ lists: { [list.prop]: { [index]: { [field]: value } } } })}
+              />
+            ))}
 
             {(chatOnly.length > 0 || info.spread) && (
               <Note>

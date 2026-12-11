@@ -183,6 +183,49 @@ export const SITE_COPY_PROPS: Readonly<Record<string, SiteCopyProps>> = Object.f
   }),
 )
 
+/** An item's strings that identify or link rather than say something. Its `name` and `value` are shown, so they're copy. */
+const NOT_COPY_ITEM_STRINGS = new Set(["id", "href", "className", "icon"])
+
+/** `{ … }[]`, `readonly { … }[]`, `Array<{ … }>` or `ReadonlyArray<{ … }>` of one object type: its body, or null. */
+function objectListBody(type: string): string | null {
+  const match = type.match(/^(?:readonly\s+)?(\{[\s\S]*\})\[\]$/) ?? type.match(/^(?:Readonly)?Array<\s*(\{[\s\S]*\})\s*>$/)
+  if (!match) return null
+  const object = match[1]
+  // The first brace must close at the end, or it's `{ … } | { … }` and not one object type.
+  let depth = 0
+  for (let i = 0; i < object.length; i++) {
+    if (object[i] === "{") depth++
+    else if (object[i] === "}" && --depth === 0 && i < object.length - 1) return null
+  }
+  return object
+}
+
+/** A props summary's lists of objects, each with its fields typed exactly string: the copy in its items. */
+export function listCopyFields(summary: string): Record<string, string[]> {
+  return Object.fromEntries(
+    topLevelProps(summary).flatMap(({ name, type }) => {
+      const body = objectListBody(type)
+      const fields = body ? topLevelProps(body).filter((field) => field.type === "string" && !NOT_COPY_ITEM_STRINGS.has(field.name)).map((field) => field.name) : []
+      return fields.length > 0 ? [[name, fields]] : []
+    }),
+  )
+}
+
+/** Each library component with lists, by name: each list prop's copy fields, worked out from lib/generated-site/sections.ts. */
+export const SITE_COPY_LIST_FIELDS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = Object.fromEntries(
+  [...SECTION_LIBRARY, ...UI_KIT].flatMap((entry) => {
+    const lists = listCopyFields(entry.props)
+    return Object.keys(lists).length > 0 ? [[entry.name, lists]] : []
+  }),
+)
+
+const NO_LISTS: Readonly<Record<string, readonly string[]>> = {}
+
+/** A component's lists the owner may edit the copy of. A component outside the library has none. */
+export function copyListFieldsOf(component: string): Readonly<Record<string, readonly string[]>> {
+  return Object.hasOwn(SITE_COPY_LIST_FIELDS, component) ? SITE_COPY_LIST_FIELDS[component] : NO_LISTS
+}
+
 /** The props taken as copy on a component outside the library, which the agent wrote. */
 export const COPY_PROP_NAMES: readonly string[] = [
   "title",

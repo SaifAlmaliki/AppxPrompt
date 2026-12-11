@@ -1050,8 +1050,25 @@
           "placeholder": "Placeholder",
           "highlightLabel": "Highlight label",
           "siteName": "Site name",
-          "ariaLabel": "Screen reader label"
-        }
+          "ariaLabel": "Screen reader label",
+          "items": "Items",
+          "services": "Services",
+          "tiers": "Plans",
+          "details": "Details",
+          "members": "People",
+          "question": "Question",
+          "answer": "Answer",
+          "name": "Name",
+          "price": "Price",
+          "period": "Billing period",
+          "duration": "Length",
+          "quote": "Quote",
+          "detail": "Detail",
+          "role": "Role",
+          "bio": "Bio",
+          "value": "Value"
+        },
+        "item": "Item {n, number, integer}"
       }
     },
     "setUpBackendMessage": "I connected my CloudHike account. Please set up the backend for this app.",

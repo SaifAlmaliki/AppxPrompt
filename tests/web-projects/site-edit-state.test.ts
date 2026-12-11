@@ -75,6 +75,14 @@ describe("site edit state", () => {
     expect(f.edits[hero]).toEqual({ source: hero, props: { title: "A", lede: "B" }, image: { src: "https://x.test/a.jpg", alt: "A view" } })
   })
 
+  it("merges list edits by prop, item and field", () => {
+    const faq = "app/(marketing)/page.tsx:9:Faq"
+    let f = addSiteEdit(openSiteFile(B), { source: faq, lists: { items: { 0: { question: "A" } } } })
+    f = addSiteEdit(f, { source: faq, lists: { items: { 0: { answer: "B" }, 1: { question: "C" } } } })
+    f = addSiteEdit(f, { source: faq, props: { title: "T" }, lists: { items: { 0: { question: "A2" } }, other: { 0: { name: "D" } } } })
+    expect(f.edits[faq]).toEqual({ source: faq, props: { title: "T" }, lists: { items: { 0: { question: "A2", answer: "B" }, 1: { question: "C" } }, other: { 0: { name: "D" } } } })
+  })
+
   it("drops a pending side when its axis is set, and keeps a side set after the axis", () => {
     let f = addSiteEdit(openSiteFile(B), { source: S, classes: { ps: "ps-4", pe: "pe-2", pt: "pt-2" } })
     f = addSiteEdit(f, { source: S, classes: { px: "px-6" } })

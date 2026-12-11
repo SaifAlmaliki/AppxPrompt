@@ -40,7 +40,28 @@ function mergeEdit(current: SiteElementEdit | undefined, edit: SiteElementEdit):
   }
   if (edit.props) merged.props = { ...current?.props, ...edit.props }
   if (edit.image) merged.image = { ...current?.image, ...edit.image }
+  if (edit.lists) merged.lists = mergeSiteLists(current?.lists, edit.lists)
   return merged
+}
+
+type SiteListEdits = NonNullable<SiteElementEdit["lists"]>
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
+
+/** List edits merged by list, item and field, the later winning. Anything but objects is left out. */
+export function mergeSiteLists(a: SiteListEdits | undefined, b: SiteListEdits | undefined): SiteListEdits {
+  // Maps, so a key such as "__proto__" is only ever a key.
+  const merged = new Map<string, Map<string, Record<string, unknown>>>()
+  for (const edit of [a, b]) {
+    if (!isRecord(edit)) continue
+    for (const [prop, items] of Object.entries(edit)) {
+      if (!isRecord(items)) continue
+      const byIndex = merged.get(prop) ?? new Map<string, Record<string, unknown>>()
+      merged.set(prop, byIndex)
+      for (const [index, fields] of Object.entries(items)) if (isRecord(fields)) byIndex.set(index, { ...byIndex.get(index), ...fields })
+    }
+  }
+  return Object.fromEntries([...merged].map(([prop, byIndex]) => [prop, Object.fromEntries(byIndex)])) as SiteListEdits
 }
 
 /** The file with `edit` merged into its element's: classes by group, props by name, the image by field. */

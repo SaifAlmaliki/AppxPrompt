@@ -68,12 +68,21 @@ async function until(what: string, check: () => boolean, ms = 3000) {
   }
 }
 
-function type(field: HTMLTextAreaElement, value: string) {
-  Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")!.set!.call(field, value)
+function type(field: HTMLTextAreaElement | HTMLInputElement, value: string) {
+  const prototype = field.tagName === "INPUT" ? win.HTMLInputElement.prototype : win.HTMLTextAreaElement.prototype
+  Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(field, value)
   field.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event)
 }
 
 const SOURCE = "app/(marketing)/page.tsx:3:h1"
+const FAQ_SOURCE = "app/(marketing)/page.tsx:3:Faq"
+
+/** The field labelled `label` in the list item named `item`. */
+function listField(container: HTMLElement, item: string, label: string) {
+  const group = container.querySelector(`[role="group"][aria-label="${item}"]`)!
+  const labelEl = [...group.querySelectorAll("label")].find((el) => el.textContent === label)!
+  return group.querySelector(`[id="${labelEl.getAttribute("for")}"]`) as HTMLTextAreaElement | HTMLInputElement
+}
 
 function fakeEditor(overrides: Partial<SiteInlineEditor> = {}): SiteInlineEditor {
   const editor = {
@@ -156,6 +165,54 @@ describe("SiteElementEditor", () => {
     expect(icons().some((icon) => icon.getAttribute("class")!.includes("scale-x"))).toBe(false)
   })
 
+  it("shows a section's lists item by item, and sends an edit to one field of one item", async () => {
+    const { container, render } = mount()
+    const base = fakeEditor().selection!
+    const editor = fakeEditor({
+      selection: {
+        ...base,
+        source: FAQ_SOURCE,
+        tag: "Faq",
+        kind: "container",
+        info: {
+          editable: true,
+          text: null,
+          classes: { editable: false, current: {}, responsive: [] },
+          componentName: "Faq",
+          props: [{ name: "title", value: "Questions", kind: "text" }],
+          spread: false,
+          chatOnly: ["headingLevel"],
+          lists: [
+            {
+              prop: "items",
+              editable: true,
+              items: [
+                { index: 0, fields: [{ name: "question", value: "Q1" }, { name: "answer", value: "A1" }] },
+                { index: 1, fields: [{ name: "question", value: "Q2" }, { name: "answer", value: "A2" }] },
+                { index: 2, fields: [], chatOnly: ["question", "answer"] },
+              ],
+            },
+            { prop: "other", editable: false, items: [] },
+          ],
+        },
+      },
+    })
+    await render(editorOf(editor))
+    const groups = [...container.querySelectorAll('[role="group"]')].map((group) => group.getAttribute("aria-label"))
+    expect(groups).toEqual(["Item 1", "Item 2"])
+    // The third item's copy is worked out in code.
+    expect(container.textContent).toContain("Ask the AI to change its other settings: Heading level, Items.")
+    const item2 = listField(container, "Item 2", "Answer")
+    expect(item2.value).toBe("A2")
+    expect(item2.tagName).toBe("TEXTAREA")
+    expect(listField(container, "Item 2", "Question").tagName).toBe("INPUT")
+    await act(() => type(item2, "حجز الآن"))
+    expect(editor.updateSelected).toHaveBeenCalledWith({ lists: { items: { 1: { answer: "حجز الآن" } } } })
+    await render(editorOf({ ...editor, selectedEdit: { source: FAQ_SOURCE, lists: { items: { 1: { answer: "حجز الآن" } } } } }))
+    expect(listField(container, "Item 2", "Answer").value).toBe("حجز الآن")
+    expect(listField(container, "Item 1", "Answer").value).toBe("A1")
+  })
+
   it("says what a changed page or a refused edit does to unsaved changes", async () => {
     const { container, render } = mount()
     await render(editorOf(fakeEditor({ saveError: "This page changed since you started editing. Getting the latest version drops the changes you haven't saved.", saveFailure: "changed" })))
@@ -193,11 +250,11 @@ function stubServer(options: { synced?: boolean; status?: number; reason?: strin
   return { requests, releaseResync, options }
 }
 
-function hookHarness({ withEditor = false } = {}) {
+function hookHarness({ withEditor = false, code = CODE } = {}) {
   const seen: { saving: boolean[]; editor: SiteInlineEditor | null } = { saving: [], editor: null }
   function Harness() {
     // As the agent's state does: a site-files event puts the stored code in.
-    const [files, setFiles] = React.useState([{ path: "app/(marketing)/page.tsx", content: CODE }])
+    const [files, setFiles] = React.useState([{ path: "app/(marketing)/page.tsx", content: code }])
     const apply = React.useCallback((event: { type: string; put?: { path: string; content: string }[] }) => {
       if (event.type === "site-files") setFiles((current) => current.map((file) => event.put?.find((put) => put.path === file.path) ?? file))
     }, [])
@@ -288,6 +345,33 @@ describe("useSiteInlineEditor", () => {
     // The preview now draws it from the saved code.
     await act(() => seen.editor!.handleSelected({ ...HEADING, version: sourceVersion(saved) }))
     await until("the saved text", () => field()?.value === "Hi")
+    expect(seen.editor!.selectedEdit).toBeUndefined()
+  })
+
+  it("saves an edit to one answer of a FAQ as that answer alone, and shows the stored text once it's read again", async () => {
+    const faq = 'export default function Home() {\n  return (\n    <Faq title="Questions" items={[{ question: "Q1", answer: "A1" }, { question: "Q2", answer: "A2" }]} />\n  )\n}\n'
+    const server = stubServer({ content: faq })
+    const { seen, element } = hookHarness({ withEditor: true, code: faq })
+    const { container, render } = mount()
+    await render(element)
+    const picked = { ...HEADING, source: FAQ_SOURCE, tag: "Faq", label: "Questions" }
+    await act(() => seen.editor!.enter())
+    await act(() => seen.editor!.handleSelected({ ...picked, version: sourceVersion(faq) }))
+    const answer = () => (container.querySelector('[role="group"][aria-label="Item 2"]') ? listField(container, "Item 2", "Answer") : null)
+    await until("the second answer", () => answer()?.value === "A2")
+
+    const typed = `حجز {موعد} & "الآن"`
+    await act(() => type(answer()!, typed))
+    await until("the save", () => server.requests.some((r) => r.method === "PUT") && !seen.editor!.saving)
+    const saved = (server.requests.find((r) => r.method === "PUT")!.body as { code: string }).code
+    expect(saved).toBe(faq.replace('answer: "A2"', `answer: ${JSON.stringify(typed)}`))
+
+    // Got again from the server, and drawn by the preview from the stored code.
+    server.options.content = saved
+    await act(() => seen.editor!.reloadFile())
+    await act(() => seen.editor!.handleSelected({ ...picked, version: sourceVersion(saved) }))
+    await until("the stored answer", () => answer()?.value === typed)
+    expect(listField(container, "Item 1", "Answer").value).toBe("A1")
     expect(seen.editor!.selectedEdit).toBeUndefined()
   })
 

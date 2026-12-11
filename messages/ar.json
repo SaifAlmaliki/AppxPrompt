@@ -1050,8 +1050,25 @@
           "placeholder": "النص الإرشادي",
           "highlightLabel": "تسمية الإبراز",
           "siteName": "اسم الموقع",
-          "ariaLabel": "تسمية قارئ الشاشة"
-        }
+          "ariaLabel": "تسمية قارئ الشاشة",
+          "items": "العناصر",
+          "services": "الخدمات",
+          "tiers": "الباقات",
+          "details": "التفاصيل",
+          "members": "الأشخاص",
+          "question": "السؤال",
+          "answer": "الإجابة",
+          "name": "الاسم",
+          "price": "السعر",
+          "period": "فترة الدفع",
+          "duration": "المدة",
+          "quote": "الاقتباس",
+          "detail": "التفصيل",
+          "role": "الدور",
+          "bio": "النبذة",
+          "value": "القيمة"
+        },
+        "item": "العنصر {n, number, integer}"
       }
     },
     "setUpBackendMessage": "ربطتُ حسابي في CloudHike. يُرجى إعداد الواجهة الخلفية لهذا التطبيق.",
