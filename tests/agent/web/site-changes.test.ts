@@ -316,6 +316,29 @@ describe("planSiteChanges", () => {
     expect(pending.removed).toEqual(["Services"])
   })
 
+  it("keeps a requeued component's last verified code, so an unchecked attempt never becomes the old code", () => {
+    const rewrite = { previousCode: "export function ServiceCard() { return 1 }\n", checked: ["home"], fixRounds: 1 }
+    const earlier = sitePlan({
+      pendingChanges: {
+        edits: {},
+        components: { ServiceCard: { purpose: "One treatment with its price", request: "Round corners", rewrite, failedBuild: "b1" } },
+        added: [],
+        updated: ["Service Card"],
+        removed: [],
+      },
+    })
+    const next = changed({ editComponents: [{ name: "ServiceCard", request: "Show the length" }] }, earlier)
+    expect(next.plan.pendingChanges!.components!.ServiceCard).toEqual({
+      purpose: "One treatment with its price",
+      request: "Round corners\nShow the length",
+      previousCode: rewrite.previousCode,
+    })
+    const kept = sitePlan({
+      pendingChanges: { ...earlier.pendingChanges!, components: { ServiceCard: { purpose: "One treatment with its price", request: "Round corners", previousCode: "old" } } },
+    })
+    expect(changed({ editComponents: [{ name: "ServiceCard", request: "x" }] }, kept).plan.pendingChanges!.components!.ServiceCard.previousCode).toBe("old")
+  })
+
   it("costs one round of changes, plus each new page", () => {
     expect(buildCost(changed({ editPages: [{ ...about, request: "Shorter copy" }] }).plan, pageRows)).toBe(EDIT_CREDITS)
     expect(buildCost(changed({ addPages: [page("faq", "/faq", { linkFrom: ["home"] })] }).plan, pageRows)).toBe(EDIT_CREDITS + SCREEN_CREDITS)

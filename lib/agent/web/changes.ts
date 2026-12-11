@@ -314,9 +314,16 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
   }
 
   const components = { ...earlierComponents }
+  // A change queued over one a stopped build left mid-check keeps the last verified code, since the stored file may be
+  // an attempt that never passed. It's tried again from the start in the next build.
   const queueComponent = (name: string, purpose: string, text: string) => {
-    const waiting = components[name]?.request
-    components[name] = { purpose, request: waiting ? `${waiting}\n${text}` : text }
+    const waiting = Object.hasOwn(components, name) ? components[name] : undefined
+    const previousCode = waiting?.rewrite?.previousCode ?? waiting?.previousCode
+    components[name] = {
+      purpose,
+      request: waiting?.request ? `${waiting.request}\n${text}` : text,
+      ...(previousCode !== undefined ? { previousCode } : {}),
+    }
   }
   for (const component of newComponents) queueComponent(component.name, component.purpose, addComponents.find((c) => c.name === component.name)!.request)
   const componentPurpose = (name: string) => library.find((component) => component.name === name)?.purpose ?? earlierComponents[name]?.purpose ?? ""

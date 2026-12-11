@@ -216,6 +216,14 @@ describe("an edited page", () => {
     expect(h.promptOf(0)).toContain("# Change this page")
   })
 
+  it("starts again from its last verified code, not an attempt a stopped build left stored", async () => {
+    const attempt = "export default function AboutPage() {\n  return <main>An attempt that never passed</main>\n}\n"
+    const h = editing({}, [{ path: ABOUT, content: attempt }])
+    await h.step()
+    expect(h.promptOf(0)).toContain(aboutOld)
+    expect(h.promptOf(0)).not.toContain(attempt)
+  })
+
   it("moves its edit out of the queue in the same save that finishes it, and keeps its old code until the gate", async () => {
     const h = editing({ status: "generating", stage: "review" }, [{ path: ABOUT, content: aboutNew }])
     await h.step()
@@ -356,6 +364,55 @@ describe("a component change", () => {
     expect(h.state.plan.pendingChanges?.components).toEqual({ Card: { purpose: "A card", request: "Round the corners", failedBuild: "b1" } })
     expect(h.state.plan.pendingChanges?.failed).toEqual(["Card"])
     expect(h.next()).toEqual({ kind: "gate" })
+  })
+
+  it("is written from the verified code a requeued change kept, which stays its old code", async () => {
+    const h = componentRound({ purpose: "A card", request: "Round the corners", previousCode: cardOld } as never)
+    h.state.files.set(CARD, "export function Card() { return <div>unchecked attempt</div> }\n")
+    await h.step()
+    expect(h.promptOf(0)).toContain(cardOld)
+    expect(h.promptOf(0)).not.toContain("unchecked attempt")
+    expect(h.state.plan.pendingChanges?.components?.Card).toEqual({
+      purpose: "A card",
+      request: "Round the corners",
+      rewrite: { previousCode: cardOld, checked: [], fixRounds: 0 },
+    })
+  })
+
+  it("stops rendering pages when the step's time runs short, and carries on in the next", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      const h = componentRound()
+      await h.step()
+      h.deps.checkPage.mockImplementationOnce((async () => {
+        vi.setSystemTime(Date.now() + 280_000)
+        return { ok: true }
+      }) as never)
+      await h.step()
+      expect(h.deps.checkPage).toHaveBeenCalledTimes(1)
+      expect(h.state.plan.pendingChanges?.components?.Card.rewrite?.checked).toEqual(["home"])
+      expect(h.state.build.vmWaits).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("says a change to a component the site doesn't have couldn't be made, not added", async () => {
+    const plan = changePlan({ edits: {}, added: [], updated: ["Ghost"], components: { Ghost: { purpose: "Gone", request: "Make it blue" } } })
+    const h = harness({
+      plan,
+      pages: rows(plan, { home: { status: "done", stage: "done" }, about: { status: "done", stage: "done" }, faq: { status: "done", stage: "done" } }),
+      files: [
+        { path: HOME, content: homeCode },
+        { path: ABOUT, content: aboutOld },
+        { path: FAQ, content: faqCode },
+      ],
+    })
+    await h.runAll()
+    const summary = h.deps.saveMessage.mock.calls[0][1]
+    expect(summary).toContain("I couldn't change Ghost, so it's still as before.")
+    expect(summary).not.toContain("couldn't add")
+    expect(h.state.status).toBe("failed")
   })
 
   it("is written with its request when it's new, and leaves the queue once written", async () => {

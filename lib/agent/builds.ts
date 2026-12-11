@@ -5,7 +5,7 @@ import { buildEvents, builds, db, projects, screens, type Project } from "@/db"
 import { statusEvent, toProjectScreen, toProjectServerRoute, type AgentEvent, type AppPlan } from "@/lib/agent-protocol"
 import { prepareScreens } from "@/lib/agent/builder"
 import { ensureSiteBuild } from "@/lib/agent/web/build-state"
-import { failWaitingSitePages, prepareSitePages, toProjectPage, type SitePageRow } from "@/lib/agent/web/pages-store"
+import { failWaitingSitePages, prepareSitePages, restoreStoppedSiteChanges, toProjectPage, type SitePageRow } from "@/lib/agent/web/pages-store"
 import { refundCharge, refundUnfinishedBuild, type BuildCharge } from "@/lib/billing/credits"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { listSiteFiles } from "@/lib/generated-site/store"
@@ -14,6 +14,7 @@ import { getJobRun, startJobRun } from "@/lib/jobs"
 import { isWebPlatform } from "@/lib/projects"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { failWaitingServerRoutes, prepareServerRoutes } from "@/lib/server-routes/store"
+import { getSiteRunner } from "@/lib/site-sandbox/runner"
 import { isSitePlan, pageFilePath, type ProjectPage, type SitePlan } from "@/lib/site-protocol"
 
 export const BUILD_WORKER_PATH = "/api/jobs/build-step"
@@ -224,13 +225,26 @@ export async function failBuild(buildId: string, reason: "buildStopped" | "build
   const message = translatorFor(chatLocale(owner ?? { chatLanguage: null }), "agentMessages")(reason)
 
   if (isWebPlatform(owner?.platform)) {
+    // A round of changes stopped mid-way: what it was rebuilding gets its last verified code back first, so it isn't
+    // failed below. The refund is the same either way: a page put back counts as built, as its previousCode did.
+    const restored = await restoreStoppedSiteChanges(build.projectId, buildId).catch((error) => {
+      console.error(`Restoring the code of build ${buildId}'s changes failed`, error)
+      return { pages: [], files: [] }
+    })
+    if (restored.files.length > 0) {
+      log.emit({ type: "site-files", put: restored.files, removed: [] })
+      await getSiteRunner()
+        .sync(build.projectId, restored.files)
+        .catch((error) => console.error(`Writing build ${buildId}'s restored files into its preview failed`, error))
+    }
     const stuckPages = await failWaitingSitePages(build.projectId)
     await db.update(projects).set({ status: "failed" }).where(eq(projects.id, build.projectId))
     await refundUnfinishedBuild(buildId).catch((error) => console.error(`Refunding build ${buildId} failed`, error))
 
     // The build ends either way, so a page whose code can't be read is sent without it.
     const files = await listSiteFiles(build.projectId).catch(() => [])
-    for (const page of sitePagesWithCode(stuckPages, files)) log.emit({ type: "page", page })
+    const pages = [...restored.pages, ...stuckPages].sort((a, b) => a.position - b.position)
+    for (const page of sitePagesWithCode(pages, files)) log.emit({ type: "page", page })
     log.emit({ type: "status", label: null })
     log.emit({ type: "project-status", status: "failed" })
     log.emit({ type: "error", message })

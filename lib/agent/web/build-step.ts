@@ -78,6 +78,8 @@ export const MAX_COMPONENT_CHECKS = 3
 const MAX_GATE_FIX_FILES = 3
 /** A model write isn't started with less of the step left than this, so it isn't cut off halfway. */
 const MIN_WRITE_MS = 90_000
+/** Nor is a page render to check a changed component. */
+const MIN_CHECK_MS = 30_000
 const RM_TIMEOUT_MS = 10_000
 
 export type SiteBuildSnapshot = {
@@ -335,7 +337,10 @@ const componentRewritten =
   (name: string, rewrite: SiteComponentRewrite): SitePendingUpdate =>
   (pending) => {
     const entry = own(pending?.components, name)
-    return pending && entry ? { ...pending, components: { ...pending.components, [name]: { ...entry, rewrite } } } : pending
+    if (!pending || !entry) return pending
+    // The verified code now lives in `rewrite`.
+    const { previousCode: _previousCode, ...rest } = entry
+    return { ...pending, components: { ...pending.components, [name]: { ...rest, rewrite } } }
   }
 
 const componentDone =
@@ -359,16 +364,20 @@ const componentFailed =
     const entry = own(pending.components, name)
     const components = without(pending.components, name)
     if (entry && buildId !== null) {
-      const { rewrite: _rewrite, ...rest } = entry
+      // The failure put the verified code back in the store, so the entry no longer needs it.
+      const { rewrite: _rewrite, previousCode: _previousCode, ...rest } = entry
       components[name] = { ...rest, failedBuild: buildId }
     }
     return { ...pending, components, failed: [...(pending.failed ?? []).filter((other) => other !== label), label] }
   }
 
-/** The page's current code and what to change, when the round of changes edits it. */
+/**
+ * The page's code and what to change, when the round of changes edits it. The code is the last verified version
+ * (`previousCode`), so an edit that resumes never builds on an attempt that didn't pass; the stored file otherwise.
+ */
 function pageEditOf(c: Step, row: SitePageRow, path: string): SiteFileEdit | null {
   const request = own(c.plan.pendingChanges?.edits, row.pageId)
-  const code = c.files.find((file) => file.path === path)?.content ?? row.previousCode
+  const code = row.previousCode ?? c.files.find((file) => file.path === path)?.content
   return request && code ? { code, request } : null
 }
 
@@ -490,20 +499,23 @@ async function componentEditStep(c: Step, name: string, stage: "write" | "check"
 
 /** Writes the change from the component's current file. The old file is kept in the queue until the change passes. */
 async function writeComponentEdit(c: Step, component: SiteComponent, entry: SitePendingComponent, current: SiteFile) {
+  // A change queued again over one being checked keeps the last verified code: the stored file may be an attempt.
+  const verified = { path: current.path, content: entry.previousCode ?? current.content }
+  const stale = verified.content !== current.content ? verified : null
   // The change couldn't be checked, so it isn't made.
-  if (c.build.vmUnavailable) return failComponentEdit(c, component.name, null)
+  if (c.build.vmUnavailable) return failComponentEdit(c, component.name, stale)
   c.log.emit(statusEvent("updatingComponent", { name: component.name }))
   const earlier = componentFiles(c).filter((file) => file.path !== current.path)
-  const edit = { code: current.content, request: entry.request }
+  const edit = { code: verified.content, request: entry.request }
   const result = await writeComponent(c, component, siteComponentPrompt({ plan: c.plan, component, earlier, edit }))
   // The Code tab streamed the attempt, so it's told what's stored again.
-  if ("failed" in result) return failComponentEdit(c, component.name, current)
+  if ("failed" in result) return failComponentEdit(c, component.name, verified)
 
   const file = { path: current.path, content: result.code }
   await c.log.flush()
   const plan = await c.deps.saveComponent(c.project.id, {
     put: [file],
-    pending: componentRewritten(component.name, { previousCode: current.content, checked: [], fixRounds: 0 }),
+    pending: componentRewritten(component.name, { previousCode: verified.content, checked: [], fixRounds: 0 }),
   })
   c.log.emit({ type: "site-files", put: [file], removed: [] })
   c.log.emit({ type: "site-plan", plan })
@@ -547,6 +559,14 @@ async function checkComponentEdit(c: Step, component: SiteComponent, rewrite: Si
     const paths = new Set(batch.flatMap(({ relevant }) => relevant))
     if (!(await c.deps.runner.sync(c.project.id, c.files.filter((file) => paths.has(file.path))))) return waitForVm(c)
     for (const { row, relevant } of batch) {
+      // Too little of the step left for another render: the next delivery carries on from the pages passed. Without
+      // one passed, that counts as a wait, so it can't repeat for ever.
+      if (c.time.timeLeftMs() < MIN_CHECK_MS) {
+        if (checked.length === rewrite.checked.length) return waitForVm(c)
+        await progress()
+        await vmAnswered(c)
+        return true
+      }
       c.log.emit(statusEvent("checkingPage", { name: row.name }))
       const check = await c.deps.checkPage(c.project.id, row.path, relevant)
       if (!check.ok && check.retry) {
@@ -1130,8 +1150,12 @@ async function finishChanges(
   const { deps, project, build } = c
   const kept = done.filter((row) => own(pending.edits, row.pageId) !== undefined)
   const failedEdits = Object.keys(pending.components ?? {}).map(componentLabel)
-  const notAddedComponents = (pending.failed ?? []).filter((label) => !failedEdits.includes(label))
-  const ok = notDone.length === 0 && kept.length === 0 && failedEdits.length === 0
+  // A component that failed and left the queue: one this round added couldn't be added; any other couldn't be
+  // changed (the site doesn't have it), which no retry would change.
+  const leftQueue = (pending.failed ?? []).filter((label) => !failedEdits.includes(label))
+  const notAddedComponents = leftQueue.filter((label) => pending.added.includes(label))
+  const unchangedComponents = leftQueue.filter((label) => !pending.added.includes(label))
+  const ok = notDone.length === 0 && kept.length === 0 && failedEdits.length === 0 && unchangedComponents.length === 0
   const status: ProjectStatus = ok && (build.gatePassed || done.length === 0) ? "ready" : "failed"
 
   await c.log.flush()
@@ -1151,13 +1175,13 @@ async function finishChanges(
     removed: [],
   }
   const queued = Object.keys(left.edits).length + Object.keys(left.components!).length + left.added.length > 0
-  const failedNames = new Set([...names(notDone), ...names(kept), ...failedEdits, ...notAddedComponents])
+  const failedNames = new Set([...names(notDone), ...names(kept), ...failedEdits, ...leftQueue])
   const content = siteChangesSummary(
     {
       added: pending.added.filter((name) => !failedNames.has(name)),
       updated: pending.updated.filter((name) => !failedNames.has(name)),
       removed: pending.removed,
-      kept: [...names(kept), ...failedEdits],
+      kept: [...names(kept), ...failedEdits, ...unchangedComponents],
       notAdded: [...names(notDone), ...notAddedComponents],
       gateFailed: gateFailed && gateUnblamed,
       unavailable: status === "failed" && build.vmUnavailable,

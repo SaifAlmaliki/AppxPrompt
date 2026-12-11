@@ -62,8 +62,12 @@ export type SiteServerRoute = PlannedServerRoute
 /** A component change that's written and being checked: its code before, the pages it passed on, and its fixes so far. */
 export type SiteComponentRewrite = { previousCode: string; checked: string[]; fixRounds: number }
 
-/** A component to write or change. `failedBuild` is the build it last failed in, which doesn't try it again. */
-export type SitePendingComponent = { purpose: string; request: string; rewrite?: SiteComponentRewrite; failedBuild?: string }
+/**
+ * A component to write or change. `failedBuild` is the build it last failed in, which doesn't try it again.
+ * `previousCode` is its last verified code when the stored file may be an attempt that never passed, kept when a
+ * change is queued again over one being checked: the next write starts from it, and a failure puts it back.
+ */
+export type SitePendingComponent = { purpose: string; request: string; rewrite?: SiteComponentRewrite; failedBuild?: string; previousCode?: string }
 
 /** A round of chat changes to a built site, until it's done. */
 export type SitePendingChanges = {

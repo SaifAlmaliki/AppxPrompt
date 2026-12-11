@@ -4,6 +4,7 @@
 import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm"
 
 import { db, projects, sitePages } from "@/db"
+import { componentLabel } from "@/lib/agent-protocol"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { deleteSiteFiles, putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
 import {
@@ -12,6 +13,7 @@ import {
   type PlannedPage,
   type ProjectPage,
   type SiteComponent,
+  siteComponentPath,
   type SitePendingChanges,
   type SitePlan,
 } from "@/lib/site-protocol"
@@ -213,6 +215,63 @@ export async function saveSiteComponent(
 export async function endSiteChanges(projectId: string, pending: SitePendingChanges | null, tx: Transaction): Promise<void> {
   await updateSitePendingChanges(projectId, () => pending ?? undefined, tx)
   await tx.update(sitePages).set({ previousCode: null }).where(and(eq(sitePages.projectId, projectId), isNotNull(sitePages.previousCode)))
+}
+
+/**
+ * What a round of changes that stops mid-way puts back, so nothing it was still checking stays half-made. A page it
+ * was rebuilding for an edit (not done, with `previousCode`) gets that code back and reads as built, its edit still
+ * queued. A component change being checked gets its old file back and is marked failed in this build, its change
+ * still queued. Nothing for a first build, which has no code to put back.
+ */
+export function stoppedSiteChanges(
+  rows: SitePageRow[],
+  plan: SitePlan | null,
+  buildId: string,
+): { pages: SitePageRow[]; files: SiteFile[]; pending: SitePendingChanges | undefined } {
+  const pages = rows
+    .filter((row) => row.status !== "done" && row.previousCode !== null)
+    .map((row) => ({ ...row, status: "done" as const, stage: "done" as const, reviewNotes: null }))
+  const files: SiteFile[] = pages.map((row) => ({ path: pageFilePath(row), content: row.previousCode! }))
+  let pending = plan?.pendingChanges
+  for (const [name, entry] of Object.entries(pending?.components ?? {})) {
+    if (!entry.rewrite || !pending) continue
+    const component = plan!.components.find((candidate) => candidate.name === name)
+    if (component) files.push({ path: siteComponentPath(component), content: entry.rewrite.previousCode })
+    const { rewrite: _rewrite, previousCode: _previousCode, ...rest } = entry
+    const label = componentLabel(name)
+    pending = {
+      ...pending,
+      components: { ...pending.components, [name]: { ...rest, failedBuild: buildId } },
+      failed: [...(pending.failed ?? []).filter((other) => other !== label), label],
+    }
+  }
+  return { pages, files, pending }
+}
+
+/** stoppedSiteChanges, saved in one transaction. Returns the pages put back and every file written. */
+export async function restoreStoppedSiteChanges(projectId: string, buildId: string): Promise<{ pages: SitePageRow[]; files: SiteFile[] }> {
+  return db.transaction(async (tx) => {
+    const rows = await rowsOf(projectId, tx)
+    const [project] = await tx.select({ plan: projects.plan }).from(projects).where(eq(projects.id, projectId)).for("update")
+    const plan = project && isSitePlan(project.plan) ? project.plan : null
+    const stopped = stoppedSiteChanges(rows, plan, buildId)
+    if (stopped.files.length === 0 && stopped.pages.length === 0) return { pages: [], files: [] }
+    await putSiteFiles(projectId, stopped.files, tx)
+    if (stopped.pages.length > 0) {
+      await tx
+        .update(sitePages)
+        .set({ status: "done", stage: "done", reviewNotes: null, updatedAt: new Date() })
+        .where(and(eq(sitePages.projectId, projectId), inArray(sitePages.pageId, stopped.pages.map((row) => row.pageId))))
+    }
+    if (plan && stopped.pending !== plan.pendingChanges) {
+      const { pendingChanges: _pendingChanges, ...rest } = plan
+      await tx
+        .update(projects)
+        .set({ plan: { ...rest, ...(stopped.pending ? { pendingChanges: stopped.pending } : {}) } })
+        .where(eq(projects.id, projectId))
+    }
+    return { pages: stopped.pages, files: stopped.files }
+  })
 }
 
 /** Fails every page still waiting to be written or being written, as a build ends early. */
