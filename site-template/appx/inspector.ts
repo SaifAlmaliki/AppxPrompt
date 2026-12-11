@@ -31,6 +31,7 @@ const BLOCKED_EVENTS = [
   "touchstart",
   "touchend",
   "dblclick",
+  "auxclick",
   "contextmenu",
   "keyup",
   "keypress",
@@ -38,6 +39,9 @@ const BLOCKED_EVENTS = [
 
 let parentOrigin: string | null = null
 let started = false
+/** Whether the page has loaded and hydrated: until then, the workspace's messages wait in `queued`. */
+let live = false
+const queued: WorkspaceMessage[] = []
 let lastPath: string | null = null
 
 let enabled = false
@@ -70,7 +74,8 @@ function postLocation(path: string) {
 
 /** Reports a navigation to `url` (relative or absolute); one off the page's origin is ignored. */
 export function reportLocation(url: string) {
-  if (parentOrigin === null) return
+  // Before then, `ready` carries the page's path.
+  if (!live) return
   let target: URL
   try {
     target = new URL(url, location.href)
@@ -133,6 +138,23 @@ function matchingElements(source: string) {
   return document.querySelectorAll<HTMLElement>(`[data-af-source="${CSS.escape(source)}"]`)
 }
 
+/** The element with `source` drawn nearest to `rect`, such as the same row of a list drawn again; else the first. */
+function nearestMatch(source: string, rect: SiteRect | null): HTMLElement | undefined {
+  const matches = [...matchingElements(source)]
+  if (!rect) return matches[0]
+  let nearest = matches[0]
+  let best = Number.POSITIVE_INFINITY
+  for (const match of matches) {
+    const { x, y, width, height } = toRect(match)
+    const distance = Math.abs(x - rect.x) + Math.abs(y - rect.y) + Math.abs(width - rect.width) + Math.abs(height - rect.height)
+    if (distance < best) {
+      best = distance
+      nearest = match
+    }
+  }
+  return nearest
+}
+
 function inspect(element: HTMLElement): InspectedSiteElement {
   const source = element.dataset.afSource ?? ""
   return {
@@ -166,7 +188,7 @@ function select(element: HTMLElement | null) {
 function track() {
   if (!selected) return
   if (!selected.isConnected || !selected.dataset.afSource) {
-    const again = selectedSource ? matchingElements(selectedSource)[0] : undefined
+    const again = selectedSource ? nearestMatch(selectedSource, lastRect) : undefined
     if (!again) return select(null)
     selected = again
   }
@@ -208,7 +230,9 @@ function onPointerMove(event: Event) {
 
 function onClick(event: Event) {
   swallow(event)
-  select(pickable(event.target))
+  const element = pickable(event.target)
+  // An unstamped spot only clears a selection there is.
+  if (element || selected || selectedSource) select(element)
 }
 
 function onKeyDown(event: KeyboardEvent) {
@@ -280,9 +304,7 @@ function applyTheme({ variables, mode }: ThemeMessage) {
 
 // ---------- Start ----------
 
-function onMessage(event: MessageEvent) {
-  const message = acceptFromParent(event, { origin: parentOrigin, window: window.parent })
-  if (!message) return
+function apply(message: WorkspaceMessage) {
   switch (message.type) {
     case "edit-mode":
       return setEditMode(message.enabled)
@@ -295,7 +317,28 @@ function onMessage(event: MessageEvent) {
   }
 }
 
-/** Starts the inspector once, when the page is framed and lib/site-hosts.json names a parent origin it can trust. */
+function onMessage(event: MessageEvent) {
+  const message = acceptFromParent(event, { origin: parentOrigin, window: window.parent })
+  if (!message) return
+  if (live) apply(message)
+  else queued.push(message)
+}
+
+/** Once React has hydrated (after load, plus a frame): says it's ready, then applies what came meanwhile, in order. */
+function goLive() {
+  requestAnimationFrame(() => {
+    live = true
+    lastPath = location.pathname + location.search
+    post({ type: "ready", path: lastPath })
+    for (const message of queued.splice(0)) apply(message)
+  })
+}
+
+/**
+ * Starts the inspector once, when the page is framed and lib/site-hosts.json names a parent origin it can trust.
+ * Before the page has hydrated it posts nothing and changes nothing on the page, so React never meets its boxes,
+ * styles or classes; `ready` says it has.
+ */
 export function startInspector(): void {
   if (started) return
   started = true
@@ -304,6 +347,6 @@ export function startInspector(): void {
   parentOrigin = origin
   window.addEventListener("message", onMessage)
   window.addEventListener("popstate", () => reportLocation(location.href))
-  lastPath = location.pathname + location.search
-  post({ type: "ready", path: lastPath })
+  if (document.readyState === "complete") goLive()
+  else window.addEventListener("load", goLive, { once: true })
 }

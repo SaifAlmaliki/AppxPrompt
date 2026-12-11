@@ -49,6 +49,8 @@ beforeAll(async () => {
       <p class="row" data-af-source="${PAGE}:9:p" data-af-version="${VERSION}">One</p>
       <p class="row" data-af-source="${PAGE}:9:p" data-af-version="${VERSION}">Two</p>
     </main>`
+  // Still loading, so the inspector waits for load.
+  Object.defineProperty(document, "readyState", { configurable: true, get: () => "loading" })
   const inspector = await import("../inspector")
   inspector.startInspector()
   reportLocation = inspector.reportLocation
@@ -59,8 +61,39 @@ afterAll(() => {
 })
 
 describe("the inspector", () => {
-  it("says it's ready with the page's path", () => {
+  it("changes nothing and posts nothing before the page has loaded and hydrated", async () => {
+    workspace({ type: "theme", variables: { "--primary": "#111111", "--accent": "#222222" }, mode: "dark" })
+    workspace({ type: "edit-mode", enabled: true })
+    workspace({ type: "theme", variables: { "--primary": "#333333" }, mode: null })
+    reportLocation("/elsewhere")
+    await frame()
+    const root = document.documentElement
+    expect(root.style.cursor).toBe("")
+    expect(root.style.getPropertyValue("--primary")).toBe("")
+    expect(root.classList.contains("dark")).toBe(false)
+    expect(document.body.querySelectorAll(":scope > div").length).toBe(0)
+    expect(posted()).toEqual([])
+
+    // Loaded: still nothing until the frame after, when React has hydrated.
+    delete (document as { readyState?: unknown }).readyState
+    window.dispatchEvent(new Event("load"))
+    expect(posted()).toEqual([])
+    expect(root.style.cursor).toBe("")
+  })
+
+  it("then says it's ready with the page's path, and applies what came meanwhile in order", async () => {
+    await frame()
     expect(posted()).toEqual([{ channel: "appx-inspector", type: "ready", path: "/services?from=home" }])
+    const root = document.documentElement
+    expect(root.style.cursor).toBe("crosshair")
+    expect(root.style.getPropertyValue("--primary")).toBe("#333333")
+    expect(root.style.getPropertyValue("--accent")).toBe("")
+    expect(root.classList.contains("dark")).toBe(false)
+    workspace({ type: "edit-mode", enabled: false })
+    workspace({ type: "theme", variables: null, mode: null })
+    expect(root.style.cursor).toBe("")
+    expect(root.style.getPropertyValue("--primary")).toBe("")
+    expect(posted()).toEqual([])
   })
 
   it("starts once", async () => {
@@ -93,11 +126,15 @@ describe("the inspector", () => {
     const pressed = vi.fn()
     $("#press").addEventListener("pointerdown", pressed)
     $("#press").addEventListener("click", pressed)
+    $("#press").addEventListener("auxclick", pressed)
     const down = pointer("pointerdown", $("#press"))
     expect(down.defaultPrevented).toBe(true)
+    const middle = pointer("auxclick", $("#press"))
+    expect(middle.defaultPrevented).toBe(true)
     $("#press").click()
     expect(pressed).not.toHaveBeenCalled()
     $("#press").removeEventListener("pointerdown", pressed)
+    $("#press").removeEventListener("auxclick", pressed)
     $("#press").removeEventListener("click", pressed)
     posted()
   })
@@ -126,6 +163,13 @@ describe("the inspector", () => {
     expect(posted()).toEqual([{ channel: "appx-inspector", type: "hover", element: null }])
   })
 
+  it("posts nothing for a click on an unstamped spot while nothing is selected", () => {
+    workspace({ type: "clear-selection" })
+    posted()
+    document.body.click()
+    expect(posted()).toEqual([])
+  })
+
   it("picks the closest stamped element on a click, with its version", () => {
     $("#press").click()
     expect(posted()).toEqual([
@@ -143,6 +187,15 @@ describe("the inspector", () => {
         },
       },
     ])
+  })
+
+  it("clears the selection on a click on an unstamped spot, once", () => {
+    document.body.click()
+    expect(posted()).toEqual([{ channel: "appx-inspector", type: "element-selected", element: null }])
+    document.body.click()
+    expect(posted()).toEqual([])
+    $("#press").click()
+    posted()
   })
 
   it("counts the elements that share a stamp", () => {
@@ -189,6 +242,34 @@ describe("the inspector", () => {
     expect(posted()).toEqual([{ channel: "appx-inspector", type: "element-selected", element: null }])
     workspace({ type: "clear-selection" })
     expect(posted()).toEqual([])
+  })
+
+  it("finds a list row drawn again as the row nearest where the selection was", async () => {
+    const at = (element: HTMLElement, y: number) => {
+      element.getBoundingClientRect = () => ({ x: 0, y, width: 100, height: 20 }) as DOMRect
+      return element
+    }
+    const [one, two] = [...document.querySelectorAll<HTMLElement>(".row")]
+    at(one, 0)
+    at(two, 40)
+    two.click()
+    expect(posted()).toMatchObject([{ type: "element-selected", element: { label: "Two", rect: { y: 40 } } }])
+    for (const [row, y, text] of [
+      [one, 2, "One again"],
+      [two, 42, "Two again"],
+    ] as const) {
+      const fresh = at(row.cloneNode() as HTMLElement, y)
+      fresh.dataset.afVersion = "89abcdef"
+      fresh.textContent = text
+      row.replaceWith(fresh)
+    }
+    await frame()
+    await frame()
+    expect(posted()).toMatchObject([
+      { type: "element-selected", element: { version: "89abcdef", label: "Two again", rect: { y: 42 } } },
+    ])
+    workspace({ type: "clear-selection" })
+    posted()
   })
 
   it("posts edit-escape on Escape, and swallows keys meanwhile", () => {

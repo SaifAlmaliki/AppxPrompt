@@ -15,6 +15,12 @@ function editMode() {
   )
 }
 
+/** Past load and the frame after it, when a started inspector would be live. */
+async function live() {
+  window.dispatchEvent(new Event("load"))
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+}
+
 afterEach(() => {
   if (realParent) Object.defineProperty(window, "parent", realParent)
   vi.doUnmock("../../lib/site-hosts.json")
@@ -28,6 +34,7 @@ describe("the inspector stays inert", () => {
     Object.defineProperty(window, "parent", { configurable: true, value: parent })
     const { startInspector, reportLocation } = await import("../inspector")
     startInspector()
+    await live()
     editMode()
     reportLocation("/about")
     expect(parent.postMessage).not.toHaveBeenCalled()
@@ -41,6 +48,7 @@ describe("the inspector stays inert", () => {
     const posted = vi.spyOn(window, "postMessage")
     const { startInspector, reportLocation } = await import("../inspector")
     startInspector()
+    await live()
     editMode()
     reportLocation("/about")
     expect(posted).not.toHaveBeenCalled()
@@ -55,6 +63,7 @@ describe("the inspector stays inert", () => {
     Object.defineProperty(window, "parent", { configurable: true, value: parent })
     const { startInspector } = await import("../inspector")
     startInspector()
+    await live()
     editMode()
     expect(parent.postMessage).not.toHaveBeenCalled()
     expect(document.documentElement.style.cursor).toBe("")
