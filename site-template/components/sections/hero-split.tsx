@@ -18,7 +18,10 @@ export type HeroSplitProps = {
   imageSide?: "start" | "end";
 };
 
-/** Copy beside a tall photo, the photo set on a block of the accent colour. Stacks below md. */
+/**
+ * Copy beside a tall photo, the photo set on a block of the accent colour. Stacks below md. Without a photo, or with the
+ * data: placeholder a build leaves when one couldn't be made, a placeholder sits flush in the column with no block.
+ */
 function HeroSplit({
   eyebrow,
   title,
@@ -29,6 +32,7 @@ function HeroSplit({
   imageSide = "end",
   ...rest
 }: HeroSplitProps & StampProps) {
+  const photo = image && !image.src.startsWith("data:") ? image : null;
   return (
     <section
       {...stampProps(rest)}
@@ -59,20 +63,23 @@ function HeroSplit({
       </div>
       <div
         className={cn(
-          "relative me-3 mb-3 md:col-span-5 md:me-5 md:mb-5",
+          "relative md:col-span-5",
+          photo && "me-3 mb-3 md:me-5 md:mb-5",
           imageSide === "start" && "md:order-first",
         )}
       >
-        <div
-          aria-hidden="true"
-          className="absolute -end-3 -bottom-3 h-2/3 w-2/3 rounded-lg bg-accent md:-end-5 md:-bottom-5"
-        />
-        {image ? (
+        {photo ? (
+          <div
+            aria-hidden="true"
+            className="absolute -end-3 -bottom-3 h-2/3 w-2/3 rounded-lg bg-accent md:-end-5 md:-bottom-5"
+          />
+        ) : null}
+        {photo ? (
           <Image
-            src={image.src}
-            alt={image.alt}
-            width={image.width}
-            height={image.height}
+            src={photo.src}
+            alt={photo.alt}
+            width={photo.width}
+            height={photo.height}
             // The photo's column is 5 of 12, less the accent block's offset: about 26rem in a full-width container.
             sizes="(min-width: 72rem) 26rem, (min-width: 48rem) 36vw, 100vw"
             loading="eager"

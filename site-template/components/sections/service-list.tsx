@@ -22,8 +22,8 @@ export type ServiceListProps = {
 };
 
 /**
- * A price list: one ruled row per service, its name, what it is, then its length and price at the end of the line.
- * A service with a page links its whole row there.
+ * A price list: one ruled row per service, its name, what it is, then its length and price at the end of the line,
+ * from lg; at md the name and price share a line with what it is beneath. A service with a page links its whole row there.
  */
 function ServiceList({
   id,
@@ -53,7 +53,7 @@ function ServiceList({
             key={service.name}
             className="relative grid min-w-0 gap-2 border-border border-b py-6 md:grid-cols-12 md:gap-8 md:py-8"
           >
-            <ItemHeading className="min-w-0 font-display text-xl md:col-span-4">
+            <ItemHeading className="min-w-0 font-display text-xl md:col-span-8 lg:col-span-4">
               {service.href ? (
                 <Link
                   href={service.href}
@@ -71,11 +71,11 @@ function ServiceList({
                 service.name
               )}
             </ItemHeading>
-            <p className="min-w-0 text-muted-foreground md:col-span-5">
+            <p className="min-w-0 text-muted-foreground md:order-last md:col-span-12 lg:order-none lg:col-span-5">
               {service.description}
             </p>
             {service.price || service.duration ? (
-              <p className="min-w-0 md:col-span-3 md:text-end">
+              <p className="min-w-0 md:col-span-4 md:text-end lg:col-span-3">
                 {service.price ? (
                   <span className="font-display text-xl">{service.price}</span>
                 ) : null}

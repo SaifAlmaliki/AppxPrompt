@@ -51,10 +51,13 @@ export function SiteWorkspace({
   messages,
   pages,
   files,
+  imageTools,
   readOnly,
 }: {
   project: { id: string; title: string; status: ProjectStatus; plan: SitePlan | null }
   credits: number
+  /** Whether ImageKit is set up, so an image can be made with the AI or uploaded rather than only given an address. */
+  imageTools: boolean
   messages: SiteChatMessage[]
   pages: ProjectPage[]
   /** Every stored file this person may see: a viewer gets none of the server code. */
@@ -73,8 +76,7 @@ export function SiteWorkspace({
   // There's no site to run before the build has written its shell, so the interview starts no VM.
   const shellBuilt = Boolean(agent.plan?.buildSteps?.shell)
   const preview = useSitePreview(project.id, !readOnly && shellBuilt)
-  // Images come with their own tools in a later update; until then an image takes an address.
-  const editor = useSiteInlineEditor(project.id, agent, false, readOnly)
+  const editor = useSiteInlineEditor(project.id, agent, imageTools, readOnly)
   const { user, refresh: refreshAccount } = useAuth()
 
   // A build is charged when it starts, and what it didn't finish comes back if it fails.

@@ -102,7 +102,7 @@ function Pricing({
                 asChild
                 size="lg"
                 variant={tier.highlighted ? "default" : "outline"}
-                className="h-auto min-h-12 w-full whitespace-normal py-3 text-center md:w-auto lg:max-w-full"
+                className="h-auto min-h-12 w-full whitespace-normal py-3 text-center md:w-auto md:max-w-full lg:max-w-full"
               >
                 <Link href={tier.cta.href}>
                   {tier.cta.label}

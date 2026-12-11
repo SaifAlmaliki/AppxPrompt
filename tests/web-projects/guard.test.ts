@@ -12,7 +12,6 @@ const MOBILE_ONLY_ROUTES = [
   "app/api/projects/[projectId]/files/route.ts",
   "app/api/projects/[projectId]/export/route.ts",
   "app/api/projects/[projectId]/github/route.ts",
-  "app/api/projects/[projectId]/images/route.ts",
   "app/api/projects/[projectId]/preview/route.ts",
   "app/api/projects/[projectId]/publish/route.ts",
   "app/api/projects/[projectId]/publish/web/route.ts",
@@ -25,7 +24,11 @@ const MOBILE_ONLY_ROUTES = [
 ]
 
 // Routes with a web branch of their own, which took them off the list above.
-const PLATFORM_BRANCHED_ROUTES = ["app/api/projects/[projectId]/agent/route.ts", "app/api/jobs/build-step/route.ts"]
+const PLATFORM_BRANCHED_ROUTES = [
+  "app/api/projects/[projectId]/agent/route.ts",
+  "app/api/jobs/build-step/route.ts",
+  "app/api/projects/[projectId]/images/route.ts",
+]
 
 // Routes only a website's owner may use.
 const SITE_OWNER_ROUTES = ["app/api/projects/[projectId]/site-files/route.ts"]

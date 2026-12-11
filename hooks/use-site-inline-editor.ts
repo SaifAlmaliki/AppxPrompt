@@ -3,7 +3,11 @@
 import * as React from "react"
 import { useTranslations } from "next-intl"
 
+import type { ImageRequest } from "@/hooks/use-inline-editor"
 import type { useSiteAgent } from "@/hooks/use-site-agent"
+import { useUpgradeDialog } from "@/components/billing/upgrade-dialog"
+import { useAuth } from "@/lib/auth-client"
+import { isUpgradeReason } from "@/lib/plans"
 import {
   addSiteEdit,
   afterSiteSave,
@@ -52,6 +56,26 @@ function ownerOf(plan: SitePlan | null, path: string) {
   return plan ? siteFileOwner(plan, path) : null
 }
 
+/** The image address the element has now: a section's `image.src`, or an image's `src`. Undefined when it's not a literal. */
+function imageSrcOf(target: SiteEditorSelection, edit: SiteElementEdit | undefined) {
+  const info = target.info
+  if (info?.componentName) return edit?.image?.src ?? info.props?.find((prop) => prop.kind === "image-src")?.value
+  return edit?.src ?? info?.src
+}
+
+function imageRequestInit(request: ImageRequest, sourceUrl: string | undefined): RequestInit {
+  if (request.action === "upload") {
+    const body = new FormData()
+    body.set("file", request.file)
+    return { method: "POST", body }
+  }
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request.action === "transform" ? { action: request.action, prompt: request.prompt, sourceUrl } : request),
+  }
+}
+
 /** What an owner calls an element: its kind, or a component's name as words. */
 export function useSiteElementLabel() {
   const t = useTranslations("workspace.site.elements")
@@ -68,6 +92,8 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const t = useTranslations("workspace.errors")
   const tSite = useTranslations("workspace.site.editor.saveProblems")
   const elementLabel = useSiteElementLabel()
+  const openUpgrade = useUpgradeDialog()
+  const { refresh: refreshAccount } = useAuth()
 
   const [editing, setEditing] = React.useState(false)
   const [selected, setSelected] = React.useState<Omit<SiteEditorSelection, "info" | "unavailable"> | null>(null)
@@ -83,6 +109,12 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   // Goes up when the fields' values change under them (an undo, a file opened again), so typed drafts start over.
   const [revision, setRevision] = React.useState(0)
   const bumpRevision = React.useCallback(() => setRevision((n) => n + 1), [])
+  // By element, since an image keeps coming after the owner selects something else.
+  const [imageJobs, setImageJobs] = React.useState<Record<string, ImageRequest["action"]>>({})
+  const [imageErrors, setImageErrors] = React.useState<Record<string, string>>({})
+  // How many images each element has been given, so its image fields start again from the new one.
+  const [imageResults, setImageResults] = React.useState<Record<string, number>>({})
+  const imageJobsRef = React.useRef(imageJobs)
 
   const agentCode = React.useCallback((path: string) => agentFiles.find((file) => file.path === path)?.content, [agentFiles])
 
@@ -253,7 +285,8 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   // An edit made just before leaving the page still has to be saved.
   React.useEffect(() => {
     function onBeforeUnload(event: BeforeUnloadEvent) {
-      if (saveTimer.current === undefined && !Object.values(filesRef.current).some((file) => Object.keys(file.edits).length > 0)) return
+      const unsaved = Object.values(filesRef.current).some((file) => Object.keys(file.edits).length > 0)
+      if (saveTimer.current === undefined && !unsaved && Object.keys(imageJobsRef.current).length === 0) return
       void flush()
       event.preventDefault()
     }
@@ -404,22 +437,35 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   /** Edits made while the preview still draws the element from other code, kept until it draws it from the file's. */
   const held = React.useRef<{ source: string; patches: SiteEditPatch[] } | null>(null)
 
+  /** An edit to `target`, selected or not by now. False when it couldn't go in. */
+  const editElement = React.useCallback(
+    (target: SiteEditorSelection, patch: SiteEditPatch) => {
+      if (!target.saveable || !target.info?.editable || lockedRef.current) return false
+      // The element as the preview draws it now, if it's still selected.
+      const selectedNow = selectionRef.current?.source === target.source
+      const element = selectedNow ? selectionRef.current! : target
+      const file = filesRef.current[element.file]
+      if (!file) return false
+      setSaveError(null)
+      // Its stamp names a line of other code, so the edit waits for the preview rather than land somewhere else.
+      if (!canEditAt(file, element.version)) {
+        if (!selectedNow) return false
+        held.current = { source: element.source, patches: [...(held.current?.source === element.source ? held.current.patches : []), patch] }
+        return true
+      }
+      setFile(element.file, addSiteEdit(file, { ...patch, source: element.source }))
+      scheduleSave()
+      return true
+    },
+    [scheduleSave, setFile]
+  )
+
   const updateSelected = React.useCallback(
     (patch: SiteEditPatch) => {
       const target = selectionRef.current
-      if (!target?.saveable || !target.info?.editable || lockedRef.current) return
-      const file = filesRef.current[target.file]
-      if (!file) return
-      setSaveError(null)
-      // Its stamp names a line of other code, so the edit waits for the preview rather than land somewhere else.
-      if (!canEditAt(file, target.version)) {
-        held.current = { source: target.source, patches: [...(held.current?.source === target.source ? held.current.patches : []), patch] }
-        return
-      }
-      setFile(target.file, addSiteEdit(file, { ...patch, source: target.source }))
-      scheduleSave()
+      if (target) editElement(target, patch)
     },
-    [scheduleSave, setFile]
+    [editElement]
   )
 
   // Once the preview draws the element from the file's code, what was held goes in.
@@ -436,16 +482,68 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   }, [fileMatches, scheduleSave, selected, selectedFile, setFile])
 
   /** A new image address for the selected image, or for a section's image. Only an https address is taken. */
-  const changeImage = React.useCallback(
+  const setImage = React.useCallback(
     async (image: { src?: string; alt?: string }) => {
       const target = selectionRef.current
       if (!target) return false
       const { isSiteImageSrc } = await import("@/lib/site-class-tokens")
       if (image.src !== undefined && !isSiteImageSrc(image.src)) return false
-      updateSelected(target.info?.componentName ? { image } : image)
-      return true
+      return editElement(target, target.info?.componentName ? { image } : image)
     },
-    [updateSelected]
+    [editElement]
+  )
+
+  /**
+   * Gets a new image for the selected image, or a section's, from the images route (an AI image costs a credit, given
+   * back if it fails) and puts it in like any other edit. This can take a minute, so the result goes to the element
+   * this started on, whatever's selected by then, and is refused if that file's code changed meanwhile. A generated
+   * image's description becomes its alt text, which the owner can change.
+   */
+  const changeImage = React.useCallback(
+    async (request: ImageRequest) => {
+      const target = selectionRef.current
+      if (!target?.saveable || !target.info?.editable || lockedRef.current || imageJobsRef.current[target.source]) return false
+      const { source, file: path } = target
+      const section = Boolean(target.info.componentName)
+      const { isSiteImageSrc } = await import("@/lib/site-class-tokens")
+      const current = imageSrcOf(target, filesRef.current[path]?.edits[source])
+      // Only a literal address can be replaced, and only an https one can be the source of a change.
+      if (current === undefined || (request.action === "transform" && !isSiteImageSrc(current))) return false
+
+      imageJobsRef.current = { ...imageJobsRef.current, [source]: request.action }
+      setImageJobs(imageJobsRef.current)
+      setImageErrors(({ [source]: _cleared, ...others }) => others)
+      const finish = () => {
+        const { [source]: _done, ...others } = imageJobsRef.current
+        imageJobsRef.current = others
+        setImageJobs(others)
+      }
+      try {
+        // An edit still waiting would change the file's code while the image is made, and so refuse it.
+        await flush()
+        const startedOn = filesRef.current[path]?.base
+        if (startedOn === undefined) throw new Error(tSite("imageChanged"))
+        const response = await fetch(`/api/projects/${projectId}/images`, imageRequestInit(request, current))
+        const body = await response.json().catch(() => null)
+        if (isUpgradeReason(body?.code)) openUpgrade(body.code)
+        if (!response.ok || typeof body?.url !== "string") throw new Error(typeof body?.error === "string" ? body.error : t("imageFailed"))
+        void refreshAccount()
+        if (!isSiteImageSrc(body.url)) throw new Error(t("imageFailed"))
+        // An element is known by its line, so in code that changed this could land on another one.
+        if (lockedRef.current || filesRef.current[path]?.base !== startedOn) throw new Error(tSite("imageChanged"))
+        const image = request.action === "generate" ? { src: body.url, alt: request.prompt } : { src: body.url }
+        if (!editElement(target, section ? { image } : image)) throw new Error(tSite("imageChanged"))
+        setImageResults((results) => ({ ...results, [source]: (results[source] ?? 0) + 1 }))
+        return true
+      } catch (cause) {
+        const message = cause instanceof TypeError ? t("network") : (cause as Error).message
+        setImageErrors((errors) => ({ ...errors, [source]: message }))
+        return false
+      } finally {
+        finish()
+      }
+    },
+    [editElement, flush, openUpgrade, projectId, refreshAccount, t, tSite]
   )
 
   const resetSelected = React.useCallback(() => {
@@ -528,6 +626,10 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
     /** Keys the editor's fields, so an undo or a file opened again shows the stored values, not old drafts. */
     revision,
     imageTools,
+    selectedImageJob: selection ? imageJobs[selection.source] : undefined,
+    selectedImageError: selection ? imageErrors[selection.source] : undefined,
+    /** Goes up each time the selection gets a new image, so its image fields show it rather than what was typed. */
+    selectedImageResult: selection ? (imageResults[selection.source] ?? 0) : 0,
     selectParentSignal,
     clearSelectionSignal,
     enter,
@@ -536,6 +638,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
     handleMoved,
     handleReady,
     updateSelected,
+    setImage,
     changeImage,
     resetSelected,
     reloadFile,

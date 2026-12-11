@@ -100,6 +100,13 @@ describe("SECTION_LIBRARY", () => {
     expect(read("pricing.tsx")).not.toMatch(/highlightLabel \?\?/)
   })
 
+  it("keeps ServiceList's name and price on one row at md and splits it 4 / 5 / 3 from lg", () => {
+    // In the markup's order: the name, the description (laid out last until lg), then the price.
+    expect(read("service-list.tsx")).toMatch(/md:col-span-8[\s\S]*md:order-last md:col-span-12[\s\S]*md:col-span-4/)
+    expect(read("service-list.tsx")).toMatch(/lg:col-span-4[\s\S]*lg:order-none lg:col-span-5[\s\S]*lg:col-span-3/)
+    expect(read("service-list.tsx")).not.toMatch(/md:col-span-[35]\b/)
+  })
+
   it("lets masonry photos keep their own shape", () => {
     const masonry = /variant === "masonry"[\s\S]*?<\/section>/.exec(read("gallery.tsx"))?.[0] ?? ""
     expect(masonry).toMatch(/columns-\d/)

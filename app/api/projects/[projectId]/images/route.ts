@@ -6,8 +6,9 @@ import { PlanLimitError, planLimitResponse, refundCredits, spendCredits } from "
 import { IMAGE_CREDITS } from "@/lib/plans"
 import { ImageKitError, UPLOADABLE_IMAGE_TYPES, generateImage, transformImage, uploadImage } from "@/lib/imagekit"
 import { errorResponse, serverT, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
+import { isWebPlatform } from "@/lib/projects"
 import { getCurrentUser } from "@/lib/session"
-import { mobileOnly } from "@/lib/web-projects/guard"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -22,8 +23,8 @@ function error(key: ErrorKey, status: number, values?: ErrorValues) {
 }
 
 /**
- * Makes an image for the person's app and answers with its url. Putting that url in
- * the screen's code is a normal edit, which saves through the files route.
+ * Makes an image for the person's app or website and answers with its url. Putting that url in
+ * the screen's or page's code is a normal edit, which saves through the files or site-files route.
  */
 export async function POST(request: Request, { params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await params
@@ -36,8 +37,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     .from(projects)
     .where(and(eq(projects.id, projectId), eq(projects.userId, user.id)))
   if (!project) return error("projectNotFound", 404)
-  const refused = await mobileOnly(project)
-  if (refused) return refused
+  // A website's image goes in its code the same way, through the site-files route, while websites are on.
+  if (isWebPlatform(project.platform) && !webProjectsEnabled()) return error("webNotYet", 409)
 
   try {
     if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {

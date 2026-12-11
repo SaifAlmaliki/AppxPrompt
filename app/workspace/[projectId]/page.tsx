@@ -86,6 +86,7 @@ export default async function WorkspacePage({
           messages={siteThread.map((message) => ({ ...message, plan: isSitePlan(message.plan) ? message.plan : null }))}
           pages={pageRows.map((row) => toProjectPage(row, codeByPath.get(pageFilePath(row)) ?? null))}
           files={files}
+          imageTools={isImageKitEnabled()}
           readOnly={role !== "owner"}
         />
       </div>

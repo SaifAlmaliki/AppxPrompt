@@ -973,6 +973,7 @@
         "saveProblems": {
           "busy": "The agent is working on the site. Your edit saves once it's done.",
           "changed": "This page changed since you started editing. Getting the latest version drops the changes you haven't saved.",
+          "imageChanged": "This part of your site changed while your image was being made. Please try again.",
           "rejectedKept": "Your changes are still here, but they aren't saved. Discarding them goes back to the saved version."
         },
         "fields": {
@@ -996,8 +997,10 @@
           "items": "Line up items",
           "justify": "Spread items"
         },
-        "imageHint": "An address starting with https://. Making and uploading images comes in a later update.",
+        "imageHint": "An address starting with https://.",
+        "imageToolsOff": "AI images aren't set up yet, so an image takes an address starting with https://.",
         "imageInvalid": "Use an address that starts with https://.",
+        "altRequired": "Describe the image for people who can't see it.",
         "default": "Default",
         "custom": "Custom",
         "none": "None",

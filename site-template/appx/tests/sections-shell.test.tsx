@@ -1,3 +1,4 @@
+import { Window as HappyWindow } from "happy-dom"
 import type { ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
@@ -64,6 +65,38 @@ describe("the heroes", () => {
   it("asks for HeroSplit's photo at its column's width", () => {
     expect(html(<HeroSplit {...heroProps} image={photo} />)).toContain(
       'sizes="(min-width: 72rem) 26rem, (min-width: 48rem) 36vw, 100vw"',
+    )
+  })
+
+  it("HeroSplit draws the accent slab only behind a real photo", () => {
+    /** The photo's column: the section's second child. */
+    const media = (node: ReactNode) => {
+      const doc = new HappyWindow().document
+      doc.body.innerHTML = html(node)
+      return doc.querySelector("section > div:nth-child(2)")!
+    }
+    const offset = ["me-3", "mb-3", "md:me-5", "md:mb-5"]
+    const classes = (el: { getAttribute(name: string): string | null }) => (el.getAttribute("class") ?? "").split(/\s+/)
+
+    const withPhoto = media(<HeroSplit {...heroProps} image={photo} />)
+    const slabs = [...withPhoto.querySelectorAll(".bg-accent")]
+    expect(slabs).toHaveLength(1)
+    expect(slabs[0].getAttribute("aria-hidden")).toBe("true")
+    expect(classes(slabs[0])).toEqual(expect.arrayContaining(["absolute", "-end-3", "-bottom-3", "md:-end-5", "md:-bottom-5"]))
+    expect(classes(withPhoto)).toEqual(expect.arrayContaining(offset))
+    expect(withPhoto.querySelector("img")).not.toBeNull()
+
+    // No photo, or the placeholder a build leaves when an image couldn't be made: flush in its column, no slab.
+    const placeholder = { ...photo, src: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E" }
+    for (const without of [media(<HeroSplit {...heroProps} />), media(<HeroSplit {...heroProps} image={placeholder} />)]) {
+      expect(without.querySelectorAll(".bg-accent")).toHaveLength(0)
+      expect(classes(without).filter((c) => offset.includes(c))).toEqual([])
+      expect(without.querySelector("img")).toBeNull()
+      expect(without.querySelector('[data-slot="image-placeholder"]')).not.toBeNull()
+    }
+    // The column still takes its side.
+    expect(classes(media(<HeroSplit {...heroProps} imageSide="start" />))).toEqual(
+      expect.arrayContaining(["md:col-span-5", "md:order-first"]),
     )
   })
 

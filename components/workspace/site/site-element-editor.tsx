@@ -25,6 +25,8 @@ import {
   SquareDashedMousePointerIcon,
   TextCursorInputIcon,
   TypeIcon,
+  UploadIcon,
+  WandSparklesIcon,
   XIcon,
   type LucideIcon,
 } from "lucide-react"
@@ -294,7 +296,139 @@ function ListFields({
   )
 }
 
+type ImageTool = "generate" | "transform"
+
+const IMAGE_TOOLS: { id: ImageTool; icon: LucideIcon }[] = [
+  { id: "generate", icon: SparklesIcon },
+  { id: "transform", icon: WandSparklesIcon },
+]
+
+function ImagePromptForm({
+  label,
+  placeholder,
+  submitLabel,
+  busy,
+  disabled,
+  onSubmit,
+}: {
+  label: string
+  placeholder: string
+  submitLabel: string
+  busy: boolean
+  disabled: boolean
+  onSubmit: (prompt: string) => Promise<boolean>
+}) {
+  const [prompt, setPrompt] = React.useState("")
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault()
+    const content = prompt.trim()
+    if (!content || busy || disabled) return
+    if (await onSubmit(content)) setPrompt("")
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-2">
+      <textarea
+        autoFocus
+        dir="auto"
+        aria-label={label}
+        value={prompt}
+        rows={3}
+        maxLength={500}
+        placeholder={placeholder}
+        disabled={disabled}
+        onChange={(event) => setPrompt(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault()
+            event.currentTarget.form?.requestSubmit()
+          }
+        }}
+        className={cn(inputClass, "h-auto w-full resize-none py-1.5 leading-relaxed")}
+      />
+      <Button
+        type="submit"
+        disabled={!prompt.trim() || busy || disabled}
+        className="h-8 w-full rounded-full bg-linear-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-xs text-white shadow-md shadow-violet-500/25 hover:opacity-95 disabled:from-muted disabled:to-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-none"
+      >
+        {busy ? <Spinner className="text-current" /> : <SparklesIcon />}
+        {submitLabel}
+      </Button>
+    </form>
+  )
+}
+
+/** The AI's image tools and an upload, for an image whose address is written in the code. */
+function ImageTools({ editor, src, disabled }: { editor: SiteInlineEditor; src: string; disabled: boolean }) {
+  const t = useTranslations("elementEditor.image")
+  const { selectedImageJob: job, selectedImageError: imageError, changeImage } = editor
+  const [tool, setTool] = React.useState<ImageTool | null>(null)
+  const fileInput = React.useRef<HTMLInputElement>(null)
+  const busy = Boolean(job)
+  return (
+    <div className="space-y-2">
+      {job && <Note tone="status">{t(`progress.${job}`)}</Note>}
+      {imageError && (
+        <p role="alert" dir="auto" className="rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] leading-snug text-red-800">
+          {imageError}
+        </p>
+      )}
+      <div className="space-y-1">
+        {IMAGE_TOOLS.map(({ id, icon: Icon }) => (
+          <div key={id}>
+            <button
+              type="button"
+              aria-expanded={tool === id}
+              // A placeholder or an address that isn't https can only be replaced.
+              disabled={disabled || (id === "transform" && !isSiteImageSrc(src))}
+              onClick={() => setTool((open) => (open === id ? null : id))}
+              className={cn(
+                "flex h-8 w-full items-center gap-2 rounded-lg border border-border/70 bg-white px-2.5 text-xs font-medium transition-colors hover:border-violet-300 hover:text-violet-700 disabled:opacity-60",
+                tool === id && "border-violet-300 bg-violet-500/5 text-violet-700"
+              )}
+            >
+              <Icon className="size-3.5 shrink-0 text-violet-600" />
+              {t(`tools.${id}`)}
+            </button>
+            {tool === id && (
+              <div className="mt-1 mb-2 rounded-xl border border-border/60 bg-neutral-50/70 p-2">
+                <ImagePromptForm
+                  label={t(id === "generate" ? "describeGenerate" : "describeTransform")}
+                  placeholder={t(id === "generate" ? "generatePlaceholder" : "transformPlaceholder")}
+                  submitLabel={t(id === "generate" ? "generate" : "apply")}
+                  busy={busy}
+                  disabled={disabled}
+                  onSubmit={(prompt) => changeImage({ action: id, prompt })}
+                />
+              </div>
+            )}
+          </div>
+        ))}
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/gif"
+          aria-label={t("chooseFile")}
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ""
+            if (file) void changeImage({ action: "upload", file })
+          }}
+        />
+        <Button type="button" variant="outline" disabled={disabled || busy} onClick={() => fileInput.current?.click()} className="h-8 w-full rounded-full text-xs">
+          {job === "upload" ? <Spinner /> : <UploadIcon />}
+          {t("upload")}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/** An image's address and its alt text, which can't be left empty, and with image tools the AI's and an upload. */
 function ImageFields({
+  editor,
   idPrefix,
   src,
   alt,
@@ -302,6 +436,7 @@ function ImageFields({
   onSrc,
   onAlt,
 }: {
+  editor: SiteInlineEditor
   idPrefix: string
   src: string | undefined
   alt: string | undefined
@@ -313,17 +448,24 @@ function ImageFields({
   const [draft, setDraft] = React.useState(src ?? "")
   const [altDraft, setAltDraft] = React.useState(alt ?? "")
   const invalid = draft !== "" && draft !== src && !isSiteImageSrc(draft)
+  const altMissing = altDraft.trim() === ""
+  // While an image is on its way, a typed one would be replaced by it.
+  const locked = disabled || Boolean(editor.selectedImageJob)
   return (
     <div className="space-y-2">
       {src !== undefined && (
-        <FieldRow label={t("fields.imageSrc")} id={`${idPrefix}-src`} note={invalid ? t("imageInvalid") : t("imageHint")}>
+        <FieldRow
+          label={t("fields.imageSrc")}
+          id={`${idPrefix}-src`}
+          note={invalid ? t("imageInvalid") : editor.imageTools ? t("imageHint") : t("imageToolsOff")}
+        >
           <input
             id={`${idPrefix}-src`}
             type="url"
             dir="ltr"
             spellCheck={false}
             value={draft}
-            disabled={disabled}
+            disabled={locked}
             aria-invalid={invalid}
             onChange={(event) => {
               setDraft(event.target.value)
@@ -334,21 +476,25 @@ function ImageFields({
         </FieldRow>
       )}
       {alt !== undefined && (
-        <FieldRow label={t("fields.imageAlt")} id={`${idPrefix}-alt`}>
+        <FieldRow label={t("fields.imageAlt")} id={`${idPrefix}-alt`} note={altMissing && t("altRequired")}>
           <input
             id={`${idPrefix}-alt`}
             type="text"
             dir="auto"
+            required
             value={altDraft}
-            disabled={disabled}
+            disabled={locked}
+            aria-invalid={altMissing}
             onChange={(event) => {
               setAltDraft(event.target.value)
-              onAlt(event.target.value)
+              // Every image here says what it shows, so an empty one is never saved.
+              if (event.target.value.trim() !== "") onAlt(event.target.value)
             }}
-            className={inputClass}
+            className={cn(inputClass, altMissing && "border-red-300")}
           />
         </FieldRow>
       )}
+      {src !== undefined && editor.imageTools && <ImageTools editor={editor} src={src} disabled={disabled} />}
     </div>
   )
 }
@@ -767,11 +913,13 @@ export function SiteElementEditor({
 
             {fields.includes("image") && (
               <ImageFields
+                key={editor.selectedImageResult}
+                editor={editor}
                 idPrefix={`${baseId}-image`}
                 src={selectedEdit?.src ?? info.src}
                 alt={selectedEdit?.alt ?? info.alt}
                 disabled={disabled}
-                onSrc={(src) => editor.changeImage({ src })}
+                onSrc={(src) => editor.setImage({ src })}
                 onAlt={(alt) => editor.updateSelected({ alt })}
               />
             )}
@@ -789,11 +937,13 @@ export function SiteElementEditor({
 
             {(imageSrc || imageAlt) && (
               <ImageFields
+                key={editor.selectedImageResult}
+                editor={editor}
                 idPrefix={`${baseId}-prop-image`}
                 src={imageSrc ? (selectedEdit?.image?.src ?? imageSrc.value) : undefined}
                 alt={imageAlt ? (selectedEdit?.image?.alt ?? imageAlt.value) : undefined}
                 disabled={disabled}
-                onSrc={(src) => editor.changeImage({ src })}
+                onSrc={(src) => editor.setImage({ src })}
                 onAlt={(alt) => editor.updateSelected({ image: { alt } })}
               />
             )}

@@ -1,3 +1,4 @@
+import { Window as HappyWindow } from "happy-dom"
 import { HeartPulseIcon, TimerIcon } from "lucide-react"
 import type { ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
@@ -12,6 +13,14 @@ import { Team } from "@/components/sections/team"
 import { Testimonials } from "@/components/sections/testimonials"
 
 const html = (node: ReactNode) => renderToStaticMarkup(node)
+/** The markup as a document, to find an element and read its classes. */
+const parse = (markup: string) => {
+  const doc = new HappyWindow().document
+  doc.body.innerHTML = markup
+  return doc
+}
+const classList = (el: { getAttribute(name: string): string | null }) =>
+  (el.getAttribute("class") ?? "").split(/\s+/).filter(Boolean)
 const count = (text: string, part: string) => text.split(part).length - 1
 /** How many `<tag` elements the markup opens (so `li` doesn't count an SVG's `<line>`). */
 const tags = (markup: string, tag: string) => markup.match(new RegExp(`<${tag}\\b`, "g"))?.length ?? 0
@@ -115,6 +124,20 @@ describe("ServiceList", () => {
     expect(meta.text).toBe("£75 60 min")
     expect(meta.tag).not.toMatch(/\b(?:md:|lg:)?(?:inline-)?(?:flex|grid)\b/)
   })
+
+  it("puts the name and price on one row at md, the description beneath, and the 4 / 5 / 3 split from lg", () => {
+    const row = parse(html(<ServiceList title="Treatments" services={services} />)).querySelector("ul > li")!
+    const [name, description, price] = [...row.children].map(classList)
+    expect(classList(row)).toEqual(expect.arrayContaining(["md:grid-cols-12"]))
+    expect(name).toEqual(expect.arrayContaining(["min-w-0", "md:col-span-8", "lg:col-span-4"]))
+    expect(price).toEqual(expect.arrayContaining(["min-w-0", "md:col-span-4", "md:text-end", "lg:col-span-3"]))
+    // Between the two in the markup, so it's read in that order; laid out after the price until lg.
+    expect(description).toEqual(
+      expect.arrayContaining(["min-w-0", "md:col-span-12", "md:order-last", "lg:col-span-5", "lg:order-none"]),
+    )
+    for (const cell of [name, description, price]) expect(cell.filter((c) => /^md:col-span-(?:3|5)$/.test(c))).toEqual([])
+    expect(row.children[1].textContent).toBe("A full first look.")
+  })
 })
 
 describe("Testimonials", () => {
@@ -191,6 +214,12 @@ describe("Pricing", () => {
     expect(out).not.toMatch(/\b(?:sm|md):grid-cols-12\b/)
     expect(out).not.toMatch(/\b(?:sm|md):col-span-(?:[3-9]|1[0-2])\b/)
     for (const span of ["lg:col-span-4", "lg:col-span-5", "lg:col-span-3"]) expect(out).toContain(span)
+  })
+
+  it("Pricing's button can't overflow its column at md", () => {
+    const long = { ...tier, cta: { label: "Book a full assessment and treatment plan today", href: "/book?plan=standard" } }
+    const cta = classList(parse(html(<Pricing title="Prices" tiers={[long]} />)).querySelector('a[href="/book?plan=standard"]')!)
+    expect(cta).toEqual(expect.arrayContaining(["w-full", "whitespace-normal", "md:w-auto", "md:max-w-full", "lg:max-w-full"]))
   })
 
   it("lists tiers and their features, with a link each and the note", () => {
