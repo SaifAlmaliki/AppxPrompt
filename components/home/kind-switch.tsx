@@ -1,5 +1,6 @@
 "use client"
 
+import * as React from "react"
 import { Radio } from "@base-ui/react/radio"
 import { RadioGroup } from "@base-ui/react/radio-group"
 import { GlobeIcon, SmartphoneIcon } from "lucide-react"
@@ -7,9 +8,21 @@ import { GlobeIcon, SmartphoneIcon } from "lucide-react"
 import type { ComposerKind } from "@/lib/home-data"
 import { cn } from "@/lib/utils"
 
+const OPTIONS = [
+  { kind: "app", Icon: SmartphoneIcon },
+  { kind: "web", Icon: GlobeIcon },
+] as const
+
+/** Home chooses the first option and End the last, in either direction. Base UI turns these keys off. */
+export function kindForEdgeKey(key: string): ComposerKind | null {
+  if (key === "Home") return OPTIONS[0].kind
+  if (key === "End") return OPTIONS[OPTIONS.length - 1].kind
+  return null
+}
+
 /**
- * Mobile app or Website, as a segmented radio group: Tab reaches the chosen one, and the arrow keys move and
- * choose (flipped in right-to-left pages).
+ * Mobile app or Website, as a segmented radio group: Tab reaches the chosen one, the arrow keys move and
+ * choose (flipped in right-to-left pages), and Home and End jump to the ends.
  */
 export function KindSwitch({
   value,
@@ -26,20 +39,25 @@ export function KindSwitch({
   disabled?: boolean
   className?: string
 }) {
-  const options = [
-    { kind: "app", Icon: SmartphoneIcon },
-    { kind: "web", Icon: GlobeIcon },
-  ] as const
+  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    const next = kindForEdgeKey(event.key)
+    if (!next || disabled) return
+    event.preventDefault()
+    onValueChange(next)
+    const index = OPTIONS.findIndex((option) => option.kind === next)
+    event.currentTarget.querySelectorAll<HTMLElement>("[role=radio]")[index]?.focus()
+  }
 
   return (
     <RadioGroup
       aria-label={label}
       value={value}
       onValueChange={(next) => onValueChange(next as ComposerKind)}
+      onKeyDown={handleKeyDown}
       disabled={disabled}
       className={cn("inline-flex shrink-0 items-center gap-0.5 rounded-full bg-muted/70 p-0.5", className)}
     >
-      {options.map(({ kind, Icon }) => (
+      {OPTIONS.map(({ kind, Icon }) => (
         <Radio.Root
           key={kind}
           value={kind}

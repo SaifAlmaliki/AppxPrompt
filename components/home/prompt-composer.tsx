@@ -22,6 +22,7 @@ import {
   kindOfPlatform,
   listenComposerKind,
   readUsePromptDetail,
+  sendComposerBusy,
   sendComposerKind,
   USE_PROMPT_EVENT,
   type ComposerKind,
@@ -226,7 +227,9 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
     sendComposerKind(window, kind, "composer")
   }, [kind, webProjects])
 
+  // While a project is being created its type is fixed, so a change from the section is ignored.
   const onKindFromTemplates = React.useEffectEvent((next: ComposerKind) => {
+    if (isSubmitting) return
     announcedKind.current = next
     chooseKind(next)
   })
@@ -234,6 +237,10 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
     if (!webProjects) return
     return listenComposerKind(window, "composer", (next) => onKindFromTemplates(next))
   }, [webProjects])
+
+  React.useEffect(() => {
+    if (webProjects) sendComposerBusy(window, isSubmitting)
+  }, [isSubmitting, webProjects])
 
   // Latest composer state, so a submit resumed after sign-in sees current values.
   const draftRef = React.useRef({ prompt, platform, files })

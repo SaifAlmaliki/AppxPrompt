@@ -13,11 +13,15 @@ import { PromptComposer } from "@/components/home/prompt-composer"
 import { TemplatesSection } from "@/components/home/templates-section"
 import { formats } from "@/i18n/formats"
 import en from "@/messages/en.json"
+import { kindForEdgeKey } from "@/components/home/kind-switch"
 import {
+  COMPOSER_BUSY_EVENT,
   COMPOSER_KIND_EVENT,
   composerView,
   kindOfPlatform,
+  listenComposerBusy,
   listenComposerKind,
+  sendComposerBusy,
   QUICK_PROMPTS,
   quickPromptsFor,
   readUsePromptDetail,
@@ -102,6 +106,25 @@ describe("website copy", () => {
     }
   })
 
+  // A page's description runs from its name to the next semicolon.
+  function pageClause(prompt: string, page: string, locale: Locale) {
+    const start = prompt.indexOf(page + (locale === "en" ? "," : "،"))
+    expect(start, page).toBeGreaterThanOrEqual(0)
+    const end = prompt.slice(start).search(locale === "en" ? /;|\. / : /؛|\. /)
+    return prompt.slice(start, end < 0 ? undefined : start + end)
+  }
+
+  it.each(LOCALES)("%s listings, featured homes and timetables come from the owner", (locale) => {
+    const messages = messagesOf(locale)
+    const fromOwner = locale === "en" ? /I'll give you|ask me/ : /سأعطيك|تسألني/
+    const realEstate = messages.templates.web["real-estate"]
+    const fitness = messages.templates.web["fitness-studio"]
+    const [home, listings, , about] = realEstate.pages as string[]
+    for (const page of [home, listings, about]) expect(pageClause(realEstate.prompt, page, locale)).toMatch(fromOwner)
+    const [fitnessHome, timetable] = fitness.pages as string[]
+    for (const page of [fitnessHome, timetable]) expect(pageClause(fitness.prompt, page, locale)).toMatch(fromOwner)
+  })
+
   it.each(LOCALES)("%s website prompts never plan visitor accounts", (locale) => {
     const messages = messagesOf(locale)
     const prompts = [
@@ -132,11 +155,16 @@ describe("website copy", () => {
 describe("the use-prompt event", () => {
   it("reads both detail shapes", () => {
     expect(readUsePromptDetail("A recipe app")).toEqual({ prompt: "A recipe app" })
-    expect(readUsePromptDetail({ prompt: "A clinic site", platform: "web" })).toEqual({
+    expect(readUsePromptDetail({ prompt: "A clinic site", platform: "web" }, { webEnabled: true })).toEqual({
       prompt: "A clinic site",
       platform: "web",
     })
     expect(readUsePromptDetail({ prompt: "x", platform: "web" }, { webEnabled: false })).toEqual({ prompt: "x" })
+  })
+
+  it("keeps a website platform only when websites are said to be on", () => {
+    expect(readUsePromptDetail({ prompt: "x", platform: "web" })).toEqual({ prompt: "x" })
+    expect(readUsePromptDetail({ prompt: "x", platform: "android" })).toEqual({ prompt: "x", platform: "android" })
   })
 
   it("drops what isn't a prompt or a known platform", () => {
@@ -181,6 +209,29 @@ describe("the composer-kind event", () => {
     target.dispatchEvent(new CustomEvent(COMPOSER_KIND_EVENT, { detail: "web" }))
     target.dispatchEvent(new CustomEvent(COMPOSER_KIND_EVENT, { detail: { kind: "desktop", source: "composer" } }))
     expect(heard).toEqual([])
+  })
+})
+
+describe("the composer-busy event", () => {
+  it("tells the section when the composer starts and stops creating a project", () => {
+    const target = new EventTarget()
+    const heard: boolean[] = []
+    const stop = listenComposerBusy(target, (busy) => heard.push(busy))
+    sendComposerBusy(target, true)
+    sendComposerBusy(target, false)
+    target.dispatchEvent(new CustomEvent(COMPOSER_BUSY_EVENT, { detail: { busy: "yes" } }))
+    target.dispatchEvent(new CustomEvent(COMPOSER_BUSY_EVENT, { detail: null }))
+    stop()
+    sendComposerBusy(target, true)
+    expect(heard).toEqual([true, false])
+  })
+})
+
+describe("the type switch's keys", () => {
+  it("jumps to the first option on Home and the last on End", () => {
+    expect(kindForEdgeKey("Home")).toBe("app")
+    expect(kindForEdgeKey("End")).toBe("web")
+    for (const key of ["ArrowLeft", "ArrowRight", "Enter", " ", "Tab"]) expect(kindForEdgeKey(key)).toBeNull()
   })
 })
 

@@ -295,7 +295,7 @@
           "Book a class",
           "Admin"
         ],
-        "prompt": "A website for a boutique fitness studio. Pages: Home, with a bold hero, the kinds of classes we run (HIIT, strength, spin, yoga), and a button to book a class; Timetable, the week's classes by day, with time, length, and level; Memberships, drop-in, class packs, and monthly plans side by side, with the prices I'll give you; Book a class, where a visitor picks a class from the timetable and a date, and leaves their name, email, and phone; and Admin, a page only I use to see the class bookings that come in. Bold, high-energy feel: heavy headlines, hard shadows, and a loud accent colour."
+        "prompt": "A website for a boutique fitness studio. Pages: Home, with a bold hero, the kinds of classes we run, which you ask me about (such as HIIT, strength, spin, or yoga), and a button to book a class; Timetable, the weekly timetable I'll give you, with each class's day, time, length, and level; Memberships, drop-in, class packs, and monthly plans side by side, with the prices I'll give you; Book a class, where a visitor picks a class from the timetable and a date, and leaves their name, email, and phone; and Admin, a page only I use to see the class bookings that come in. Bold, high-energy feel: heavy headlines, hard shadows, and a loud accent colour."
       },
       "real-estate": {
         "name": "Real estate agency",
@@ -308,7 +308,7 @@
           "About",
           "Contact"
         ],
-        "prompt": "A website for a local real estate agency. Pages: Home, with a large property photo, a short promise to buyers and sellers, a few featured homes, and a button to book a valuation; Listings, homes for sale and to rent as cards with a photo, price, area, bedrooms, and bathrooms, filters by type and price, and an enquiry form for each home; Sell with us, how we sell a home, our fees as I'll give them, and a free valuation request form with the property's address and the visitor's details; About, the agency's story and the areas we cover, with a section for our agents that you ask me about; and Contact, our office details as I'll give them and a message form. Modern, confident feel with an editorial layout, generous margins, and large photography."
+        "prompt": "A website for a local real estate agency. Pages: Home, with a large property photo, a short promise to buyers and sellers, a few featured homes chosen from the listings I'll give you, and a button to book a valuation; Listings, the homes for sale and to rent that I'll give you, each with its own price, area, bedrooms, and bathrooms, shown as cards with a photo, with filters by type and price and an enquiry form for each home; Sell with us, how we sell a home, our fees as I'll give them, and a free valuation request form with the property's address and the visitor's details; About, the agency's story, with the areas we cover and our agents, which you ask me about; and Contact, our office details as I'll give them and a message form. Modern, confident feel with an editorial layout, generous margins, and large photography."
       },
       "photographer": {
         "name": "Photography portfolio",

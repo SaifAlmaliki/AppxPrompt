@@ -6,6 +6,7 @@ import { ArrowUpRightIcon } from "lucide-react"
 
 import { KindSwitch } from "@/components/home/kind-switch"
 import {
+  listenComposerBusy,
   listenComposerKind,
   sendComposerKind,
   TEMPLATES,
@@ -18,11 +19,17 @@ import {
 export function TemplatesSection({ webProjects }: { webProjects: boolean }) {
   const t = useTranslations("templates")
   const [kind, setKind] = React.useState<ComposerKind>("app")
+  const [composerBusy, setComposerBusy] = React.useState(false)
 
-  // The section shows the type the composer is making.
+  // The section shows the type the composer is making, and holds it while the composer creates a project.
   React.useEffect(() => {
     if (!webProjects) return
-    return listenComposerKind(window, "templates", setKind)
+    const stopKind = listenComposerKind(window, "templates", setKind)
+    const stopBusy = listenComposerBusy(window, setComposerBusy)
+    return () => {
+      stopKind()
+      stopBusy()
+    }
   }, [webProjects])
 
   function chooseKind(next: ComposerKind) {
@@ -50,6 +57,7 @@ export function TemplatesSection({ webProjects }: { webProjects: boolean }) {
             onValueChange={chooseKind}
             label={t("kind.label")}
             labels={{ app: t("kind.app"), web: t("kind.web") }}
+            disabled={composerBusy}
             className="self-start sm:self-auto"
           />
         </div>

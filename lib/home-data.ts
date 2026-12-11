@@ -8,10 +8,10 @@ export const USE_PROMPT_EVENT = "appxprompt:use-prompt"
 
 export type UsePromptDetail = string | { prompt: string; platform?: ProjectPlatform }
 
-/** A use-prompt event's detail as the composer reads it; the platform is dropped while websites are off. */
+/** A use-prompt event's detail as the composer reads it; a website platform is kept only when websites are on. */
 export function readUsePromptDetail(
   detail: unknown,
-  { webEnabled = true }: { webEnabled?: boolean } = {}
+  { webEnabled = false }: { webEnabled?: boolean } = {}
 ): { prompt: string; platform?: ProjectPlatform } | null {
   if (typeof detail === "string") return { prompt: detail }
   if (typeof detail !== "object" || detail === null) return null
@@ -48,6 +48,22 @@ export function listenComposerKind(
   }
   target.addEventListener(COMPOSER_KIND_EVENT, listener)
   return () => target.removeEventListener(COMPOSER_KIND_EVENT, listener)
+}
+
+/** Sent by the composer while it's creating a project, so the templates section holds its type still. */
+export const COMPOSER_BUSY_EVENT = "appxprompt:composer-busy"
+
+export function sendComposerBusy(target: EventTarget, busy: boolean) {
+  target.dispatchEvent(new CustomEvent(COMPOSER_BUSY_EVENT, { detail: { busy } }))
+}
+
+export function listenComposerBusy(target: EventTarget, onBusy: (busy: boolean) => void): () => void {
+  const listener = (event: Event) => {
+    const detail = (event as CustomEvent<unknown>).detail as { busy?: unknown } | null
+    if (typeof detail === "object" && detail !== null && typeof detail.busy === "boolean") onBusy(detail.busy)
+  }
+  target.addEventListener(COMPOSER_BUSY_EVENT, listener)
+  return () => target.removeEventListener(COMPOSER_BUSY_EVENT, listener)
 }
 
 export const TEMPLATES = [
