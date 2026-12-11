@@ -262,6 +262,7 @@ describe("readInspectorMessage", () => {
     ["a source with <", selected({ source: "app/<a>.tsx:1:div" })],
     ["a source with ..", selected({ source: "app/../lib/secret.tsx:1:div" })],
     ["a source with .", selected({ source: "app/./page.tsx:1:div" })],
+    ["a source with .. after a stamp-like part", selected({ source: "app/a.tsx:1:x/../b.tsx:2:div" })],
     ["a source with //", selected({ source: "app//page.tsx:1:div" })],
     ["a source with \\", selected({ source: "app\\..\\page.tsx:1:div" })],
     ["a source with trailing text", selected({ source: "app/page.tsx:1:div x" })],

@@ -108,7 +108,8 @@ function readPath(value: unknown): string | null {
 /** A stamp's shape, with a file path that has no `.`, `..` or empty segment. It says nothing about who owns the file. */
 function readSource(value: unknown): string | null {
   if (typeof value !== "string" || value.length > MAX_STRING || !SOURCE.test(value)) return null
-  const file = value.slice(0, value.indexOf(".tsx:") + 4)
+  // The tag holds no ":", so the last ".tsx:" ends the file.
+  const file = value.slice(0, value.lastIndexOf(".tsx:") + 4)
   if (file.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) return null
   return value
 }
