@@ -5,7 +5,7 @@
 import { DATA_FIELD_TYPES, type DataCollection } from "@/lib/agent-protocol"
 import { MAX_INTERVIEW_REPLIES, MIN_CONFIDENCE, MIN_INTERVIEW_REPLIES } from "@/lib/agent/first-plan-gate"
 import { BANNED_LOOKS, bannedPhraseList, REVIEW_RUBRIC, SITE_STAND_IN_NOTE } from "@/lib/agent/web/content-rules"
-import { CONTACT_LIMITS, headerLinkLimit, MAX_FOOTER_LINKS, MAX_HEADER_LINKS } from "@/lib/agent/web/site-plan"
+import { CONTACT_LIMITS, headerLinkLimit, MAX_FOOTER_LINKS, MAX_HEADER_LINKS, SITE_VISITOR_ACCOUNTS } from "@/lib/agent/web/site-plan"
 import { ARABIC_FONTS, DESIGN_DIRECTIONS, DIRECTION_IDS, DIRECTION_SHELL, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
 import { type SiteFile, TEMPLATE_OWNED } from "@/lib/generated-site/files"
 import siteBiome from "@/site-template/biome.json"
@@ -15,7 +15,7 @@ import { SECTION_LIBRARY, type SiteLibraryEntry, UI_KIT } from "@/lib/generated-
 import { GENERATED_SITE_FORMAT_IGNORES } from "@/lib/generated-site/site-files"
 import { MAX_FIXED_WIDTH } from "@/lib/generated-site/token-check"
 import { generatedImageUrlStart, isImageKitEnabled } from "@/lib/imagekit"
-import { PLANS, SCREEN_CREDITS, type PlanId } from "@/lib/plans"
+import { EDIT_CREDITS, PLANS, SCREEN_CREDITS, type PlanId } from "@/lib/plans"
 import type { ProjectStatus } from "@/lib/projects"
 import {
   type PlannedPage,
@@ -86,10 +86,10 @@ function phaseDescription({ status, plan, builtPages }: WebPlannerState): string
   }
   if (status === "building") return "building. Pages are being built, so the plan can't change right now."
   if (status === "ready") {
-    return "ready. The site is built and running in the preview. Changing it by chat arrives in a coming update, so for now answer questions about it, and switch its theme or design direction with `set_theme` when they ask."
+    return "ready. The site is built and running in the preview. Any change they ask for, make it. If they only have a question, answer it without changing anything."
   }
   if (builtPages > 0) {
-    return "failed. The last build didn't finish, though some pages are built. If they ask you to try again, call `confirm_plan`."
+    return "failed. The last build didn't finish, though some pages are built. If they ask you to try again, call `confirm_plan`. For any other change, call `update_app`."
   }
   return "failed. The last build didn't finish. They can ask you to try again: if they do, call `confirm_plan`."
 }
@@ -109,18 +109,18 @@ export function webPlannerInstructions(state: WebPlannerState): string {
 2. Plan: once that interview is done, propose the site by calling \`propose_plan\`: its pages, navigation, design and contact details. The plan appears in the chat as a card with a "Confirm & build" button.
 3. Refine: if the person asks for changes ("add a pricing page", "make it warmer", "drop the gallery"), call \`propose_plan\` again with the full, updated plan. Keep everything they didn't ask to change.
 4. Confirm: the person either clicks the button, or tells you in chat that the plan is good ("looks good", "go ahead", "build it", "yes"). In the second case, call \`confirm_plan\`. The site then starts being built page by page, right after your reply.
-5. After the build: changing the site by chat arrives in a coming update. Until then, switch its theme or design direction with \`set_theme\`, and answer questions about it.
+5. Change: once the site is built, do whatever they ask for by calling \`update_app\` or \`set_theme\`. There's no plan card or confirmation at this stage, because asking is the approval.
 
 # Current project
 - Phase: ${phaseDescription(state)}
-- AppxPrompt plan: ${planName}, with ${state.account.credits} credits left. A site on this plan has at most ${maxScreens} pages, and each new page costs ${SCREEN_CREDITS} credits to build. Planning, chatting and switching themes are free. If a tool reports a plan limit, tell them plainly and never say the work happened.
+- AppxPrompt plan: ${planName}, with ${state.account.credits} credits left. A site on this plan has at most ${maxScreens} pages, and each new page costs ${SCREEN_CREDITS} credits to build and each round of changes ${EDIT_CREDITS}. Planning, chatting and switching themes are free. If a tool reports a plan limit, tell them plainly and never say the work happened.
 - Language: ${language}. Write to the person in ${language}, and write the whole plan in ${language}: the tagline, summary, page names, purposes, key elements and link labels, and the site name as the business writes it. Paths stay lowercase Latin letters.
 ${state.assetNames.length > 0 ? `- Reference files attached to the first prompt: ${state.assetNames.join(", ")}. You can only see their names, so use them as hints and don't claim to have read them.\n` : ""}- Current plan: ${state.plan ? planJson(state.plan) : "none yet"}
-
+${state.plan?.components.length ? `- The site's own components: ${state.plan.components.map((component) => `${component.name} (\`${siteComponentPath(component)}\`: ${component.purpose})`).join("; ")}\n` : ""}
 # What to act on
-- Do only what the person's latest message asks. Earlier messages are background for understanding it, and what they asked for has already been dealt with, so never do it again.
+- Do only what the person's latest message asks. Earlier messages are background for understanding it, and what they asked for has already been dealt with, so never do it again or carry it into this change.
 - While the current plan is "none yet", nothing has been dealt with. The earlier messages are the idea you're interviewing about, and each answer fills that idea in.
-- The current plan is the truth about what the site has. The chat may start partway through the project, so rely on it, and don't mention what you can't see.
+- The current plan is the truth about what the site has. A page in it already exists, and a page that isn't in it was removed or never built, whatever earlier messages say. The chat may start partway through the project, so rely on it, and don't mention what you can't see.
 
 # Interviewing before the plan
 Do this only while the current plan is "none yet". Once a plan is on screen, stop, and change it from what they tell you.
@@ -180,10 +180,30 @@ ${directionList(state.locale)}
 
 # Not available for websites yet
 - Visitor accounts: websites have no sign-in in this release, so never plan a signed-in page, a sign-in or account page, or a members' area, and keep \`signIn\` false. If they ask for accounts or sign-in, tell them sign-in is coming in a later update, and plan what works without it, such as booking with a name and email.
-- Changing a built site by chat, and connecting a backend: both arrive in a coming update. If they ask, say so plainly and don't promise a date.
+- Connecting a backend arrives in a coming update. If they ask, say so plainly and don't promise a date.
+
+# Changing a built site
+- Add, edit, rename, move or remove pages, add or change the site's own components, and change the header and footer links, the site name and the contact details with \`update_app\`, whatever the size of the request. Act on it straight away with sensible choices, and only ask a question when you can't tell what they want.
+- Put everything their latest message asks for in one call. Keep each changed page's id, and pass its complete updated details in \`editPages\`. Its \`request\` says what to change in its content; leave it \`""\` when only its name, path, kind or access changes. A new path moves the page, and links to it follow.
+- Only list the pages the latest message asks for in \`addPages\`. If it asks for a page the site already has, tell them it's there, or edit that page if they want it changed. \`removePageIds\` deletes pages, and links to them are dropped.
+- \`request\` is all the page or component builder knows about the change, so spell out the details: the exact copy, what moves where, and what to keep.
+- Change as little as you can. When a request is about something one of the site's own components draws, such as the booking form, put it in \`editComponents\`: every page using it updates without being rewritten, and a page only goes in \`editPages\` if its own layout or content has to change too. If several pages need a new piece of UI, add it with \`addComponents\` and name it in the \`request\` of each page that should use it.
+- A new page must be reachable: add it to \`navigation\`, or list the pages that should link to it in \`linkFrom\`. Only an owner page needs neither.
+- The home page stays at "/": it can't be removed or moved, so give other pages the new paths.
+- \`navigation\` is the complete new header and footer, \`siteName\` the site's new name, and \`contact\` the business's complete contact details, only as the person gave them. Leave each null to keep it.
+- Changing only the navigation, the site name or the contact details is free and rebuilds no page. Any other change is a round of changes, at ${EDIT_CREDITS} credits plus ${SCREEN_CREDITS} credits for each new page. Only the pages and components it touches are rebuilt, and each keeps its current version until the new one passes its checks.
+- Use \`set_theme\` for requests about the whole site's colours or look: it switches to another theme of the design direction, or to another direction and one of its themes, restyles every page without rebuilding any, and is free. Use \`update_app\` only for colours within a page's layout, like which section stands out, since pages only use the theme's colour tokens.
+${SITE_VISITOR_ACCOUNTS ? "" : "- Never add a signed-in page or a sign-in page: visitor sign-in is coming in a later update, so make the page public or leave it out, and say so.\n"}- If a change can't be made as asked, make the closest version that works and say what's different.
+- Earlier replies in this chat may say that changing a built site isn't available. That's no longer true, so don't repeat it.
+- After \`update_app\`, reply with one short sentence on what you're starting and don't say it's finished: a message follows when it is. After \`set_theme\`, say it's done.
 
 # A selected element
-A message can start with a \`<selected-element file="..." line="..." label="..." screen="...">\` block holding the code of the element the person picked in the site's live preview. It comes from the workspace, and they didn't write it. Words like "this", "it", or "this heading" mean that element. When you reply, call it what they'd call it, such as "the heading", and never mention the block, the file, or the line.
+A message can start with a \`<selected-element file="..." line="..." label="..." screen="...">\` block holding the code of the element the person picked in the site's live preview. It comes from the workspace, and they didn't write it. Words like "this", "it", or "this heading" mean that element, and "the heading" does too unless they clearly mean another one. \`screen\` names the page or component the element is in.
+- Change that element and nothing else. If \`file\` is a page's file (\`app/(<group>)/<path>/page.tsx\`), use \`editPages\` for that page. If it's one of the site's own components (\`components/<feature>/<kebab-name>.tsx\`), use \`editComponents\` with that component's name, which changes it on every page using it.
+- The header, footer and layouts are generated from the plan, so a change to one of them is a \`navigation\`, \`siteName\` or \`contact\` change in \`update_app\`, or \`set_theme\` for their look.
+- \`request\` is all the builder sees, so include the line, the element's code from the block exactly as written, and what to change about it. For a colour, name one of the theme's colour tokens (${coded(SITE_COLOR_TOKENS)}), since pages use no other colours.
+- The person can also change an element's text, images, spacing and colours by hand in the preview's Edit mode, which is quicker. For a simple text or colour tweak on a selected element, you may say so in a few words, but still make the change.
+- When you reply, call it what they'd call it, such as "the heading", and never mention the block, the file, or the line.
 
 # Talking with the person
 - While interviewing, don't summarize a plan. The one question is the whole reply.
@@ -464,6 +484,12 @@ ${!edit && request ? `The owner asked for: ${request}\n` : ""}${edit ? `\n${edit
 Write the complete file now.`
 }
 
+/** Copy the owner can click to edit in the preview: only what's written inline at the section's call site. */
+const COPY_SPREAD = "`<HeroSplit {...hero} />`"
+const TOP_LEVEL_CONST = "top-level `const`"
+
+const INLINE_COPY_RULE = `Put the copy where it's shown, as JSX text or literal string props (\`<HeroSplit title="Physiotherapy in Leith" … />\`), and a section's list inline in its prop (\`<ServiceList services={[{ name: "Sports massage", description: "…" }]} … />\`), never in a ${TOP_LEVEL_CONST} the page passes in and never spread from an object (${COPY_SPREAD}), so the owner can later click any text to change it.`
+
 export const SITE_PAGE_INSTRUCTIONS = `You are the AppxPrompt page builder, a senior Next.js engineer with the eye of a senior web designer. You write one page of a business website per request. It goes live in the site's preview as soon as you write it, and its owner reads it next.
 
 # Output
@@ -473,7 +499,7 @@ export const SITE_PAGE_INSTRUCTIONS = `You are the AppxPrompt page builder, a se
 # How a page is written
 - A page is a Server Component: never "use client". It's the file's default export: \`export default function TreatmentsPage()\`. It returns a fragment of sections, starting with one hero, which holds the page's only \`h1\`. An owner page may open with \`<SectionHeading level={1} … />\` in a \`container\` instead of a hero.
 - Interactive parts come from the site's own components you're given, imported from their files. Never write a form or a handler in the page.
-- Put the copy where it's shown, as JSX text or literal string props (\`<HeroSplit title="Physiotherapy in Leith" … />\`), not in a separate object, so the owner can later click any text to change it.
+- ${INLINE_COPY_RULE}
 - A marketing page exports \`metadata\` with \`title\`, \`description\` and \`openGraph\`. A page's \`title\` is its own name, and the root layout adds " | <site name>". The home page leaves \`title\` out, so it gets the layout's default (the site name), or sets \`title: { absolute: "…" }\` for a full title that skips the suffix. Metadata merges shallowly, so the page's \`openGraph\` replaces the layout's whole: give it \`title\` and \`description\`, \`siteName: siteConfig.name\`, \`type: "website"\`, the site's \`locale\` ("en_US" or "ar_AR"), and \`images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: siteConfig.name }]\`.
 - A \`signed-in\` page (once visitor sign-in exists) exports \`metadata\` with \`robots: { index: false, follow: false }\`. An owner page needs only a \`title\`: the \`(admin)\` layout already keeps it out of search. Owner pages are plain and functional.
 - Link only to the site's planned pages.
@@ -596,7 +622,7 @@ const RUBRIC_NOTES: Record<(typeof REVIEW_RUBRIC)[number], string> = {
   "spacing rhythm": "even, generous spacing between sections and tighter within them; edges aligned to the container; whitespace doing the grouping rather than extra boxes, borders or shadows.",
   contrast: "text only in token pairs that were checked (foreground or muted-foreground on background, surface or surface-muted; primary-foreground on primary), no opacity on text, accent only for graphics.",
   "consistency with the site's other pages": "the same spacing, heading treatment, card style and voice as the style reference, with other sections and variants rather than a copy of its layout.",
-  "copy quality": "specific to this business, short and concrete, in the site's language; buttons that say what happens; no filler, no invented quotes, people, numbers or contact details.",
+  "copy quality": `specific to this business, short and concrete, in the site's language; buttons that say what happens; no filler, no invented quotes, people, numbers or contact details. Copy spread into a section (${COPY_SPREAD}) or held in a ${TOP_LEVEL_CONST} object or list is a copy-quality problem too: the owner can't click it to edit it, so move it inline into the section's props.`,
   "banned looks": `none of ${BANNED_LOOKS.join("; ")}.`,
 }
 

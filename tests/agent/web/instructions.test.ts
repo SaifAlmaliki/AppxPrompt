@@ -167,10 +167,18 @@ describe("web planner instructions", () => {
     expect(text).toMatch(/never `shared`/)
   })
 
-  it("says chat changes to a built site are coming", () => {
+  it("changes a built site by chat, and says only the backend is coming", () => {
     const built = webPlannerInstructions(state({ status: "ready", plan: sitePlanFixture(), builtPages: 3 }))
-    expect(built).toMatch(/coming update/)
+    expect(built).toMatch(/Any change they ask for, make it/)
+    expect(built).toMatch(/Connecting a backend arrives in a coming update/)
     expect(built).not.toMatch(/Ask exactly one question/)
+  })
+
+  it("names the site's own components with their files, so update_app can edit them", () => {
+    const withComponent = { ...sitePlanFixture(), components: [{ name: "BookingForm", feature: "booking", purpose: "The booking form." }] }
+    const built = webPlannerInstructions(state({ status: "ready", plan: withComponent, builtPages: 3 }))
+    expect(built).toContain("- The site's own components: BookingForm (`components/booking/booking-form.tsx`: The booking form.)")
+    expect(text).not.toContain("The site's own components:")
   })
 
   it("names the reference files by name only", () => {

@@ -19,6 +19,8 @@
 
 - **Website projects, phase 3: planning and building.** The web planner interviews the owner and proposes a site plan, and confirming it builds the site page by page on CloudHike Jobs, checked in the site's own VM. The workspace has the canvas, the live Code tab and the coming-soon header. See "Website planning and building (phase 3)" below. Migration 0024 must be applied first.
 
+- **Website projects, phase 4: editing.** The owner clicks an element in the live site and edits its classes, text, section copy and images by hand, switches themes instantly, and asks the web planner for changes, which rebuild only what they touch. See "Website editing (phase 4)" below. Migration 0025 must be applied first.
+
 - **Publish.** The Publish button exports `.aab`, `.apk`, or `.ipa` files. Nothing builds on Vercel, see "How publishing works" below.
 
 ## How plans and credits work
@@ -224,7 +226,7 @@
   - **Project cards** say Website or Mobile app.
   - **The preview VM** starts only once the build has written the shell, so the interview starts none, and builds follow `SANDBOX_ALLOWED_USERS` like the preview does.
 - **Phase 3 limits.**
-  - There's no editing by chat yet: after the build, the agent answers questions and can switch the theme or direction.
+  - There's no editing by chat yet: after the build, the agent answers questions and can switch the theme or direction. Phase 4 adds it.
   - No server functions or backend for sites. Data stays in the browser through the local provider.
   - No visitor sign-in. `signIn` is always false, and signed-in pages are refused until Phase 5.
   - Static paths only: `/`, or up to 3 lowercase segments, with no `[params]`.
@@ -237,6 +239,20 @@
   - a page check right after the gate took 1.7 s
   
   This is far under the 60-second line where the step budget would need rethinking. The full chat-to-build check by hand waits for migration 0024 and a public Jobs URL.
+
+## Website editing (phase 4)
+
+- **Source stamps, in the VM only** (`lib/generated-site/stamp.ts`, `stamp-marks.ts`). On its way into the preview VM, each JSX element of the agent's files gets `data-af-source="<file>:<line>:<tag>"` and a `data-af-version`. Stored files never have them, and a write that holds one is refused. Sections and kit parts pass the stamps through to their root. `unstampText` takes stamps out of every dev log, page check and gate output before the model or the Activity tab sees it, and writers strip any a model copies. `SiteRunner.format` formats clean code: it writes the files unstamped, runs Biome's class sort and `biome check --write`, reads them back, then writes them stamped again. The Phase 3 gate's format step uses it too.
+- **The inspector** (`site-template/appx/inspector.ts`). `instrumentation-client.ts` loads it in `next dev` only, and it does nothing unless the page is framed. It hears and posts only to one parent origin, the first `frameAncestors` entry of `lib/site-hosts.json`, which AppxPrompt writes at every start and the agent can't edit. Neither side trusts the other's messages: each one is a claim. The workspace checks each source's shape, rect numbers and paths, ignores selections while Edit mode is off, and opens a file only after the server's `siteFileOwner` check.
+- **Click-to-edit** (`lib/site-element-source.ts`, `lib/site-class-tokens.ts`, `components/workspace/site/site-element-editor.tsx`). In Edit mode a click picks an element. Its Tailwind classes (spacing, type sizes and colour tokens), its text, the section's literal string props and the copy inside its lists (`items[i].field`, from literal arrays of objects) are edited by hand. Spread and expression props stay chat-only. An image takes an https address on one of the site's image hosts (`lib/site-image-hosts.ts`), or an AI image for 1 credit through the images route. A paid image whose element changed while it was being made isn't placed. Its URL is kept and offered as "Use this image", so the credit isn't wasted.
+- **Saving** (`PUT /api/projects/[id]/site-files`, `maxDuration` 300). An edit is formatted by Biome in the VM, so saving needs a running preview: without one it answers 503 and the VM goes back to the stored file. It's refused with 409 while the site builds or the agent works, checked again after formatting. It's refused on a new fatal check problem, but never on a style rule, since it's the owner's copy. It saves only if the stored file is still the code the edit began from (compare-and-set). The gate saves its formatting the same way. Files are capped at 50,000 bytes.
+- **Instant themes** (`PUT /api/projects/[id]/site-theme`, `lib/generated-site/theme.ts`). The switcher posts the theme's colours to every open frame at once, then saves the plan and rewrites each generated file whose stored content differs from what the plan gives, so a failed write repairs itself on the next save. It's free, it's refused while building, and it waits while the agent works. Another direction comes only through the agent's `set_theme`.
+- **Change rounds** (`lib/agent/web/changes.ts`, `build-step.ts`). The planner's `update_app` adds, edits, renames, moves and removes pages, adds and edits components, and changes the navigation, site name and contact details, all checked by the plan's own rules. A change to the navigation, site name or contact details alone is `free`: only the generated files change, and nothing is rebuilt or charged. Anything else costs `EDIT_CREDITS` (5) plus 10 per new page, moves included. Only the changed pages and components are rebuilt, through the usual write, check and review stages. An edited page keeps its last good code in `site_pages.previous_code`, which it goes back to if its rebuild fails or the round is stopped. A component that fails keeps its old file. A summary message says what changed and what was kept.
+- **Migration 0025** (`site_pages.previous_code`) must be applied before deploying, with 0024.
+- **Phase 4 limits.**
+  - List items can't be added or removed by hand, only edited. Adding or removing one goes through chat.
+  - The header and footer are generated, so they can't be clicked to edit. They change through chat (navigation, site name, contact) or the theme.
+  - A paid image that wasn't placed (`refusedImage`) is kept in memory only, so a reload loses its URL, and leaving the page doesn't warn about it.
 
 ## Remaining
 
