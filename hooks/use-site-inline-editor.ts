@@ -1,0 +1,519 @@
+"use client"
+
+import * as React from "react"
+import { useTranslations } from "next-intl"
+
+import type { useSiteAgent } from "@/hooks/use-site-agent"
+import {
+  addSiteEdit,
+  afterSiteSave,
+  canEditAt,
+  componentDisplayName,
+  nextSiteSave,
+  openSiteFile,
+  siteSaveFailure,
+  type SiteEditedFile,
+  type SiteSaveFailure,
+} from "@/lib/site-edit-state"
+import { isSiteComponentTag, siteElementKind, type SiteElementKind } from "@/lib/site-element-kind"
+import type { SiteElementEdit, SiteElementInfo } from "@/lib/site-element-source"
+import { sourceVersion, type InspectedSiteElement, type SiteRect } from "@/lib/site-inspector-protocol"
+import { siteFileOwner, type SitePlan } from "@/lib/site-protocol"
+
+type Agent = ReturnType<typeof useSiteAgent>
+type ElementSource = typeof import("@/lib/site-element-source")
+
+export type SiteEditorSelection = InspectedSiteElement & {
+  file: string
+  line: number
+  kind: SiteElementKind
+  /** Null until the file has come from the server and been read. */
+  info: SiteElementInfo | null
+  /** The plan's page or component is this file, so the owner may save to it. */
+  saveable: boolean
+  /** The server didn't give the file, so only the AI can change it. */
+  unavailable: boolean
+}
+
+/** What an edit to the selected element says: anything but which element. */
+export type SiteEditPatch = Omit<SiteElementEdit, "source">
+
+const SAVE_DELAY_MS = 400
+/** How long the preview has to show a save before the editor fetches the file again and writes it in once more. */
+const PREVIEW_CATCH_UP_MS = 5000
+
+function parseLocation(source: string) {
+  const match = source.match(/^(.+):(\d+):[A-Za-z_]\w*$/)
+  return match ? { file: match[1], line: Number(match[2]) } : { file: "", line: 1 }
+}
+
+function ownerOf(plan: SitePlan | null, path: string) {
+  return plan ? siteFileOwner(plan, path) : null
+}
+
+/** What an owner calls an element: its kind, or a component's name as words. */
+export function useSiteElementLabel() {
+  const t = useTranslations("workspace.site.elements")
+  return React.useCallback((tag: string) => (isSiteComponentTag(tag) ? componentDisplayName(tag) : t(siteElementKind(tag))), [t])
+}
+
+/**
+ * Edit mode in the website preview: what's selected, and the owner's hand edits as they go to the server. A file
+ * opens only through the server's ownership check; the preview shows a change once the save has reached it.
+ */
+export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools: boolean, readOnly: boolean) {
+  const { plan, busy, status, files: agentFiles, send, apply } = agent
+  const locked = readOnly || busy || status === "building"
+  const t = useTranslations("workspace.errors")
+  const elementLabel = useSiteElementLabel()
+
+  const [editing, setEditing] = React.useState(false)
+  const [selected, setSelected] = React.useState<Omit<SiteEditorSelection, "info" | "unavailable"> | null>(null)
+  const [attached, setAttached] = React.useState(false)
+  const [storedFiles, setStoredFiles] = React.useState<Record<string, SiteEditedFile>>({})
+  const [unavailable, setUnavailable] = React.useState<Record<string, true>>({})
+  const [inspected, setInspected] = React.useState<{ key: string; source: string; info: SiteElementInfo } | null>(null)
+  const [saving, setSaving] = React.useState(false)
+  const [saveError, setSaveError] = React.useState<{ failure: SiteSaveFailure; message: string } | null>(null)
+  const [behindKey, setBehindKey] = React.useState<string | null>(null)
+  const [selectParentSignal, setSelectParentSignal] = React.useState(0)
+  const [clearSelectionSignal, setClearSelectionSignal] = React.useState(0)
+
+  const agentCode = React.useCallback((path: string) => agentFiles.find((file) => file.path === path)?.content, [agentFiles])
+
+  // Once the agent changes a file, what it wrote is the truth, and the file is opened again when it's next needed.
+  const files = React.useMemo(() => {
+    const entries = Object.entries(storedFiles).filter(([path, file]) => {
+      const code = agentCode(path)
+      return code === undefined || code === file.saved
+    })
+    return entries.length === Object.keys(storedFiles).length ? storedFiles : Object.fromEntries(entries)
+  }, [agentCode, storedFiles])
+
+  const filesRef = React.useRef(files)
+  const planRef = React.useRef(plan)
+  const lockedRef = React.useRef(locked)
+  const editingRef = React.useRef(editing)
+  const selectedRef = React.useRef(selected)
+  const attachedRef = React.useRef(attached)
+  const agentCodeRef = React.useRef(agentCode)
+  React.useEffect(() => {
+    filesRef.current = files
+    planRef.current = plan
+    lockedRef.current = locked
+    editingRef.current = editing
+    selectedRef.current = selected
+    attachedRef.current = attached
+    agentCodeRef.current = agentCode
+    if (files !== storedFiles) setStoredFiles(files)
+  })
+
+  const sourceRef = React.useRef<ElementSource | null>(null)
+  const loadSource = React.useCallback(async () => {
+    sourceRef.current ??= await import("@/lib/site-element-source")
+    return sourceRef.current
+  }, [])
+
+  const setFile = React.useCallback((path: string, file: SiteEditedFile | null) => {
+    const { [path]: _replaced, ...others } = filesRef.current
+    filesRef.current = file ? { ...others, [path]: file } : others
+    setStoredFiles((stored) => {
+      const { [path]: _old, ...rest } = stored
+      return file ? { ...rest, [path]: file } : rest
+    })
+  }, [])
+
+  /** Puts a file's stored code into the agent's state, so the Code tab, the canvas and the page show it. */
+  const showStored = React.useCallback(
+    (path: string, content: string) => {
+      if (agentCodeRef.current(path) !== content) apply({ type: "site-files", put: [{ path, content }], removed: [] })
+    },
+    [apply]
+  )
+
+  const fetchStored = React.useCallback(
+    async (path: string): Promise<string | null> => {
+      // The path is the frame's claim, so it only ever goes in the query, which the server checks.
+      const response = await fetch(`/api/projects/${projectId}/site-files?${new URLSearchParams({ path })}`, { cache: "no-store" }).catch(() => null)
+      const body = response?.ok ? await response.json().catch(() => null) : null
+      return typeof body?.content === "string" ? body.content : null
+    },
+    [projectId]
+  )
+
+  const resync = React.useCallback(
+    async (path: string) => {
+      await fetch(`/api/projects/${projectId}/site-files`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+      }).catch(() => null)
+    },
+    [projectId]
+  )
+
+  const opening = React.useRef(new Map<string, Promise<void>>())
+  const openFile = React.useCallback(
+    (path: string) => {
+      if (filesRef.current[path] || opening.current.has(path)) return
+      const done = fetchStored(path).then((content) => {
+        opening.current.delete(path)
+        if (content === null) {
+          setUnavailable((current) => ({ ...current, [path]: true }))
+          return
+        }
+        if (!filesRef.current[path]) setFile(path, openSiteFile(content))
+        showStored(path, content)
+      })
+      opening.current.set(path, done)
+    },
+    [fetchStored, setFile, showStored]
+  )
+
+  // ---------- Saving ----------
+
+  const saveTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const saveQueue = React.useRef<Promise<boolean>>(Promise.resolve(true))
+
+  /** Writes each file's edits into its base and saves the ones the server doesn't have yet. */
+  const saveNow = React.useCallback(async () => {
+    const source = await loadSource()
+    let ok = true
+    for (const path of Object.keys(filesRef.current)) {
+      const file = filesRef.current[path]
+      if (!file) continue
+      let save: ReturnType<typeof nextSiteSave>
+      try {
+        save = nextSiteSave(file, source.applySiteElementEdits)
+      } catch {
+        setSaveError({ failure: "failed", message: t("writeEditFailed") })
+        ok = false
+        continue
+      }
+      if (!save) continue
+      const response = await fetch(`/api/projects/${projectId}/site-files`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path, code: save.code, previous: save.previous }),
+      }).catch(() => null)
+      const body = await response?.json().catch(() => null)
+      if (!response?.ok || typeof body?.code !== "string") {
+        const failure = siteSaveFailure(response?.status ?? null, body)
+        const message =
+          typeof body?.error === "string" ? body.error : failure === "offline" ? t("saveEditOffline") : t("saveEditFailed")
+        setSaveError({ failure, message })
+        ok = false
+        continue
+      }
+      setSaveError(null)
+      const code: string = body.code
+      const latest = filesRef.current[path]
+      if (latest) setFile(path, afterSiteSave(latest, save.sent, code))
+      apply({ type: "site-files", put: [{ path, content: code }], removed: [] })
+      // Saved, but the preview didn't get it: write it in again.
+      if (body.synced === false) void resync(path)
+    }
+    return ok
+  }, [apply, loadSource, projectId, resync, setFile, t])
+
+  /** Saves in order, so a newer edit can't arrive before an older one. */
+  const flush = React.useCallback(() => {
+    clearTimeout(saveTimer.current)
+    saveTimer.current = undefined
+    setSaving(true)
+    saveQueue.current = saveQueue.current.then(saveNow, saveNow).finally(() => setSaving(false))
+    return saveQueue.current
+  }, [saveNow])
+
+  const scheduleSave = React.useCallback(() => {
+    clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => void flush(), SAVE_DELAY_MS)
+  }, [flush])
+
+  // An edit made just before leaving the page still has to be saved.
+  React.useEffect(() => {
+    function onBeforeUnload(event: BeforeUnloadEvent) {
+      if (saveTimer.current === undefined && !Object.values(filesRef.current).some((file) => Object.keys(file.edits).length > 0)) return
+      void flush()
+      event.preventDefault()
+    }
+    window.addEventListener("beforeunload", onBeforeUnload)
+    return () => window.removeEventListener("beforeunload", onBeforeUnload)
+  }, [flush])
+
+  // ---------- Edit mode ----------
+
+  const reset = React.useCallback(() => {
+    setSelected(null)
+    setAttached(false)
+  }, [])
+
+  const exit = React.useCallback(() => {
+    setEditing(false)
+    reset()
+    if (saveTimer.current !== undefined) void flush()
+  }, [flush, reset])
+
+  const enter = React.useCallback(() => {
+    if (lockedRef.current) return
+    reset()
+    setEditing(true)
+    void loadSource()
+  }, [loadSource, reset])
+
+  // Editing stops while the agent works on the site. What couldn't be saved goes once it's done.
+  React.useEffect(() => {
+    if (locked) {
+      setEditing(false)
+      reset()
+    } else if (saveError?.failure === "busy") {
+      void flush()
+    }
+    // Only when the lock changes: a failed save shouldn't retry on its own in a loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locked])
+
+  /** What the inspector says was picked. Only a claim: the file opens only if the server agrees it's editable. */
+  const handleSelected = React.useCallback(
+    (element: InspectedSiteElement | null) => {
+      if (!editingRef.current || lockedRef.current) return
+      if (!element) return reset()
+      const { file, line } = parseLocation(element.source)
+      const saveable = ownerOf(planRef.current, file) !== null
+      setSelected((current) =>
+        // The same element drawn again, such as after a save reached the preview.
+        current?.source === element.source
+          ? { ...current, ...element }
+          : { ...element, file, line, kind: siteElementKind(element.tag), saveable }
+      )
+      if (selectedRef.current?.source !== element.source) setAttached(true)
+    },
+    [reset]
+  )
+
+  const handleMoved = React.useCallback((rect: SiteRect) => {
+    setSelected((current) => current && { ...current, rect })
+  }, [])
+
+  /** A page loaded in the frame: nothing on it is selected yet. */
+  const handleReady = React.useCallback(() => reset(), [reset])
+
+  // The selected file opens once, from the server.
+  React.useEffect(() => {
+    if (selected?.saveable && !files[selected.file] && !unavailable[selected.file]) openFile(selected.file)
+  }, [files, openFile, selected?.file, selected?.saveable, unavailable])
+
+  const selectedFile = selected ? files[selected.file] : undefined
+  const fileMatches = Boolean(selected && selectedFile && canEditAt(selectedFile, selected.version))
+  const infoKey = selected && selectedFile && fileMatches ? `${selected.source}@${selectedFile.baseVersion}` : null
+
+  // The element as the code says, from the code the preview drew it from.
+  const infoSource = selected?.source
+  const infoBase = selectedFile?.base
+  const inspectedKey = inspected?.key
+  React.useEffect(() => {
+    if (!infoKey || inspectedKey === infoKey || infoSource === undefined || infoBase === undefined) return
+    let cancelled = false
+    void loadSource().then((module) => {
+      if (!cancelled) setInspected({ key: infoKey, source: infoSource, info: module.inspectSiteElement(infoBase, infoSource) })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [infoBase, infoKey, infoSource, inspectedKey, loadSource])
+
+  const selection: SiteEditorSelection | null = selected
+    ? {
+        ...selected,
+        // While the preview catches up with a save, and until the saved code is read, the element is as last read.
+        info: inspected?.source === selected.source ? inspected.info : null,
+        unavailable: Boolean(unavailable[selected.file]),
+      }
+    : null
+  const selectionRef = React.useRef(selection)
+  React.useEffect(() => {
+    selectionRef.current = selection
+  })
+
+  // ---------- Waiting for the preview ----------
+
+  /** The preview still draws the selection from other code than the file's: a save on its way, or one it missed. */
+  const waitingForSave = Boolean(selected && selectedFile && !fileMatches)
+  const waitingKey = waitingForSave && selected && selectedFile ? `${selected.file}@${selectedFile.baseVersion}@${selected.version}` : null
+  const waitingKeyRef = React.useRef(waitingKey)
+  React.useEffect(() => {
+    waitingKeyRef.current = waitingKey
+  })
+  const caughtUp = React.useRef(new Set<string>())
+
+  const waitingPath = selected?.file
+  const waitingVersion = selected?.version
+  React.useEffect(() => {
+    if (!waitingKey || saving || saveError || !waitingPath || !waitingVersion || caughtUp.current.has(waitingKey)) return
+    const path = waitingPath
+    const version = waitingVersion
+    const key = waitingKey
+    const timer = setTimeout(async () => {
+      if (saveTimer.current !== undefined || waitingKeyRef.current !== key) return
+      caughtUp.current.add(key)
+      const content = await fetchStored(path)
+      const current = filesRef.current[path]
+      if (content === null || !current) return
+      // Changed somewhere else: the stored code is the base now.
+      if (content !== current.saved) {
+        setFile(path, openSiteFile(content))
+        showStored(path, content)
+      }
+      if (sourceVersion(content) !== version) await resync(path)
+      setTimeout(() => {
+        if (waitingKeyRef.current === key) setBehindKey(key)
+      }, PREVIEW_CATCH_UP_MS)
+    }, PREVIEW_CATCH_UP_MS)
+    return () => clearTimeout(timer)
+  }, [fetchStored, resync, saveError, saving, setFile, showStored, waitingKey, waitingPath, waitingVersion])
+
+  // ---------- Edits ----------
+
+  /** Edits made while the preview still draws the element from other code, kept until it draws it from the file's. */
+  const held = React.useRef<{ source: string; patches: SiteEditPatch[] } | null>(null)
+
+  const updateSelected = React.useCallback(
+    (patch: SiteEditPatch) => {
+      const target = selectionRef.current
+      if (!target?.saveable || !target.info?.editable || lockedRef.current) return
+      const file = filesRef.current[target.file]
+      if (!file) return
+      setSaveError(null)
+      // Its stamp names a line of other code, so the edit waits for the preview rather than land somewhere else.
+      if (!canEditAt(file, target.version)) {
+        held.current = { source: target.source, patches: [...(held.current?.source === target.source ? held.current.patches : []), patch] }
+        return
+      }
+      setFile(target.file, addSiteEdit(file, { ...patch, source: target.source }))
+      scheduleSave()
+    },
+    [scheduleSave, setFile]
+  )
+
+  // Once the preview draws the element from the file's code, what was held goes in.
+  React.useEffect(() => {
+    const waiting = held.current
+    if (!waiting || !selected || waiting.source !== selected.source) {
+      if (waiting && selected?.source !== waiting.source) held.current = null
+      return
+    }
+    if (!fileMatches || !selectedFile) return
+    held.current = null
+    setFile(selected.file, waiting.patches.reduce((file, patch) => addSiteEdit(file, { ...patch, source: waiting.source }), selectedFile))
+    scheduleSave()
+  }, [fileMatches, scheduleSave, selected, selectedFile, setFile])
+
+  /** A new image address for the selected image, or for a section's image. Only an https address is taken. */
+  const changeImage = React.useCallback(
+    async (image: { src?: string; alt?: string }) => {
+      const target = selectionRef.current
+      if (!target) return false
+      const { isSiteImageSrc } = await import("@/lib/site-class-tokens")
+      if (image.src !== undefined && !isSiteImageSrc(image.src)) return false
+      updateSelected(target.info?.componentName ? { image } : image)
+      return true
+    },
+    [updateSelected]
+  )
+
+  const resetSelected = React.useCallback(() => {
+    const target = selectionRef.current
+    const file = target && filesRef.current[target.file]
+    if (!target || !file?.edits[target.source]) return
+    const { [target.source]: _removed, ...edits } = file.edits
+    setFile(target.file, { ...file, edits })
+    scheduleSave()
+  }, [scheduleSave, setFile])
+
+  /** Drops what's open of the selected file, unsaved edits included, and gets it from the server again. */
+  const reloadFile = React.useCallback(() => {
+    const target = selectionRef.current
+    clearTimeout(saveTimer.current)
+    saveTimer.current = undefined
+    setSaveError(null)
+    if (!target) return
+    setFile(target.file, null)
+    setUnavailable(({ [target.file]: _cleared, ...others }) => others)
+  }, [setFile])
+
+  // ---------- Chat ----------
+
+  const screenName = React.useCallback((path: string) => {
+    const owner = ownerOf(planRef.current, path)
+    if (owner?.kind === "page") return owner.page.name
+    if (owner?.kind === "component") return owner.name
+    return path.replace(/^(app|components)\/|\.tsx$/g, "")
+  }, [])
+
+  /** Saves what's waiting, then sends the message with the selected element if it's attached, or if `aboutSelection`. */
+  const sendMessage = React.useCallback(
+    async (content: string, aboutSelection = false) => {
+      await flush()
+      const current = aboutSelection || attachedRef.current ? selectionRef.current : null
+      if (!current) return send({ action: "message", content })
+      const file = filesRef.current[current.file]
+      let line = current.line
+      let snippet = ""
+      // The stamp names a line of the code the preview runs; the snippet and line are where it is with the edits in.
+      if (file && canEditAt(file, current.version)) {
+        const found = await loadSource()
+          .then((module) => module.siteElementInCurrentCode(file.base, Object.values(file.edits), current.source))
+          .catch(() => null)
+        if (found) {
+          line = found.line
+          snippet = found.snippet
+        }
+      }
+      const sent = await send({
+        action: "message",
+        content,
+        element: { file: current.file, line, label: elementLabel(current.tag), screen: screenName(current.file), snippet },
+      })
+      if (sent) setAttached(false)
+      return sent
+    },
+    [elementLabel, flush, loadSource, screenName, send]
+  )
+
+  return {
+    locked,
+    readOnly,
+    editing,
+    selection,
+    attached,
+    saving,
+    saveError: saveError?.message ?? null,
+    saveFailure: saveError?.failure ?? null,
+    waitingForSave,
+    /** The preview didn't show the last save even after it was written in again. */
+    previewBehind: waitingKey !== null && behindKey === waitingKey,
+    selectedEdit: selection ? files[selection.file]?.edits[selection.source] : undefined,
+    imageTools,
+    selectParentSignal,
+    clearSelectionSignal,
+    enter,
+    exit,
+    handleSelected,
+    handleMoved,
+    handleReady,
+    updateSelected,
+    changeImage,
+    resetSelected,
+    reloadFile,
+    retrySave: flush,
+    sendMessage,
+    selectParent: React.useCallback(() => setSelectParentSignal((n) => n + 1), []),
+    clearSelection: React.useCallback(() => {
+      setClearSelectionSignal((n) => n + 1)
+      reset()
+    }, [reset]),
+    detach: React.useCallback(() => setAttached(false), []),
+  }
+}
+
+export type SiteInlineEditor = ReturnType<typeof useSiteInlineEditor>

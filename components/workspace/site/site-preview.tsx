@@ -2,10 +2,14 @@
 
 import * as React from "react"
 import { useFormatter, useTranslations } from "next-intl"
-import { CloudOffIcon, GlobeIcon, HourglassIcon, LockIcon, MoonIcon, RotateCwIcon } from "lucide-react"
+import { CloudOffIcon, GlobeIcon, HourglassIcon, LockIcon, MoonIcon, RotateCwIcon, SquarePenIcon } from "lucide-react"
 
 import { useBrowserTimeZone } from "@/hooks/use-browser-time-zone"
+import { useSiteElementLabel, type SiteInlineEditor } from "@/hooks/use-site-inline-editor"
+import { useSiteInspector } from "@/hooks/use-site-inspector"
 import type { useSitePreview } from "@/hooks/use-site-preview"
+import { scaledSiteRect } from "@/lib/site-edit-state"
+import type { SiteRect } from "@/lib/site-inspector-protocol"
 import {
   DEVICE_WIDTHS,
   framedPreviewUrl,
@@ -24,17 +28,34 @@ function enteredPath(url: string) {
   return to?.startsWith("/") ? to : "/"
 }
 
-/** The owner's live website in a browser window, at `path`: an address bar, reload, and the width it's shown at. */
+/** Runs `run` once each time `signal` goes up, but not for the value it starts at. */
+function useSignal(signal: number, run: () => void) {
+  const seen = React.useRef(signal)
+  React.useEffect(() => {
+    if (signal === seen.current) return
+    seen.current = signal
+    run()
+  }, [run, signal])
+}
+
+/**
+ * The owner's live website in a browser window, at `path`: an address bar, reload, and the width it's shown at.
+ * With an editor, an Edit toggle turns on the preview's inspector, which picks elements instead of pressing them.
+ */
 export function SitePreview({
   preview,
   title,
   path,
+  editor,
 }: {
   preview: ReturnType<typeof useSitePreview>
   title: string
   path: string
+  /** The owner's editor. A viewer has none, so nothing is ever posted to the frame for them. */
+  editor?: SiteInlineEditor
 }) {
   const t = useTranslations("workspace.site")
+  const elementLabel = useSiteElementLabel()
   const { status, reload, retry } = preview
   const [device, setDevice] = React.useState<Device>("desktop")
 
@@ -55,6 +76,42 @@ export function SitePreview({
   // The first page of a run stays behind the "starting" message, so the window never flashes blank.
   const firstLoad = url !== null && loadedUrl === null
 
+  const owner = editor && !editor.readOnly ? editor : null
+  const frameRef = React.useRef<HTMLIFrameElement>(null)
+  const [readyCount, setReadyCount] = React.useState(0)
+  const inspector = useSiteInspector(frameRef, owner ? url : null, {
+    onReady: () => {
+      setReadyCount((n) => n + 1)
+      owner?.handleReady()
+    },
+    onSelected: owner?.handleSelected,
+    onMoved: owner?.handleMoved,
+    onEscape: owner?.exit,
+  })
+  const editing = Boolean(owner?.editing)
+  const { ready, post } = inspector
+  // Only once the inspector says it's ready, and again on each ready, since a page load starts it over.
+  React.useEffect(() => {
+    if (ready) post({ type: "edit-mode", enabled: editing })
+  }, [editing, post, ready, readyCount])
+  useSignal(
+    owner?.selectParentSignal ?? 0,
+    React.useCallback(() => post({ type: "select-parent" }), [post])
+  )
+  useSignal(
+    owner?.clearSelectionSignal ?? 0,
+    React.useCallback(() => post({ type: "clear-selection" }), [post])
+  )
+
+  const selection = owner?.selection ?? null
+  const hovered = editing && inspector.hovered && inspector.hovered.source !== selection?.source ? inspector.hovered : null
+  const labels = editing
+    ? [
+        ...(hovered ? [{ key: "hover", rect: hovered.rect, text: elementLabel(hovered.tag), selected: false }] : []),
+        ...(selection ? [{ key: "selected", rect: selection.rect, text: elementLabel(selection.tag), selected: true }] : []),
+      ]
+    : []
+
   return (
     <section aria-label={t("previewLabel")} className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/60 bg-white shadow-[0_32px_64px_-24px_rgba(76,29,149,0.25)]">
       <div className="relative flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-2">
@@ -70,7 +127,7 @@ export function SitePreview({
           <span className="sr-only">{t("address.label")}</span>
           {url ? (
             <span dir="ltr" className="min-w-0 truncate font-medium text-foreground/80">
-              {enteredPath(url)}
+              {inspector.path ?? enteredPath(url)}
             </span>
           ) : (
             <span className="min-w-0 truncate text-muted-foreground">
@@ -78,6 +135,26 @@ export function SitePreview({
             </span>
           )}
         </p>
+        {owner && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={editing}
+                  disabled={!url || firstLoad || (owner.locked && !editing)}
+                  onClick={editing ? owner.exit : owner.enter}
+                  className="h-7 shrink-0 rounded-full px-2.5 text-xs text-muted-foreground hover:bg-violet-500/10 hover:text-violet-700 aria-pressed:bg-violet-600 aria-pressed:text-white aria-pressed:hover:bg-violet-700 aria-pressed:hover:text-white"
+                />
+              }
+            >
+              <SquarePenIcon />
+              {t("editor.edit")}
+            </TooltipTrigger>
+            <TooltipContent>{owner.locked ? t("editor.editLocked") : t("editor.editHint")}</TooltipContent>
+          </Tooltip>
+        )}
         <DeviceToggle value={device} onChange={setDevice} />
         {loading && !firstLoad && (
           <span
@@ -92,13 +169,16 @@ export function SitePreview({
           <>
             {url && size && (
               <ScaledFrame
+                ref={frameRef}
                 url={url}
                 device={device}
                 size={size}
                 title={t("frameTitle", { name: title })}
                 hidden={firstLoad}
                 onLoad={() => setLoadedUrl(url)}
-              />
+              >
+                {(scale) => labels.map(({ key, ...label }) => <FrameLabel key={key} {...label} scale={scale} />)}
+              </ScaledFrame>
             )}
             {(!url || firstLoad) && <StatusMessage status={firstLoad ? { state: "starting" } : shown} onRetry={retry} />}
           </>
@@ -135,21 +215,48 @@ function Viewport({ device, children }: { device: Device; children: (size: Size 
   )
 }
 
+/**
+ * What an element the inspector names is called, drawn over the frame. Its rect is in the frame's CSS pixels, so it's
+ * scaled as the frame is; the frame is anchored at its top-left corner in both languages.
+ */
+function FrameLabel({ rect, scale, text, selected }: { rect: SiteRect; scale: number; text: string; selected: boolean }) {
+  const box = scaledSiteRect(rect, scale)
+  const top = box.y >= 20 ? box.y - 20 : box.y + box.height + 2
+  return (
+    <span
+      aria-hidden
+      dir="auto"
+      style={{ left: Math.max(0, box.x), top: Math.max(0, top) }}
+      className={cn(
+        "absolute max-w-48 truncate rounded-md px-1.5 py-0.5 text-[10px] leading-4 font-medium whitespace-nowrap shadow-sm",
+        selected ? "bg-violet-600 text-white" : "bg-white text-violet-700 ring-1 ring-violet-300"
+      )}
+    >
+      {text}
+    </span>
+  )
+}
+
 /** The site at the device's width, scaled down to fit the panel and never up. */
 function ScaledFrame({
+  ref,
   url,
   device,
   size,
   title,
   hidden,
   onLoad,
+  children,
 }: {
+  ref: React.Ref<HTMLIFrameElement>
   url: string
   device: Device
   size: Size
   title: string
   hidden: boolean
   onLoad: () => void
+  /** Drawn over the frame, at its scale. */
+  children?: (scale: number) => React.ReactNode
 }) {
   const width = DEVICE_WIDTHS[device]
   const scale = Math.min(1, size.width / width)
@@ -163,6 +270,7 @@ function ScaledFrame({
         style={{ width: width * scale }}
       >
         <iframe
+          ref={ref}
           src={url}
           title={title}
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
@@ -170,6 +278,7 @@ function ScaledFrame({
           className="absolute top-0 start-0 border-0 bg-white"
           style={{ width, height: size.height / scale, transform: `scale(${scale})`, transformOrigin: "0 0" }}
         />
+        {children && <div className="pointer-events-none absolute inset-0">{children(scale)}</div>}
       </div>
     </div>
   )

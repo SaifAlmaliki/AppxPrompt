@@ -4,6 +4,9 @@
 
 import { SITE_COLOR_ALIASES, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
 import { SECTION_LIBRARY, UI_KIT } from "@/lib/generated-site/sections"
+import type { SiteElementKind } from "@/lib/site-element-kind"
+
+export { type SiteElementKind, siteElementKind } from "@/lib/site-element-kind"
 
 export type SiteClassGroup =
   | "px"
@@ -22,8 +25,6 @@ export type SiteClassGroup =
   | "text-align"
   | "items"
   | "justify"
-
-export type SiteElementKind = "heading" | "text" | "link" | "button" | "image" | "input" | "icon" | "section" | "container"
 
 const SPACING = ["0", "0.5", "1", "1.5", "2", "3", "4", "5", "6", "8", "10", "12", "16", "20", "24"] as const
 const OFFERED_FONT_SIZES = ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl"] as const
@@ -114,22 +115,6 @@ export function responsiveGroupOf(token: string): SiteClassGroup | null {
   const { variants, base } = splitVariants(token)
   if (!variants.some((variant) => BREAKPOINT.test(variant))) return null
   return classGroupOf(base)
-}
-
-const HEADINGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
-const TEXTS = new Set(["p", "span", "li", "blockquote", "label"])
-const SECTIONS = new Set(["section", "header", "footer", "nav", "main", "article", "aside"])
-
-export function siteElementKind(tag: string): SiteElementKind {
-  if (HEADINGS.has(tag)) return "heading"
-  if (TEXTS.has(tag)) return "text"
-  if (tag === "a" || tag === "Link") return "link"
-  if (tag === "button" || tag === "Button") return "button"
-  if (tag === "img" || tag === "Image") return "image"
-  if (tag === "input" || tag === "textarea") return "input"
-  if (tag.endsWith("Icon")) return "icon"
-  if (SECTIONS.has(tag)) return "section"
-  return "container"
 }
 
 const FIELDS: Record<SiteElementKind, readonly ("text" | "image" | SiteClassGroup)[]> = {

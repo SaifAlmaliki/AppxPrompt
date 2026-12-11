@@ -1,10 +1,12 @@
 "use client"
 
 import * as React from "react"
+import dynamic from "next/dynamic"
 import { useTranslations } from "next-intl"
 import { ActivityIcon, Code2Icon, EyeIcon, GlobeIcon, LayoutGridIcon, MessageSquareIcon } from "lucide-react"
 
 import { useSiteAgent } from "@/hooks/use-site-agent"
+import { useSiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { useSitePreview } from "@/hooks/use-site-preview"
 import { useAuth } from "@/lib/auth-client"
 import type { SiteFile } from "@/lib/generated-site/files"
@@ -21,6 +23,9 @@ import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
 import { SiteCodeView } from "@/components/workspace/site/site-code-view"
 import { SitePreview } from "@/components/workspace/site/site-preview"
 import { SiteWorkspaceHeader } from "@/components/workspace/site/site-workspace-header"
+
+// The editor brings the class groups and the whole section library, so it loads the first time Edit is on.
+const SiteElementEditor = dynamic(() => import("@/components/workspace/site/site-element-editor"), { ssr: false })
 
 const DESKTOP_QUERY = "(min-width: 1024px)"
 
@@ -68,6 +73,8 @@ export function SiteWorkspace({
   // There's no site to run before the build has written its shell, so the interview starts no VM.
   const shellBuilt = Boolean(agent.plan?.buildSteps?.shell)
   const preview = useSitePreview(project.id, !readOnly && shellBuilt)
+  // Images come with their own tools in a later update; until then an image takes an address.
+  const editor = useSiteInlineEditor(project.id, agent, false, readOnly)
   const { user, refresh: refreshAccount } = useAuth()
 
   // A build is charged when it starts, and what it didn't finish comes back if it fails.
@@ -116,7 +123,7 @@ export function SiteWorkspace({
       readOnly={readOnly}
     />
   )
-  const chat = <SiteChatPanel agent={agent} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} />
+  const chat = <SiteChatPanel agent={agent} editor={editor} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} />
   // The status is null on the server, so `window` is only read in the browser. A viewer has none, and nor does a
   // site whose shell isn't written yet, so both see wireframes.
   const previewUrl = !readOnly && shellBuilt && preview.status ? framedPreviewUrl(preview.status, window.location.origin) : null
@@ -149,7 +156,7 @@ export function SiteWorkspace({
       </div>
 
       {/* Stays mounted, so switching tabs never reloads the site. */}
-      <TabsContent value="preview" keepMounted className="flex min-h-0 flex-col bg-linear-to-b from-violet-50/60 to-white p-4 data-hidden:hidden">
+      <TabsContent value="preview" keepMounted className="relative flex min-h-0 flex-col bg-linear-to-b from-violet-50/60 to-white p-4 data-hidden:hidden">
         {readOnly ? (
           <div className="flex flex-1 items-center justify-center">
             <div className="max-w-sm rounded-[2rem] border border-border/60 bg-white/80 p-8 text-center">
@@ -170,7 +177,12 @@ export function SiteWorkspace({
             </div>
           </div>
         ) : (
-          <SitePreview preview={preview} title={agent.title} path={path} />
+          <>
+            <SitePreview preview={preview} title={agent.title} path={path} editor={editor} />
+            {editor.editing && (
+              <SiteElementEditor editor={editor} plan={agent.plan} onStartPreview={preview.retry} onReloadPreview={preview.reload} />
+            )}
+          </>
         )}
       </TabsContent>
       <TabsContent value="code" className="min-h-0">

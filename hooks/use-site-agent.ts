@@ -4,7 +4,7 @@ import * as React from "react"
 import { useTranslations } from "next-intl"
 
 import { readEvents } from "@/hooks/use-project-agent"
-import type { AgentEvent, AgentRequest } from "@/lib/agent-protocol"
+import { messageWithElement, type AgentEvent, type AgentRequest } from "@/lib/agent-protocol"
 import { isUpgradeReason } from "@/lib/plans"
 import { siteAgentReducer, type SiteAgentState } from "@/lib/site-agent-state"
 import { useUpgradeDialog } from "@/components/billing/upgrade-dialog"
@@ -20,7 +20,11 @@ export function useSiteAgent(
   projectId: string,
   initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages" | "title" | "files">,
   readOnly: boolean
-): SiteAgentState & { send(request: AgentRequest): Promise<boolean> } {
+): SiteAgentState & {
+  send(request: AgentRequest): Promise<boolean>
+  /** Applies an event the workspace made itself, such as the files a hand edit saved, as if the agent sent it. */
+  apply(event: AgentEvent): void
+} {
   const [state, dispatch] = React.useReducer(siteAgentReducer, {
     ...initial,
     busy: false,
@@ -41,7 +45,12 @@ export function useSiteAgent(
       busyRef.current = true
       const optimistic =
         request.action === "message"
-          ? { id: `local-${Date.now()}`, role: "user" as const, content: request.content }
+          ? {
+              id: `local-${Date.now()}`,
+              role: "user" as const,
+              // As it's stored, so the chat shows the element it was about straight away.
+              content: request.element ? messageWithElement(request.content, request.element) : request.content,
+            }
           : request.action === "confirm"
             ? { id: `local-${Date.now()}`, role: "user" as const, content: t("confirmMessage") }
             : undefined
@@ -100,5 +109,7 @@ export function useSiteAgent(
     }
   }, [initial.messages, initial.status, readOnly, send])
 
-  return { ...state, send }
+  const apply = React.useCallback((event: AgentEvent) => dispatch({ type: "event", event }), [])
+
+  return { ...state, send, apply }
 }

@@ -2,10 +2,11 @@
 
 import * as React from "react"
 import { useTranslations } from "next-intl"
-import { AlertCircleIcon, ArrowUpIcon, EyeIcon, RotateCwIcon, SparklesIcon } from "lucide-react"
+import { AlertCircleIcon, ArrowUpIcon, EyeIcon, RotateCwIcon, SparklesIcon, SquareDashedMousePointerIcon, XIcon } from "lucide-react"
 
 import { useActivityText } from "@/hooks/use-activity-text"
 import type { useSiteAgent } from "@/hooks/use-site-agent"
+import { useSiteElementLabel, type SiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { findLeakedToolCall } from "@/lib/agent/leaked-tool-call"
 import { chatPieces, numberReply } from "@/lib/interview-choices"
 import { MAX_PROMPT_LENGTH } from "@/lib/projects"
@@ -27,11 +28,14 @@ const FOLLOW_THRESHOLD = 120
 /** A website project's chat with its agent, laid out as an app's. */
 export function SiteChatPanel({
   agent,
+  editor,
   readOnly,
   onOpenPage,
   onOpenFile,
 }: {
   agent: SiteAgent
+  /** Sends the composer's message, with the element picked in the preview when it's attached. */
+  editor: SiteInlineEditor
   /** Someone the project was shared with, who reads the chat but can't write in it. */
   readOnly: boolean
   onOpenPage: (page: ProjectPage) => void
@@ -41,6 +45,7 @@ export function SiteChatPanel({
   const tSite = useTranslations("workspace.site")
   const tCommon = useTranslations("common")
   const activityText = useActivityText()
+  const elementLabel = useSiteElementLabel()
   const [draft, setDraft] = React.useState("")
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
@@ -59,6 +64,8 @@ export function SiteChatPanel({
       }
   const showBuild = pages.length > 0 && status === "building"
   const inputLocked = busy || status === "building"
+  const attachment = !readOnly && editor.attached ? editor.selection : null
+  const attachmentLabel = attachment && elementLabel(attachment.tag)
   const interviewOpen = !readOnly && !agent.plan && (status === "planning" || status === "failed")
   const latestAssistant = messages.findLast((message) => message.role === "assistant")
   const choiceReply =
@@ -98,7 +105,7 @@ export function SiteChatPanel({
     following.current = true
     setDraft("")
     // Put the text back if the agent didn't take it.
-    if (!(await send({ action: "message", content }).catch(() => false))) setDraft((d) => d || content)
+    if (!(await editor.sendMessage(content).catch(() => false))) setDraft((d) => d || content)
   }
 
   return (
@@ -215,6 +222,29 @@ export function SiteChatPanel({
           <form onSubmit={handleSubmit} className="p-3 pb-1">
             <div className="rounded-3xl bg-linear-to-br from-indigo-300/70 via-white to-fuchsia-300/70 p-px shadow-[0_12px_32px_-16px_rgba(76,29,149,0.35)] transition-colors focus-within:from-indigo-400 focus-within:to-fuchsia-400">
               <div className="rounded-[calc(1.5rem-1px)] bg-white p-2">
+                {attachment && (
+                  <div className="mb-1 flex max-w-full items-center gap-1.5 self-start">
+                    <span className="flex min-w-0 items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 py-0.5 pe-0.5 ps-2 text-xs text-violet-800">
+                      <SquareDashedMousePointerIcon className="size-3.5 shrink-0" />
+                      <span className="font-medium">
+                        <bdi>{attachmentLabel}</bdi>
+                      </span>
+                      {attachment.label && (
+                        <span dir="auto" className="max-w-32 truncate text-violet-700/70">
+                          {attachment.label}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={t("removeElement", { element: attachmentLabel ?? "" })}
+                        onClick={editor.detach}
+                        className="flex size-5 shrink-0 items-center justify-center rounded-full hover:bg-violet-500/15"
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    </span>
+                  </div>
+                )}
                 <label htmlFor="chat-prompt" className="sr-only">
                   {t("inputLabel")}
                 </label>
