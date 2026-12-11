@@ -7,6 +7,7 @@ import { CloudOffIcon, GlobeIcon, HourglassIcon, LockIcon, MoonIcon, RotateCwIco
 import { useBrowserTimeZone } from "@/hooks/use-browser-time-zone"
 import { useSiteElementLabel, type SiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { useSiteInspector } from "@/hooks/use-site-inspector"
+import { useSiteThemeFrame } from "@/hooks/use-site-theme"
 import type { useSitePreview } from "@/hooks/use-site-preview"
 import { scaledSiteRect } from "@/lib/site-edit-state"
 import type { SiteRect } from "@/lib/site-inspector-protocol"
@@ -17,6 +18,7 @@ import {
   type Device,
   type SitePreviewStatus,
 } from "@/lib/site-preview-protocol"
+import type { SiteThemeFrames } from "@/lib/site-theme-frames"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -47,12 +49,15 @@ export function SitePreview({
   title,
   path,
   editor,
+  themeFrames,
 }: {
   preview: ReturnType<typeof useSitePreview>
   title: string
   path: string
   /** The owner's editor. A viewer has none, so nothing is ever posted to the frame for them. */
   editor?: SiteInlineEditor
+  /** The owner's instant theme, which the frame is put on. */
+  themeFrames?: SiteThemeFrames | null
 }) {
   const t = useTranslations("workspace.site")
   const elementLabel = useSiteElementLabel()
@@ -88,6 +93,7 @@ export function SitePreview({
     onMoved: owner?.handleMoved,
     onEscape: owner?.exit,
   })
+  useSiteThemeFrame(owner ? themeFrames : null, frameRef, owner ? url : null)
   const editing = Boolean(owner?.editing)
   const { ready, post } = inspector
   // Only once the inspector says it's ready, and again on each ready, since a page load starts it over.

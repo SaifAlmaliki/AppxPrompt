@@ -31,7 +31,7 @@ const PLATFORM_BRANCHED_ROUTES = [
 ]
 
 // Routes only a website's owner may use.
-const SITE_OWNER_ROUTES = ["app/api/projects/[projectId]/site-files/route.ts"]
+const SITE_OWNER_ROUTES = ["app/api/projects/[projectId]/site-files/route.ts", "app/api/projects/[projectId]/site-theme/route.ts"]
 
 describe("mobileOnly", () => {
   it("lets mobile projects through", async () => {

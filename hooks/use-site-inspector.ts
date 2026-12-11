@@ -4,6 +4,7 @@ import * as React from "react"
 
 import {
   acceptFromFrame,
+  frameOriginOf,
   INSPECTOR_CHANNEL,
   type InspectedSiteElement,
   type InspectorMessage,
@@ -22,17 +23,6 @@ export type SiteInspectorHandlers = {
   onEscape?(): void
 }
 
-/** The frame's origin, from the address it was sent to; null when there's none to trust. */
-function originOf(url: string | null): string | null {
-  if (!url) return null
-  try {
-    const { origin } = new URL(url)
-    return origin === "null" ? null : origin
-  } catch {
-    return null
-  }
-}
-
 /**
  * Talks to the dev-only inspector in the website preview's frame. Only messages from that frame's window at the
  * preview's current origin are heard, and every one is only a claim about the page. Posts go to that exact origin.
@@ -42,7 +32,7 @@ export function useSiteInspector(
   previewUrl: string | null,
   handlers: SiteInspectorHandlers = {},
 ) {
-  const origin = originOf(previewUrl)
+  const origin = frameOriginOf(previewUrl)
   const [state, setState] = React.useState<{
     origin: string | null
     ready: boolean

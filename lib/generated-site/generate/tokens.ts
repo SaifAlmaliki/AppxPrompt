@@ -69,7 +69,8 @@ export function siteGlobalsCss(design: SiteDesign, locale: SiteLocale): string {
     ["--radius-md", "calc(var(--radius) - 2px)"],
     ["--radius-lg", "var(--radius)"],
     ["--radius-xl", "calc(var(--radius) + 4px)"],
-    ["--shadow-card", "var(--shadow-card)"],
+    // The raw value has a name of its own, so the token never names itself.
+    ["--shadow-card", "var(--appx-shadow-card)"],
   ]
 
   const theme: [string, string][] = [
@@ -90,7 +91,7 @@ export function siteGlobalsCss(design: SiteDesign, locale: SiteLocale): string {
   const root: [string, string][] = [
     ...colors((light ?? dark)!),
     ["--radius", direction.radius],
-    ["--shadow-card", direction.shadow],
+    ["--appx-shadow-card", direction.shadow],
     ["--heading-weight", String(typography.headingWeight)],
     ["--heading-tracking", arabic ? "0" : typography.headingTracking],
     ["--eyebrow-case", arabic ? "none" : typography.eyebrowCase],

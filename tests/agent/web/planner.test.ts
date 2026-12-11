@@ -144,6 +144,7 @@ import { mergeSitePlan, sitePlanTitle, type SitePlanInput } from "@/lib/agent/we
 import { DESIGN_DIRECTIONS } from "@/lib/generated-site/directions"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { putSiteFiles } from "@/lib/generated-site/store"
+import { siteDesignFiles } from "@/lib/generated-site/theme"
 import { chatPieces } from "@/lib/interview-choices"
 import { MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
 import type { SitePlan } from "@/lib/site-protocol"
@@ -469,10 +470,29 @@ describe("set_theme", () => {
     mocks.stored = proposed({ buildSteps: { foundation: true, shell: true } })
     const after = context({ plan: proposed({ buildSteps: { foundation: true, shell: true } }) })
     await callTool("set_theme", { direction: null, themeId: otherTheme.id }, after.ctx)
-    const files = generatedSiteFiles(after.ctx.plan!)
+    // The generated files the new design gives other content, as the owner's theme switcher writes them.
+    const files = siteDesignFiles(after.ctx.plan!, proposed().design)
+    const previous = new Map(generatedSiteFiles(proposed()).map((file) => [file.path, file.content]))
+    expect(files.map((file) => file.path)).toContain("app/globals.css")
+    expect(files).toEqual(generatedSiteFiles(after.ctx.plan!).filter((file) => previous.get(file.path) !== file.content))
     expect(putSiteFiles).toHaveBeenCalledWith(PROJECT_ID, files)
     expect(mocks.sync).toHaveBeenCalledWith(PROJECT_ID, files)
     expect(after.emit).toHaveBeenCalledWith({ type: "site-files", put: files, removed: [] })
+  })
+
+  it("set_theme to another direction rewrites its fonts too", async () => {
+    mocks.stored = proposed({ buildSteps: { foundation: true, shell: true } })
+    const { ctx } = context({ plan: proposed({ buildSteps: { foundation: true, shell: true } }) })
+    await callTool("set_theme", { direction: "editorial", themeId: null }, ctx)
+    const paths = vi.mocked(putSiteFiles).mock.calls[0][1].map((file) => file.path)
+    expect(paths).toEqual(expect.arrayContaining(["app/globals.css", "lib/fonts.ts", "app/layout.tsx"]))
+  })
+
+  it("set_theme is done even when the preview's VM isn't running", async () => {
+    mocks.sync.mockRejectedValueOnce(new Error("no VM"))
+    mocks.stored = proposed({ buildSteps: { foundation: true, shell: true } })
+    const { ctx } = context({ plan: proposed({ buildSteps: { foundation: true, shell: true } }) })
+    expect(await callTool("set_theme", { direction: null, themeId: otherTheme.id }, ctx)).toBe("Done. The whole site now uses this theme.")
   })
 })
 

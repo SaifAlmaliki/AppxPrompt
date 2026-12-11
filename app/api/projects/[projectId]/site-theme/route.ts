@@ -1,0 +1,36 @@
+import { NextResponse } from "next/server"
+import { z } from "zod"
+
+import { activeBuild } from "@/lib/agent/builds"
+import { saveSiteTheme } from "@/lib/generated-site/theme"
+import { errorResponse, type ErrorKey } from "@/lib/i18n/server"
+import { requireSiteOwner } from "@/lib/web-projects/guard"
+
+type Context = { params: Promise<{ projectId: string }> }
+
+const themeSchema = z.object({ themeId: z.string().min(1).max(100) })
+
+/** The key goes along as `reason`, so the workspace can say what's happening in its own words. */
+function error(key: ErrorKey, status: number) {
+  return errorResponse(key, status, { reason: key })
+}
+
+/**
+ * Switches the owner's website to another theme of its design direction, free: the plan, and the generated files
+ * that hold the theme, written into the preview. Refused while the site is being built, as the agent's set_theme is,
+ * since the build writes those files too. `synced: false` means the preview gets them when it next starts.
+ */
+export async function PUT(request: Request, { params }: Context) {
+  const { projectId } = await params
+  const owner = await requireSiteOwner(projectId)
+  if (owner instanceof Response) return owner
+  const { project } = owner
+
+  const parsed = themeSchema.safeParse(await request.json().catch(() => null))
+  if (!parsed.success) return error("invalidRequest", 400)
+  if (project.status === "building" || (await activeBuild(project.id))) return error("siteThemeBuilding", 409)
+
+  const saved = await saveSiteTheme(project.id, parsed.data.themeId)
+  if (!saved) return error("themeNotFound", 404)
+  return NextResponse.json({ ok: true, plan: saved.plan, files: saved.files, synced: saved.synced }, { headers: { "cache-control": "no-store" } })
+}

@@ -162,7 +162,8 @@ export function SiteChatPanel({
                   />
                   {message.plan && (
                     <PagePlanCard
-                      plan={message.plan}
+                      // The current card shows the theme the site has now, which the switcher may have changed since.
+                      plan={message.id === latestPlanId && agent.plan ? { ...message.plan, design: agent.plan.design } : message.plan}
                       state={planState(message)}
                       pages={pages}
                       disabled={busy}

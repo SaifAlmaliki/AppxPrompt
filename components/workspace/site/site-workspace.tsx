@@ -8,6 +8,7 @@ import { ActivityIcon, Code2Icon, EyeIcon, GlobeIcon, LayoutGridIcon, MessageSqu
 import { useSiteAgent } from "@/hooks/use-site-agent"
 import { useSiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { useSitePreview } from "@/hooks/use-site-preview"
+import { useSiteTheme } from "@/hooks/use-site-theme"
 import { useAuth } from "@/lib/auth-client"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
@@ -22,6 +23,7 @@ import { SiteCanvas } from "@/components/workspace/site/site-canvas"
 import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
 import { SiteCodeView } from "@/components/workspace/site/site-code-view"
 import { SitePreview } from "@/components/workspace/site/site-preview"
+import { SiteThemeSwitcher } from "@/components/workspace/site/site-theme-switcher"
 import { SiteWorkspaceHeader } from "@/components/workspace/site/site-workspace-header"
 
 // The editor brings the class groups and the whole section library, so it loads the first time Edit is on.
@@ -80,6 +82,8 @@ export function SiteWorkspace({
   const shellBuilt = Boolean(agent.plan?.buildSteps?.shell)
   const preview = useSitePreview(project.id, !readOnly && shellBuilt)
   const editor = useSiteInlineEditor(project.id, agent, imageTools, readOnly, imageHosts)
+  // Only the owner switches themes; there's no switcher, and nothing posted to a frame, for a viewer.
+  const theme = useSiteTheme(project.id, agent, !readOnly && Boolean(agent.plan))
   const { user, refresh: refreshAccount } = useAuth()
 
   // A build is charged when it starts, and what it didn't finish comes back if it fails.
@@ -132,8 +136,20 @@ export function SiteWorkspace({
   // The status is null on the server, so `window` is only read in the browser. A viewer has none, and nor does a
   // site whose shell isn't written yet, so both see wireframes.
   const previewUrl = !readOnly && shellBuilt && preview.status ? framedPreviewUrl(preview.status, window.location.origin) : null
+  const themeSwitcher =
+    !readOnly && theme.direction && theme.themeId ? (
+      <SiteThemeSwitcher direction={theme.direction} themeId={theme.themeId} onChange={theme.change} disabled={theme.disabled} />
+    ) : null
   const canvas = (
-    <SiteCanvas plan={agent.plan} pages={agent.pages} previewUrl={previewUrl} activity={agent.activity} onOpenPage={openPage} />
+    <SiteCanvas
+      plan={agent.plan}
+      pages={agent.pages}
+      previewUrl={previewUrl}
+      activity={agent.activity}
+      onOpenPage={openPage}
+      themeFrames={theme.frames}
+      themeSwitcher={themeSwitcher}
+    />
   )
   const right = (
     <Tabs
@@ -183,7 +199,7 @@ export function SiteWorkspace({
           </div>
         ) : (
           <>
-            <SitePreview preview={preview} title={agent.title} path={path} editor={editor} />
+            <SitePreview preview={preview} title={agent.title} path={path} editor={editor} themeFrames={theme.frames} />
             {editor.editing && (
               <SiteElementEditor editor={editor} plan={agent.plan} onStartPreview={preview.retry} onReloadPreview={preview.reload} />
             )}

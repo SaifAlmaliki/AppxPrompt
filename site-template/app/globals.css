@@ -33,7 +33,7 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-  --shadow-card: var(--shadow-card);
+  --shadow-card: var(--appx-shadow-card);
 }
 
 @theme {
@@ -88,7 +88,7 @@
   --warning: #875400;
   --danger: #b3261e;
   --radius: 0.125rem;
-  --shadow-card: none;
+  --appx-shadow-card: none;
   --heading-weight: 500;
   --heading-tracking: -0.01em;
   --eyebrow-case: uppercase;

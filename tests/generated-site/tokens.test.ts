@@ -57,12 +57,21 @@ describe("siteGlobalsCss", () => {
     expect(css).toContain("--font-sans: var(--appx-font-text), sans-serif;")
     expect(css).toContain("--radius-sm: calc(var(--radius) - 4px);")
     expect(css).toContain("--radius-xl: calc(var(--radius) + 4px);")
-    expect(css).toContain("--shadow-card: var(--shadow-card);")
+    expect(block(css, "@theme inline")).toContain("--shadow-card: var(--appx-shadow-card);")
     expect(block(css, ":root")).toContain("--radius: 0.125rem;")
-    expect(block(css, ":root")).toContain("--shadow-card: none;")
+    expect(block(css, ":root")).toContain("--appx-shadow-card: none;")
     const bold = siteGlobalsCss({ direction: "bold-modern", themeId: "signal", mode: "light" }, "en")
     expect(bold).toContain("--font-display: var(--appx-font-display), sans-serif;")
-    expect(bold).toContain("--shadow-card: 4px 4px 0 var(--foreground);")
+    expect(block(bold, ":root")).toContain("--appx-shadow-card: 4px 4px 0 var(--foreground);")
+  })
+
+  it("names the shadow's raw variable apart from the token that reads it", () => {
+    const out = siteGlobalsCss(DEFAULT_SITE_DESIGN, "en")
+    expect(out).toContain("--shadow-card: var(--appx-shadow-card)")
+    expect(out).toMatch(/--appx-shadow-card: [^;]+;/)
+    expect(out).not.toMatch(/--shadow-card: var\(--shadow-card\)/)
+    // Only the @theme inline token is called --shadow-card; :root holds the raw value.
+    expect(block(out, ":root")).not.toMatch(/(^|\s)--shadow-card:/)
   })
 
   it("puts the light theme in :root and its pair in .dark", () => {

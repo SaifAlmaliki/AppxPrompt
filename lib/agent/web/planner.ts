@@ -14,15 +14,13 @@ import type { ProjectRun } from "@/lib/agent/runs"
 import { canRetry, OUT_OF_TIME, outOfTime, PLANNER_HARD_STOP_MS, turnReply } from "@/lib/agent/turn-budget"
 import { webPlannerInstructions, type WebPlannerState } from "@/lib/agent/web/instructions"
 import { sitePageCostRows } from "@/lib/agent/web/pages-store"
-import { mergeSitePlan, normalizeSitePlan, sitePlanSchema, sitePlanTitle } from "@/lib/agent/web/site-plan"
+import { normalizeSitePlan, sitePlanSchema, sitePlanTitle } from "@/lib/agent/web/site-plan"
 import { pageLimitMessage } from "@/lib/billing/credits"
-import { DESIGN_DIRECTIONS, DIRECTION_IDS, normalizeSiteDesign } from "@/lib/generated-site/directions"
-import { generatedSiteFiles } from "@/lib/generated-site/site-files"
-import { putSiteFiles } from "@/lib/generated-site/store"
+import { DESIGN_DIRECTIONS, DIRECTION_IDS } from "@/lib/generated-site/directions"
+import { saveSiteDesign } from "@/lib/generated-site/theme"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { buildCost, PLANS } from "@/lib/plans"
 import { isWebPlatform } from "@/lib/projects"
-import { getSiteRunner } from "@/lib/site-sandbox/runner"
 import { isSitePlan, type SitePlan } from "@/lib/site-protocol"
 
 export type WebPlannerContext = WebPlannerState & {
@@ -162,16 +160,13 @@ const setTheme = tool<typeof themeSchema, WebPlannerContext>({
       return `Theme not saved: the ${name} direction's themes are ${themes.map((theme) => theme.id).join(", ")}. Use one of these ids, or name its direction too.`
     }
 
-    ctx.plan = await mergeSitePlan(ctx.projectId, { design: normalizeSiteDesign({ direction, themeId }) })
+    // Once the build has written the generated files, the ones the new design changes are rewritten for the preview,
+    // as the owner's theme switcher does.
+    const saved = await saveSiteDesign(ctx.projectId, ctx.plan, { direction, themeId })
+    ctx.plan = saved.plan
     // A plan proposed earlier this turn is saved with the reply, so its card shows the theme it now has.
     if (ctx.proposedPlan) ctx.proposedPlan = ctx.plan
-    // Once the build has written the generated files, they're rewritten from the new design for the preview.
-    if (ctx.plan.buildSteps?.shell) {
-      const files = generatedSiteFiles(ctx.plan)
-      await putSiteFiles(ctx.projectId, files)
-      await getSiteRunner().sync(ctx.projectId, files)
-      ctx.run.emit({ type: "site-files", put: files, removed: [] })
-    }
+    if (saved.files.length > 0) ctx.run.emit({ type: "site-files", put: saved.files, removed: [] })
     ctx.run.emit({ type: "site-plan", plan: ctx.plan })
     return "Done. The whole site now uses this theme."
   },

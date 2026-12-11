@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { CircleDashedIcon, LayoutGridIcon, MaximizeIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react"
 
 import { useActivityText } from "@/hooks/use-activity-text"
+import { useSiteThemeFrame } from "@/hooks/use-site-theme"
 import type { Activity } from "@/lib/agent-protocol"
 import {
   CANVAS_FRAME,
@@ -24,6 +25,7 @@ import {
   type CanvasView,
 } from "@/lib/site-canvas"
 import type { ProjectPage, SitePlan } from "@/lib/site-protocol"
+import type { SiteThemeFrames } from "@/lib/site-theme-frames"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -53,6 +55,8 @@ export function SiteCanvas({
   previewUrl,
   activity,
   onOpenPage,
+  themeFrames,
+  themeSwitcher,
 }: {
   plan: SitePlan | null
   pages: ProjectPage[]
@@ -61,6 +65,10 @@ export function SiteCanvas({
   /** The agent's current activity, shown while there's nothing to draw yet. */
   activity: Activity | null
   onOpenPage: (page: Pick<ProjectPage, "path">) => void
+  /** The owner's instant theme, which each live frame is put on. */
+  themeFrames?: SiteThemeFrames | null
+  /** The owner's theme switcher, across the top of the board. */
+  themeSwitcher?: React.ReactNode
 }) {
   const t = useTranslations("canvas")
   const tSite = useTranslations("workspace.site.canvas")
@@ -246,6 +254,7 @@ export function SiteCanvas({
                 zoom={view.zoom}
                 labelSpace={grid.labelSpace}
                 siteDir={siteDir}
+                themeFrames={themeFrames ?? null}
                 onOpen={open}
                 onReveal={reveal}
                 onSettled={settle}
@@ -256,6 +265,10 @@ export function SiteCanvas({
 
         {count === 0 && <CanvasEmptyState activity={activity} />}
       </div>
+
+      {themeSwitcher && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-9 *:pointer-events-auto">{themeSwitcher}</div>
+      )}
 
       <div
         role="toolbar"
@@ -288,6 +301,7 @@ function sameFrameProps(a: React.ComponentProps<typeof PageFrameView>, b: React.
     a.zoom === b.zoom &&
     a.labelSpace === b.labelSpace &&
     a.siteDir === b.siteDir &&
+    a.themeFrames === b.themeFrames &&
     a.onOpen === b.onOpen &&
     a.onReveal === b.onReveal &&
     a.onSettled === b.onSettled &&
@@ -304,6 +318,7 @@ function PageFrameView({
   zoom,
   labelSpace,
   siteDir,
+  themeFrames,
   onOpen,
   onReveal,
   onSettled,
@@ -318,6 +333,7 @@ function PageFrameView({
   labelSpace: number
   /** The site's own direction, which its page is drawn in. */
   siteDir: "rtl" | "ltr"
+  themeFrames: SiteThemeFrames | null
   onOpen: (frame: CanvasFrame, event: React.MouseEvent) => void
   onReveal: (frame: CanvasFrame) => void
   onSettled: (key: string) => void
@@ -328,6 +344,9 @@ function PageFrameView({
   const [started, setStarted] = React.useState(false)
   if (mayLoad && !started) setStarted(true)
   const live = Boolean(frame.src && loadKey && (mayLoad || started))
+  const iframeRef = React.useRef<HTMLIFrameElement>(null)
+  // Its page runs the same inspector as the Preview tab's, so it takes the owner's instant theme too.
+  useSiteThemeFrame(themeFrames, iframeRef, live ? frame.src : null)
   // Labels, marks, outlines and corners keep their size on screen at any zoom.
   const unscale = 1 / zoom
   // The name keeps its screen size, but never outgrows the space its row keeps for it when zoomed out.
@@ -385,6 +404,7 @@ function PageFrameView({
           {live && (
             // Seen, never used: no pointer, no focus, nothing read out. The frame's button opens the page.
             <iframe
+              ref={iframeRef}
               src={frame.src!}
               title={t("frameTitle", { name: frame.name })}
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups"

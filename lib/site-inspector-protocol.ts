@@ -14,3 +14,14 @@ export function sourceVersion(code: string): string {
   }
   return (hash >>> 0).toString(16).padStart(8, "0")
 }
+
+/** A frame's origin, from the address it was sent to; null when there's none to trust. */
+export function frameOriginOf(url: string | null): string | null {
+  if (!url) return null
+  try {
+    const { origin } = new URL(url)
+    return origin === "null" ? null : origin
+  } catch {
+    return null
+  }
+}

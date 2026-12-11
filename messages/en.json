@@ -923,6 +923,16 @@
           "retry": "Try again"
         }
       },
+      "themeSwitcher": {
+        "trigger": "Site theme: {name}. Change the theme",
+        "label": "Site theme",
+        "mode": {
+          "light": "Light",
+          "dark": "Dark"
+        },
+        "building": "Your site is being built. You can switch its theme once it's done.",
+        "saveFailed": "Couldn't save the theme, so your site is back to the one it had. Please try again."
+      },
       "readOnly": {
         "title": "The live preview is for the owner only",
         "body": "Only the person who made this website can open its live preview."
@@ -1924,6 +1934,7 @@
     "projectNotFound": "Project not found.",
     "webNotYet": "This isn't available for websites yet.",
     "themeNotFound": "Theme not found.",
+    "siteThemeBuilding": "Your site is being built. You can switch its theme once it's done.",
     "sessionLookupFailed": "Session lookup failed.",
     "anonymousCreator": "AppxPrompt creator",
     "passthrough": "{message}",
