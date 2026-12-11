@@ -1,0 +1,405 @@
+// Finds an element of a website's code by the preview's source stamp, and writes the owner's edits into it: Tailwind
+// classes, literal text, image src and alt, and the literal props of a section's call site. Loaded on demand with
+// `await import("@/lib/site-element-source")`, as lib/element-source.ts is, so the parser stays out of the bundle
+// until someone edits a page.
+//
+// Edits are applied to the code the preview runs, whose lines the elements are stamped with (by
+// lib/generated-site/stamp.ts, with the same parser). Splicing keeps the rest of the file exactly as it was.
+
+import { parse } from "@babel/parser"
+
+import { parseSource } from "@/lib/element-source"
+import { classGroupOf, responsiveGroupOf, SITE_CLASS_GROUPS, type SiteClassGroup, siteElementKind } from "@/lib/site-class-tokens"
+
+// Babel's node types are large and only a few fields are read.
+type Node = { type: string; start: number; end: number; loc: { start: { line: number } }; [key: string]: any }
+type Splice = { start: number; end: number; text: string }
+
+export type SiteElementEdit = {
+  source: string
+  classes?: Partial<Record<SiteClassGroup, string | null>>
+  text?: string
+  src?: string
+  alt?: string
+  /** A section call site's literal text props, by name. */
+  props?: Record<string, string>
+  /** A section call site's literal `image={{ src, alt }}`. */
+  image?: { src?: string; alt?: string }
+}
+
+export type SiteComponentProp = { name: string; value: string; kind: "text" | "image-src" | "image-alt" }
+
+export type SiteElementInfo = {
+  /** False when the element can't be found for sure: then only the AI can edit it. */
+  editable: boolean
+  reason?: "ambiguous" | "not-found" | "parse"
+  /** The text, if it's written in the code rather than coming from data or props. */
+  text: string | null
+  classes: { editable: boolean; current: Partial<Record<SiteClassGroup, string>>; responsive: SiteClassGroup[] }
+  src?: string
+  alt?: string
+  /** A component's call site, such as a page's `<HeroSplit … />`: the component's name. */
+  componentName?: string
+  /** Its props written as literals, after any spread: the ones the owner can edit by hand. */
+  props?: SiteComponentProp[]
+  /** It takes props from a spread (`{...copy.hero}`), which only the AI can edit. */
+  spread?: boolean
+}
+
+const CLASS_FUNCTIONS = new Set(["cn", "clsx", "cva", "tw"])
+/** Props of the sections that choose a layout or link rather than hold copy. */
+const NOT_COPY = new Set(["id", "key", "ref", "className", "style", "variant", "size", "imageSide", "from", "href", "ratio", "today", "timeZone", "type", "as", "src", "alt"])
+
+let parsed: { code: string; elements: Node[] } | null = null
+
+function parseFile(code: string) {
+  if (parsed?.code === code) return parsed
+  // As lib/generated-site/stamp.ts parses, so the lines match its stamps.
+  const ast = parse(code, { sourceType: "module", plugins: ["typescript", "jsx"] }) as unknown as Node
+  const elements: Node[] = []
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) return value.forEach(visit)
+    if (!value || typeof value !== "object" || !("type" in value)) return
+    const node = value as Node
+    if (node.type === "JSXElement") elements.push(node)
+    for (const key of Object.keys(node)) {
+      if (key !== "loc" && key !== "extra" && key !== "comments" && key !== "errors" && key !== "tokens") visit(node[key])
+    }
+  }
+  visit(ast.program)
+  parsed = { code, elements }
+  return parsed
+}
+
+/** As the stamp names it: <motion.div> after its last part. */
+function tagName(element: Node) {
+  const name = element.openingElement.name
+  return String(name.type === "JSXMemberExpression" ? name.property.name : name.name)
+}
+
+type Located = { element: Node } | { reason: "ambiguous" | "not-found" | "parse" }
+
+/** Only the line and tag are stamped, so two of the same tag on one line can't be told apart. */
+function locate(code: string, source: string): Located {
+  const location = parseSource(source)
+  if (!location) return { reason: "not-found" }
+  let elements: Node[]
+  try {
+    elements = parseFile(code).elements
+  } catch {
+    return { reason: "parse" }
+  }
+  const matches = elements.filter((element) => element.loc.start.line === location.line && tagName(element) === location.type)
+  if (matches.length === 1) return { element: matches[0] }
+  return { reason: matches.length === 0 ? "not-found" : "ambiguous" }
+}
+
+function attribute(element: Node, name: string): Node | undefined {
+  return element.openingElement.attributes.find((attr: Node) => attr.type === "JSXAttribute" && attr.name.name === name)
+}
+
+function endOfTagName(element: Node) {
+  const opening = element.openingElement
+  return opening.typeArguments?.end ?? opening.typeParameters?.end ?? opening.name.end
+}
+
+const isStaticString = (node: Node | undefined) => node?.type === "StringLiteral" || (node?.type === "TemplateLiteral" && node.expressions.length === 0)
+
+const cooked = (node: Node): string => (node.type === "StringLiteral" ? node.value : node.quasis[0].value.cooked)
+
+/** The literal value of an attribute (`a="…"`, `a={"…"}`, ``a={`…`}``), or undefined. */
+function literalValue(value: Node | null | undefined): string | undefined {
+  if (!value) return undefined
+  if (value.type === "StringLiteral") return value.value
+  if (value.type === "JSXExpressionContainer" && isStaticString(value.expression)) return cooked(value.expression)
+  return undefined
+}
+
+// ---------- Classes ----------
+
+type ClassString = { kind: "none" } | { kind: "dynamic" } | { kind: "static"; start: number; end: number; tokens: string[] }
+
+/** The class string written in the code, which is all that can be edited by hand. */
+function classString(code: string, element: Node): ClassString {
+  const attr = attribute(element, "className")
+  if (!attr) return { kind: "none" }
+  let node: Node | undefined
+  const value = attr.value
+  if (value?.type === "StringLiteral") node = value
+  else if (value?.type === "JSXExpressionContainer") {
+    const expression = value.expression
+    if (isStaticString(expression)) node = expression
+    else if (expression.type === "CallExpression" && expression.callee.type === "Identifier" && CLASS_FUNCTIONS.has(expression.callee.name)) {
+      node = expression.arguments.find(isStaticString)
+    }
+  }
+  if (!node) return { kind: "dynamic" }
+  const start = node.start + 1
+  const end = node.end - 1
+  const raw = code.slice(start, end)
+  // Escapes would need cooking and re-escaping, and classes never need them.
+  if (raw.includes("\\")) return { kind: "dynamic" }
+  return { kind: "static", start, end, tokens: raw.split(/\s+/).filter(Boolean) }
+}
+
+/** A section's call site takes the props its type names, which may not include className. */
+function acceptsNewClassName(element: Node) {
+  const tag = tagName(element)
+  return !/^[A-Z]/.test(tag) || siteElementKind(tag) !== "container"
+}
+
+function classSplices(code: string, element: Node, classes: SiteElementEdit["classes"]): Splice[] {
+  const entries = Object.entries(classes ?? {}).filter(
+    (entry): entry is [SiteClassGroup, string | null] =>
+      Object.hasOwn(SITE_CLASS_GROUPS, entry[0]) && (entry[1] === null || SITE_CLASS_GROUPS[entry[0] as SiteClassGroup].values.includes(entry[1] as string)),
+  )
+  if (entries.length === 0) return []
+  const added = entries.flatMap(([, value]) => (value === null ? [] : [value]))
+  const current = classString(code, element)
+  if (current.kind === "dynamic") return []
+  if (current.kind === "none") {
+    if (added.length === 0 || !acceptsNewClassName(element)) return []
+    const at = endOfTagName(element)
+    return [{ start: at, end: at, text: ` className="${added.join(" ")}"` }]
+  }
+  const kept = current.tokens.filter((token) => !entries.some(([group]) => SITE_CLASS_GROUPS[group].family.test(token)))
+  const text = [...kept, ...added].join(" ")
+  return text === code.slice(current.start, current.end) ? [] : [{ start: current.start, end: current.end, text }]
+}
+
+function inspectClasses(code: string, element: Node): SiteElementInfo["classes"] {
+  const current = classString(code, element)
+  if (current.kind === "dynamic") return { editable: false, current: {}, responsive: [] }
+  if (current.kind === "none") return { editable: acceptsNewClassName(element), current: {}, responsive: [] }
+  const groups: Partial<Record<SiteClassGroup, string>> = {}
+  const responsive = new Set<SiteClassGroup>()
+  for (const token of current.tokens) {
+    const group = classGroupOf(token)
+    if (group) groups[group] = token
+    const variant = responsiveGroupOf(token)
+    if (variant) responsive.add(variant)
+  }
+  const order = Object.keys(SITE_CLASS_GROUPS) as SiteClassGroup[]
+  return { editable: true, current: groups, responsive: order.filter((group) => responsive.has(group)) }
+}
+
+// ---------- Text and attributes ----------
+
+/** JSX text as React renders it: each line trimmed where it meets a line break, the lines joined with a space. */
+function jsxText(value: string) {
+  const lines = value.split(/\r\n|\n|\r/)
+  let lastNonEmpty = 0
+  lines.forEach((line, i) => {
+    if (/[^ \t]/.test(line)) lastNonEmpty = i
+  })
+  let text = ""
+  lines.forEach((line, i) => {
+    let trimmed = line.replace(/\t/g, " ")
+    if (i > 0) trimmed = trimmed.replace(/^[ ]+/, "")
+    if (i < lines.length - 1) trimmed = trimmed.replace(/[ ]+$/, "")
+    if (trimmed) text += i === lastNonEmpty ? trimmed : `${trimmed} `
+  })
+  return text
+}
+
+/** The text an element holds when it's written right there in the code, or null. */
+function literalText(element: Node): string | null {
+  const children = element.children as Node[]
+  if (children.length === 0) return element.closingElement ? "" : null
+  let text = ""
+  for (const child of children) {
+    if (child.type === "JSXText") text += jsxText(child.value)
+    else if (child.type === "JSXExpressionContainer" && isStaticString(child.expression)) text += cooked(child.expression)
+    else if (child.type === "JSXExpressionContainer" && child.expression.type === "JSXEmptyExpression") continue
+    else return null
+  }
+  return text
+}
+
+/** Plain JSX text when it reads back the same and a formatter can't change it, otherwise a string. */
+function formatText(text: string) {
+  const plain = text !== "" && !/[{}<>&\r\n\t\u2028\u2029]/.test(text) && text === text.trim() && !text.includes("  ")
+  return plain ? text : `{${JSON.stringify(text)}}`
+}
+
+function formatAttribute(name: string, value: string) {
+  const plain = !/["\\{}<>&\r\n\u2028\u2029]/.test(value)
+  return plain ? `${name}="${value}"` : `${name}={${JSON.stringify(value)}}`
+}
+
+function textSplices(element: Node, text: string | undefined): Splice[] {
+  if (text === undefined || literalText(element) === null) return []
+  const children = element.children as Node[]
+  const start = children[0]?.start ?? element.openingElement.end
+  return [{ start, end: children.at(-1)?.end ?? start, text: formatText(text) }]
+}
+
+function imageSplices(element: Node, edit: SiteElementEdit): Splice[] {
+  if (siteElementKind(tagName(element)) !== "image") return []
+  const splices: Splice[] = []
+  for (const name of ["src", "alt"] as const) {
+    const value = edit[name]
+    if (value === undefined) continue
+    const existing = attribute(element, name)
+    if (!existing) {
+      const at = endOfTagName(element)
+      splices.push({ start: at, end: at, text: ` ${formatAttribute(name, value)}` })
+    } else if (literalValue(existing.value) !== undefined) {
+      splices.push({ start: existing.start, end: existing.end, text: formatAttribute(name, value) })
+    }
+  }
+  return splices
+}
+
+// ---------- Component call sites ----------
+
+const isComponentCall = (element: Node) => /^[A-Z]/.test(tagName(element)) && siteElementKind(tagName(element)) === "container"
+
+function propertyName(property: Node) {
+  if (property.type !== "ObjectProperty" || property.computed) return null
+  return property.key.type === "Identifier" ? property.key.name : property.key.type === "StringLiteral" ? property.key.value : null
+}
+
+type PropSite = SiteComponentProp & { node: Node }
+
+/** The props written as literals after the last spread: a spread may override any prop before it. */
+function componentProps(element: Node): { props: PropSite[]; spread: boolean } {
+  const attributes = element.openingElement.attributes as Node[]
+  const lastSpread = attributes.findLastIndex((attr) => attr.type === "JSXSpreadAttribute")
+  const props: PropSite[] = []
+  for (const attr of attributes.slice(lastSpread + 1)) {
+    if (attr.type !== "JSXAttribute" || attr.name.type !== "JSXIdentifier") continue
+    const name = String(attr.name.name)
+    if (name === "image") {
+      const object = attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : null
+      if (object?.type !== "ObjectExpression") continue
+      for (const key of ["src", "alt"] as const) {
+        const property = (object.properties as Node[]).findLast((p) => propertyName(p) === key)
+        if (property && isStaticString(property.value)) props.push({ name, value: cooked(property.value), kind: `image-${key}`, node: property.value })
+      }
+      continue
+    }
+    if (NOT_COPY.has(name) || name.startsWith("data-") || /(?:ClassName|Id)$/.test(name)) continue
+    const value = literalValue(attr.value)
+    if (value !== undefined) props.push({ name, value, kind: "text", node: attr })
+  }
+  return { props, spread: lastSpread >= 0 }
+}
+
+function propSplices(element: Node, edit: SiteElementEdit): Splice[] {
+  if (!isComponentCall(element) || (!edit.props && !edit.image)) return []
+  const { props } = componentProps(element)
+  const splices: Splice[] = []
+  for (const [name, value] of Object.entries(edit.props ?? {})) {
+    const prop = props.findLast((p) => p.kind === "text" && p.name === name)
+    if (prop) splices.push({ start: prop.node.start, end: prop.node.end, text: formatAttribute(name, value) })
+  }
+  for (const key of ["src", "alt"] as const) {
+    const value = edit.image?.[key]
+    const prop = props.find((p) => p.kind === `image-${key}`)
+    if (value !== undefined && prop) splices.push({ start: prop.node.start, end: prop.node.end, text: JSON.stringify(value) })
+  }
+  return splices
+}
+
+// ---------- Reading ----------
+
+export function inspectSiteElement(code: string, source: string): SiteElementInfo {
+  const located = locate(code, source)
+  if (!("element" in located)) return { editable: false, reason: located.reason, text: null, classes: { editable: false, current: {}, responsive: [] } }
+  const { element } = located
+  const info: SiteElementInfo = { editable: true, text: literalText(element), classes: inspectClasses(code, element) }
+  const src = literalValue(attribute(element, "src")?.value)
+  const alt = literalValue(attribute(element, "alt")?.value)
+  if (src !== undefined) info.src = src
+  if (alt !== undefined) info.alt = alt
+  if (isComponentCall(element)) {
+    const { props, spread } = componentProps(element)
+    info.componentName = tagName(element)
+    info.props = props.map(({ name, value, kind }) => ({ name, value, kind }))
+    info.spread = spread
+  }
+  return info
+}
+
+// ---------- Writing ----------
+
+function merge(a: SiteElementEdit, b: SiteElementEdit): SiteElementEdit {
+  return {
+    ...a,
+    ...Object.fromEntries(Object.entries(b).filter(([, value]) => value !== undefined)),
+    classes: { ...a.classes, ...b.classes },
+    props: { ...a.props, ...b.props },
+    image: { ...a.image, ...b.image },
+  }
+}
+
+function allSplices(code: string, edits: SiteElementEdit[]): Splice[] {
+  const bySource = new Map<string, SiteElementEdit>()
+  for (const edit of edits) bySource.set(edit.source, bySource.has(edit.source) ? merge(bySource.get(edit.source)!, edit) : edit)
+  const splices: Splice[] = []
+  for (const [source, edit] of bySource) {
+    const located = locate(code, source)
+    if (!("element" in located)) continue
+    const { element } = located
+    splices.push(...classSplices(code, element, edit.classes), ...imageSplices(element, edit), ...propSplices(element, edit), ...textSplices(element, edit.text))
+  }
+  // Stable, so insertions at one point keep their order; an overlapping splice can't happen, but would be dropped.
+  const sorted = splices.sort((a, b) => a.start - b.start)
+  return sorted.filter((splice, i) => i === 0 || splice.start >= sorted[i - 1].end)
+}
+
+function applySplices(code: string, splices: Splice[]) {
+  let next = ""
+  let position = 0
+  for (const splice of splices) {
+    next += code.slice(position, splice.start) + splice.text
+    position = splice.end
+  }
+  return next + code.slice(position)
+}
+
+/** `code` with the edit written in. Code is returned as it is when the element can't be found for sure. */
+export function applySiteElementEdit(code: string, edit: SiteElementEdit): string {
+  return applySiteElementEdits(code, [edit])
+}
+
+/** `code` with every edit written in, from one parse. Edits whose element can't be found are skipped. */
+export function applySiteElementEdits(code: string, edits: SiteElementEdit[]): string {
+  try {
+    parseFile(code)
+  } catch {
+    return code
+  }
+  return applySplices(code, allSplices(code, edits))
+}
+
+/**
+ * Where the element `source` stamps in `base` is once `edits` are written in, and its code then. The stamp names a
+ * line of `base`, the code the preview runs, while the owner's unsaved edits change the code the agent and the code
+ * view see: this is the line and snippet to show them. Edits never add line breaks today, but it doesn't rely on it.
+ */
+export function siteElementInCurrentCode(base: string, edits: SiteElementEdit[], source: string): { line: number; snippet: string } {
+  const located = locate(base, source)
+  if (!("element" in located)) return { line: parseSource(source)?.line ?? 1, snippet: "" }
+  const { element } = located
+  const splices = allSplices(base, edits)
+  const code = applySplices(base, splices)
+  const shift = (offset: number, inclusive: boolean) =>
+    splices.reduce((sum, splice) => {
+      const before = inclusive ? splice.start <= offset : splice.start < offset
+      return before ? sum + splice.text.length - (splice.end - splice.start) : sum
+    }, offset)
+  const start = shift(element.start, false)
+  const end = shift(element.end, true)
+  // Counted by the parser, as the stamps are.
+  let line: number
+  try {
+    line = parseFile(code).elements.find((node) => node.start === start)?.loc.start.line ?? lineAt(code, start)
+  } catch {
+    line = lineAt(code, start)
+  }
+  return { line, snippet: code.slice(start, end) }
+}
+
+const lineAt = (code: string, offset: number) => code.slice(0, offset).split(/\r\n|[\n\r\u2028\u2029]/).length

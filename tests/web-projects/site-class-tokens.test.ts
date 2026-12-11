@@ -1,0 +1,122 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { describe, expect, it } from "vitest"
+
+import { SITE_COLOR_ALIASES, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
+import { siteGlobalsCss } from "@/lib/generated-site/generate/tokens"
+import { classGroupOf, fieldsForKind, SITE_CLASS_GROUPS, type SiteClassGroup, siteElementKind } from "@/lib/site-class-tokens"
+
+const GROUPS = Object.keys(SITE_CLASS_GROUPS) as SiteClassGroup[]
+const matching = (token: string) => GROUPS.filter((group) => SITE_CLASS_GROUPS[group].family.test(token))
+
+/** The font sizes a globals.css defines: `--text-<name>`, less the line heights. */
+const fontSizesIn = (css: string) => [...css.matchAll(/--text-([\w-]+?):/g)].map((match) => match[1]).filter((name) => !name.endsWith("--line-height"))
+
+describe("site class groups", () => {
+  it("has the groups the editor offers, in order", () => {
+    expect(GROUPS).toEqual(["px", "py", "pt", "pb", "ps", "pe", "mt", "mb", "gap", "font-size", "text-color", "bg-color", "border-color", "text-align", "items", "justify"])
+  })
+
+  it("sorts tokens into their group", () => {
+    expect(classGroupOf("text-lg")).toBe("font-size")
+    expect(classGroupOf("text-primary")).toBe("text-color")
+    expect(classGroupOf("text-center")).toBe("text-align")
+    expect(classGroupOf("md:px-4")).toBeNull()
+    expect(classGroupOf("hover:text-primary")).toBeNull()
+    expect(classGroupOf("[&>p]:px-4")).toBeNull()
+    expect(classGroupOf("px-[13px]")).toBe("px")
+    expect(classGroupOf("text-lg/7")).toBe("font-size")
+    expect(classGroupOf("text-primary/80")).toBe("text-color")
+    expect(classGroupOf("-mt-4")).toBe("mt")
+    expect(classGroupOf("gap-x-4")).toBeNull()
+    expect(classGroupOf("justify-items-center")).toBeNull()
+    expect(classGroupOf("justify-between")).toBe("justify")
+    expect(classGroupOf("items-stretch")).toBe("items")
+    expect(classGroupOf("text-balance")).toBeNull()
+    expect(classGroupOf("bg-[url(/a.png)]")).toBeNull()
+    expect(classGroupOf("border-2")).toBeNull()
+    expect(classGroupOf("border-x-primary")).toBeNull()
+    expect(classGroupOf("p-4")).toBeNull()
+  })
+
+  it("never puts a text- token in two groups", () => {
+    const cases: [string, SiteClassGroup][] = [
+      ["text-lg", "font-size"],
+      ["text-primary", "text-color"],
+      ["text-center", "text-align"],
+      ["text-display", "font-size"],
+      ["text-title", "font-size"],
+      ["text-8xl", "font-size"],
+      ["text-9xl", "font-size"],
+      ["text-muted-foreground", "text-color"],
+      ["text-muted", "text-color"],
+      ["text-primary/80", "text-color"],
+      ["text-primary-foreground", "text-color"],
+      ["text-lg/[1.4]", "font-size"],
+      ["text-[14px]", "font-size"],
+      ["text-[length:var(--x)]", "font-size"],
+      ["text-(length:--x)", "font-size"],
+      ["text-[#fff]", "text-color"],
+      ["text-[color:var(--x)]", "text-color"],
+      ["text-(--brand)", "text-color"],
+      ["text-white", "text-color"],
+      ["text-blue-500", "text-color"],
+      ["text-start", "text-align"],
+      ["text-justify", "text-align"],
+      ["bg-[#123456]", "bg-color"],
+      ["bg-blue-500/50", "bg-color"],
+      ["bg-card", "bg-color"],
+      ["border-border", "border-color"],
+      ["border-destructive", "border-color"],
+    ]
+    for (const [token, group] of cases) expect([token, matching(token)]).toEqual([token, [group]])
+  })
+
+  it("counts every font size the template and the generated tokens define", () => {
+    const template = readFileSync(join(process.cwd(), "site-template/app/globals.css"), "utf8")
+    const generated = siteGlobalsCss({ direction: "editorial" } as never, "en")
+    const sizes = new Set([...fontSizesIn(template), ...fontSizesIn(generated)])
+    expect(sizes).toEqual(expect.objectContaining({ size: 15 }))
+    for (const size of sizes) expect(matching(`text-${size}`)).toEqual(["font-size"])
+  })
+
+  it("counts every site colour and alias in the colour groups, and offers only the tokens", () => {
+    for (const prefix of ["text", "bg", "border"] as const) {
+      const group = `${prefix}-color` as SiteClassGroup
+      for (const name of [...SITE_COLOR_TOKENS, ...Object.keys(SITE_COLOR_ALIASES)]) expect(matching(`${prefix}-${name}`)).toEqual([group])
+      expect(SITE_CLASS_GROUPS[group].values).toEqual(SITE_COLOR_TOKENS.map((token) => `${prefix}-${token}`))
+    }
+    expect(SITE_CLASS_GROUPS["text-color"].values).not.toContain("text-white")
+  })
+
+  it("offers the brief's values", () => {
+    expect(SITE_CLASS_GROUPS.px.values).toEqual(["0", "0.5", "1", "1.5", "2", "3", "4", "5", "6", "8", "10", "12", "16", "20", "24"].map((v) => `px-${v}`))
+    expect(SITE_CLASS_GROUPS["font-size"].values).toEqual(["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl", "7xl"].map((v) => `text-${v}`))
+    expect(SITE_CLASS_GROUPS["text-align"].values).toEqual(["text-start", "text-center", "text-end"])
+    expect(SITE_CLASS_GROUPS.items.values).toEqual(["items-start", "items-center", "items-end", "items-stretch"])
+    expect(SITE_CLASS_GROUPS.justify.values).toEqual(["justify-start", "justify-center", "justify-end", "justify-between"])
+    for (const group of GROUPS) for (const value of SITE_CLASS_GROUPS[group].values) expect(classGroupOf(value)).toBe(group)
+  })
+})
+
+describe("site element kinds", () => {
+  it("names each tag's kind", () => {
+    expect(["h1", "h6"].map(siteElementKind)).toEqual(["heading", "heading"])
+    expect(["p", "span", "li", "blockquote", "label"].map(siteElementKind)).toEqual(Array(5).fill("text"))
+    expect(["a", "Link"].map(siteElementKind)).toEqual(["link", "link"])
+    expect(["button", "Button"].map(siteElementKind)).toEqual(["button", "button"])
+    expect(["img", "Image"].map(siteElementKind)).toEqual(["image", "image"])
+    expect(["input", "textarea"].map(siteElementKind)).toEqual(["input", "input"])
+    expect(siteElementKind("ArrowRightIcon")).toBe("icon")
+    expect(["section", "header", "footer", "nav", "main", "article", "aside"].map(siteElementKind)).toEqual(Array(7).fill("section"))
+    expect(["div", "HeroSplit", "ul"].map(siteElementKind)).toEqual(["container", "container", "container"])
+  })
+
+  it("offers each kind its fields", () => {
+    expect(fieldsForKind(siteElementKind("Image"))).toEqual(expect.arrayContaining(["image"]))
+    expect(fieldsForKind(siteElementKind("h2"))).toEqual(expect.arrayContaining(["text", "font-size", "text-color", "text-align"]))
+    expect(fieldsForKind(siteElementKind("section"))).not.toContain("text")
+    expect(fieldsForKind(siteElementKind("div"))).not.toContain("text")
+  })
+})

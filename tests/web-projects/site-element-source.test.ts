@@ -1,0 +1,277 @@
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { parse } from "@babel/parser"
+import { describe, expect, it } from "vitest"
+
+import { siteFileCheck } from "@/lib/agent/web/validate-site-file"
+import { samplePlan, sampleSiteFiles } from "@/lib/generated-site/sample-site"
+import { stampSource } from "@/lib/generated-site/stamp"
+import {
+  applySiteElementEdit,
+  applySiteElementEdits,
+  inspectSiteElement,
+  type SiteElementEdit,
+  siteElementInCurrentCode,
+} from "@/lib/site-element-source"
+
+const src = (line: number, tag: string) => `app/(marketing)/page.tsx:${line}:${tag}`
+
+// Every result the tests make, checked at the end to parse.
+const results: string[] = []
+const apply = (code: string, edit: SiteElementEdit) => {
+  const result = applySiteElementEdit(code, edit)
+  results.push(result)
+  return result
+}
+
+const stampsOf = (stamped: string) => [...stamped.matchAll(/data-af-source="([^"]+)"/g)].map((match) => match[1])
+
+describe("applySiteElementEdit: classes", () => {
+  it("replaces a group's token and adds the new one at the end", () => {
+    expect(apply(`<h1 className="text-4xl text-foreground md:text-6xl">Hi</h1>`, { source: src(1, "h1"), classes: { "font-size": "text-5xl" } }))
+      .toBe(`<h1 className="text-foreground md:text-6xl text-5xl">Hi</h1>`)
+  })
+
+  it("adds a className after the tag name when there's none", () => {
+    expect(apply(`<p>Hi</p>`, { source: src(1, "p"), classes: { "text-color": "text-primary" } })).toBe(`<p className="text-primary">Hi</p>`)
+    expect(apply(`<Button>Go</Button>`, { source: src(1, "Button"), classes: { "bg-color": "bg-accent" } })).toBe(`<Button className="bg-accent">Go</Button>`)
+  })
+
+  it("edits the first string of cn, clsx, cva or tw and leaves the rest", () => {
+    expect(apply(`<p className={cn("px-4", on && "px-2", className)}>a</p>`, { source: src(1, "p"), classes: { px: "px-6" } }))
+      .toBe(`<p className={cn("px-6", on && "px-2", className)}>a</p>`)
+    expect(apply(`<p className={clsx(base, "px-4 py-2")}>a</p>`, { source: src(1, "p"), classes: { px: null } })).toBe(`<p className={clsx(base, "py-2")}>a</p>`)
+    expect(apply(`<p className={"px-4"}>a</p>`, { source: src(1, "p"), classes: { py: "py-2" } })).toBe(`<p className={"px-4 py-2"}>a</p>`)
+    expect(apply("<p className={`px-4 py-2`}>a</p>", { source: src(1, "p"), classes: { px: "px-8" } })).toBe("<p className={`py-2 px-8`}>a</p>")
+  })
+
+  it("leaves classes it can't read alone", () => {
+    for (const cls of ["{`p-4 ${x}`}", "{styles.card}", "{cn(base, other)}"]) {
+      const code = `<div className=${cls}>a</div>`
+      expect(inspectSiteElement(code, src(1, "div")).classes.editable).toBe(false)
+      expect(apply(code, { source: src(1, "div"), classes: { px: "px-6" } })).toBe(code)
+    }
+  })
+
+  it("ignores a value the editor doesn't offer, and removes a group set to null", () => {
+    expect(apply(`<p className="px-4">a</p>`, { source: src(1, "p"), classes: { px: "px-[999px]" } })).toBe(`<p className="px-4">a</p>`)
+    expect(apply(`<p className="px-4">a</p>`, { source: src(1, "p"), classes: { "text-color": "text-white" } })).toBe(`<p className="px-4">a</p>`)
+    expect(apply(`<p className="text-blue-500 text-lg">a</p>`, { source: src(1, "p"), classes: { "text-color": "text-primary" } })).toBe(`<p className="text-lg text-primary">a</p>`)
+    expect(apply(`<p className="px-4 md:px-6 py-2">a</p>`, { source: src(1, "p"), classes: { px: null } })).toBe(`<p className="md:px-6 py-2">a</p>`)
+    expect(apply(`<p>a</p>`, { source: src(1, "p"), classes: { px: null } })).toBe(`<p>a</p>`)
+  })
+
+  it("never lets an edit leave two clashing size classes", () => {
+    expect(apply(`<h1 className="text-display text-lg/7 text-center text-primary/80">a</h1>`, { source: src(1, "h1"), classes: { "font-size": "text-xl" } }))
+      .toBe(`<h1 className="text-center text-primary/80 text-xl">a</h1>`)
+  })
+})
+
+describe("inspectSiteElement", () => {
+  it("reads the classes, their responsive groups and literal text", () => {
+    expect(inspectSiteElement(`<div className="px-4 md:px-8" />`, src(1, "div")).classes.responsive).toEqual(["px"])
+    expect(inspectSiteElement(`<h1 className="text-display text-foreground lg:text-center">Hi  there</h1>`, src(1, "h1"))).toEqual({
+      editable: true,
+      text: "Hi  there",
+      classes: { editable: true, current: { "font-size": "text-display", "text-color": "text-foreground" }, responsive: ["text-align"] },
+    })
+    expect(inspectSiteElement(`<h1>{title}</h1>`, src(1, "h1")).text).toBeNull()
+    expect(inspectSiteElement(`<h1>\n  Book a\n  visit\n</h1>`, src(1, "h1")).text).toBe("Book a visit")
+  })
+
+  it("can't tell two of the same tag on one line apart", () => {
+    // Wrapped, since two elements side by side aren't a module the parser (or the stamp) accepts.
+    expect(inspectSiteElement(`<><p>a</p><p>b</p></>`, src(1, "p"))).toMatchObject({ editable: false, reason: "ambiguous" })
+    expect(apply(`<><p>a</p><p>b</p></>`, { source: src(1, "p"), text: "c" })).toBe(`<><p>a</p><p>b</p></>`)
+    expect(inspectSiteElement(`<p>a</p>`, src(2, "p"))).toMatchObject({ editable: false, reason: "not-found" })
+    expect(inspectSiteElement(`<p>a</p>`, src(1, "h1"))).toMatchObject({ editable: false, reason: "not-found" })
+    expect(inspectSiteElement(`<p>a</`, src(1, "p"))).toMatchObject({ editable: false, reason: "parse" })
+    expect(inspectSiteElement(`<p>a</p>`, "nonsense")).toMatchObject({ editable: false, reason: "not-found" })
+  })
+
+  it("reads literal image attributes only", () => {
+    expect(inspectSiteElement(`<Image src="https://a/x.jpg" alt="Old" />`, src(1, "Image"))).toMatchObject({ src: "https://a/x.jpg", alt: "Old" })
+    const dynamic = inspectSiteElement(`<Image src={image.src} alt={"Room"} />`, src(1, "Image"))
+    expect(dynamic.src).toBeUndefined()
+    expect(dynamic.alt).toBe("Room")
+  })
+
+  it("finds every element stampSource stamps, on the line it stamps", () => {
+    const files = [
+      ...sampleSiteFiles("Clinic").filter((file) => file.path.endsWith(".tsx")),
+      ...readdirSync(join(process.cwd(), "site-template/components/sections"))
+        .filter((name) => name.endsWith(".tsx"))
+        .map((name) => ({ path: `components/sections/${name}`, content: readFileSync(join(process.cwd(), "site-template/components/sections", name), "utf8") })),
+      { path: "app/crlf/page.tsx", content: "export default function P() {\r\n  const s = \"a\u2028b\"\r\n  return (\r\n    <main>\r\n      <h1>\r\n        Hi\r\n      </h1>\r\n      <p>{s}</p>\r\n    </main>\r\n  )\r\n}\r\n" },
+    ]
+    let checked = 0
+    for (const file of files) {
+      for (const source of stampsOf(stampSource(file.path, file.content))) {
+        const info = inspectSiteElement(file.content, source)
+        expect([source, info.reason]).not.toEqual([source, "not-found"])
+        expect([source, info.reason]).not.toEqual([source, "parse"])
+        checked++
+      }
+    }
+    expect(checked).toBeGreaterThan(200)
+    // The parser counts U+2028 as a line break, as the stamps do: the <p> on the eighth line by \n is on line 9.
+    expect(inspectSiteElement(files.at(-1)!.content, "app/crlf/page.tsx:9:p")).toMatchObject({ editable: true })
+    expect(inspectSiteElement(files.at(-1)!.content, "app/crlf/page.tsx:6:h1")).toMatchObject({ editable: true, text: "Hi" })
+  })
+})
+
+describe("applySiteElementEdit: text and images", () => {
+  it("writes text as plain JSX when it's safe, and as a string otherwise", () => {
+    expect(apply(`<h1>Hi</h1>`, { source: src(1, "h1"), text: "حجز {موعد} <الآن>" })).toBe(`<h1>{"حجز {موعد} <الآن>"}</h1>`)
+    expect(apply(`<h1>Hi</h1>`, { source: src(1, "h1"), text: "Tom & Jerry" })).toBe(`<h1>{"Tom & Jerry"}</h1>`)
+    expect(apply(`<h1>Hi</h1>`, { source: src(1, "h1"), text: `Say "hi"` })).toBe(`<h1>Say "hi"</h1>`)
+    expect(apply(`<h1>Hi</h1>`, { source: src(1, "h1"), text: "احجز موعدك الآن" })).toBe(`<h1>احجز موعدك الآن</h1>`)
+    expect(apply(`<h1>\n  Old\n  text\n</h1>`, { source: src(1, "h1"), text: "New" })).toBe(`<h1>New</h1>`)
+  })
+
+  it("doesn't write text into an element whose text isn't written in the code", () => {
+    for (const code of [`<h1>{title}</h1>`, `<h1 />`, `<h1>a<b>b</b></h1>`]) expect(apply(code, { source: src(1, "h1"), text: "x" })).toBe(code)
+  })
+
+  it("round-trips any text the owner types", () => {
+    const texts = [
+      "حجز {موعد} <الآن>",
+      "مرحبا بكم في العيادة",
+      "\u200fنص\u200f",
+      "Tom & Jerry",
+      "&amp; &lt;",
+      `"double" and 'single'`,
+      "back\\slash",
+      "line\nbreak",
+      " padded ",
+      "two  spaces",
+      "</h1><script>alert(1)</script>",
+      "{/* not a comment */}",
+      "a\u2028b",
+      "`tick` ${x}",
+    ]
+    for (const text of texts) {
+      const result = apply(`<h1 className="text-lg">Hi</h1>`, { source: src(1, "h1"), text })
+      expect([text, inspectSiteElement(result, src(1, "h1")).text]).toEqual([text, text])
+      expect(inspectSiteElement(result, src(1, "h1")).classes.current["font-size"]).toBe("text-lg")
+    }
+  })
+
+  it("writes image src and alt", () => {
+    expect(apply(`<Image src="https://a/x.jpg" alt="Old" />`, { source: src(1, "Image"), src: "https://ik.imagekit.io/x/y.jpg", alt: "Treatment room" }))
+      .toBe(`<Image src="https://ik.imagekit.io/x/y.jpg" alt="Treatment room" />`)
+    expect(apply(`<img src="/a.jpg" />`, { source: src(1, "img"), src: "https://a/x.jpg?w=1&h=2", alt: `The "room"` }))
+      .toBe(`<img alt={"The \\"room\\""} src={"https://a/x.jpg?w=1&h=2"} />`)
+    expect(apply(`<Image src={image.src} alt="Old" />`, { source: src(1, "Image"), src: "https://a/x.jpg" })).toBe(`<Image src={image.src} alt="Old" />`)
+  })
+})
+
+describe("section call sites", () => {
+  const page = [
+    "export default function HomePage() {",
+    "  return (",
+    "    <>",
+    "      <HeroSplit {...copy.hero} />",
+    `      <HeroStatement eyebrow="Care" title={"Hello & welcome"} lede={copy.lede} image={{ src: "https://a/x.jpg", alt: "Room", width: 10, height: 10 }} />`,
+    '      <FeatureGrid {...copy.steps} variant="numbered" />',
+    '      <Pricing id="packages" title="Plans" {...copy.pricing} lede="From $40" />',
+    "    </>",
+    "  );",
+    "}",
+  ].join("\n")
+  const at = (line: number, tag: string) => `app/(marketing)/page.tsx:${line}:${tag}`
+
+  it("reports a section's literal props, and when they come from a spread", () => {
+    expect(inspectSiteElement(page, at(4, "HeroSplit"))).toMatchObject({ editable: true, componentName: "HeroSplit", props: [], spread: true, classes: { editable: false } })
+    expect(inspectSiteElement(page, at(5, "HeroStatement"))).toMatchObject({
+      componentName: "HeroStatement",
+      spread: false,
+      props: [
+        { name: "eyebrow", value: "Care", kind: "text" },
+        { name: "title", value: "Hello & welcome", kind: "text" },
+        { name: "image", value: "https://a/x.jpg", kind: "image-src" },
+        { name: "image", value: "Room", kind: "image-alt" },
+      ],
+    })
+    expect(inspectSiteElement(page, at(6, "FeatureGrid"))).toMatchObject({ props: [], spread: true })
+    // A prop written before a spread may be overridden by it, so only the ones after it count.
+    expect(inspectSiteElement(page, at(7, "Pricing"))).toMatchObject({ props: [{ name: "lede", value: "From $40", kind: "text" }], spread: true })
+    expect(inspectSiteElement(`<h1>Hi</h1>`, src(1, "h1")).componentName).toBeUndefined()
+  })
+
+  it("writes literal props and leaves the rest", () => {
+    const edited = applySiteElementEdits(page, [
+      { source: at(5, "HeroStatement"), props: { eyebrow: "New", title: `مرحبا "بكم"`, lede: "ignored", nope: "x" }, image: { alt: "Treatment room" } },
+      { source: at(4, "HeroSplit"), props: { title: "x" }, classes: { "bg-color": "bg-primary" } },
+      { source: at(7, "Pricing"), props: { title: "ignored", lede: "From £40 & up" } },
+      { source: at(6, "FeatureGrid"), props: { variant: "list" } },
+    ])
+    results.push(edited)
+    expect(edited.split("\n").slice(3, 7)).toEqual([
+      "      <HeroSplit {...copy.hero} />",
+      `      <HeroStatement eyebrow="New" title={"مرحبا \\"بكم\\""} lede={copy.lede} image={{ src: "https://a/x.jpg", alt: "Treatment room", width: 10, height: 10 }} />`,
+      '      <FeatureGrid {...copy.steps} variant="numbered" />',
+      '      <Pricing id="packages" title="Plans" {...copy.pricing} lede={"From £40 & up"} />',
+    ])
+  })
+})
+
+describe("applySiteElementEdits", () => {
+  const code = `<main>\n  <h1 className="text-4xl">Hi</h1>\n  <p>Body</p>\n</main>`
+
+  it("applies many edits in one go, skipping the ones it can't find", () => {
+    const edited = applySiteElementEdits(code, [
+      { source: src(3, "p"), text: "New body", classes: { "text-color": "text-muted-foreground" } },
+      { source: src(9, "p"), text: "lost" },
+      { source: src(2, "h1"), classes: { "font-size": "text-5xl" } },
+      { source: src(2, "h1"), text: "Hello", classes: { "text-align": "text-center" } },
+      { source: src(1, "main"), classes: { px: "px-4" } },
+    ])
+    results.push(edited)
+    expect(edited).toBe(`<main className="px-4">\n  <h1 className="text-5xl text-center">Hello</h1>\n  <p className="text-muted-foreground">New body</p>\n</main>`)
+  })
+
+  it("says where an element is, and its code, once the edits are made", () => {
+    const edits: SiteElementEdit[] = [{ source: src(2, "h1"), text: "Tom & Jerry" }, { source: src(3, "p"), classes: { "text-color": "text-primary" } }]
+    expect(siteElementInCurrentCode(code, edits, src(3, "p"))).toEqual({ line: 3, snippet: `<p className="text-primary">Body</p>` })
+    expect(siteElementInCurrentCode(code, edits, src(2, "h1"))).toEqual({ line: 2, snippet: `<h1 className="text-4xl">{"Tom & Jerry"}</h1>` })
+    expect(siteElementInCurrentCode(code, edits, src(7, "p"))).toEqual({ line: 7, snippet: "" })
+  })
+})
+
+describe("owner edits on the sample pages", () => {
+  it("keep each page free of fatal problems", () => {
+    const files = sampleSiteFiles("Clinic")
+    const plan = samplePlan("Clinic")
+    const block = [
+      '      <section className="py-12">',
+      '        <h2 className="text-title text-foreground">Why us</h2>',
+      '        <p className="text-muted-foreground">We listen first.</p>',
+      "      </section>",
+    ].join("\n")
+    const pages = files.filter((file) => file.path.startsWith("app/") && file.path.endsWith("page.tsx") && file.content.includes("    </>\n  );"))
+    expect(pages.length).toBe(5)
+    for (const file of pages) {
+      const content = file.content.replace("    </>\n  );", `${block}\n    </>\n  );`)
+      const ctx = { plan, existing: files }
+      expect(siteFileCheck({ path: file.path, content }, ctx).fatal).toEqual([])
+      const sources = stampsOf(stampSource(file.path, content))
+      const find = (tag: string) => sources.find((source) => source.endsWith(`:${tag}`))!
+      const edited = applySiteElementEdits(content, [
+        { source: find("h2"), text: `لماذا نحن؟ {الآن} & "هنا"`, classes: { "font-size": "text-3xl", "text-align": "text-center" } },
+        { source: find("p"), text: `Tom & Jerry's "clinic" <3`, classes: { "text-color": "text-primary" } },
+        { source: find("section"), classes: { "bg-color": "bg-surface-muted", pt: "pt-16", py: null } },
+        ...sources.filter((source) => /:[A-Z]\w*$/.test(source)).map((source) => ({ source, props: { title: "Ignored" }, classes: { px: "px-4" } })),
+      ])
+      results.push(edited)
+      expect(edited).not.toBe(content)
+      expect([file.path, siteFileCheck({ path: file.path, content: edited }, ctx).fatal]).toEqual([file.path, []])
+    }
+  })
+})
+
+it("always leaves code that parses", () => {
+  expect(results.length).toBeGreaterThan(30)
+  for (const result of results) expect(() => parse(result, { sourceType: "module", plugins: ["typescript", "jsx"] })).not.toThrow()
+})
