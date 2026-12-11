@@ -56,11 +56,18 @@ export const SITE_FORMAT_LIMITS = {
   readBatchBytes: 30_000,
 }
 
-/** `format` couldn't finish: a Biome run timed out (124) or wasn't found (127), or reading the files back failed. */
+/** One of `format`'s Biome runs, as its errors name it. */
+export type SiteFormatRun = { label: string; timeoutMs: number }
+
+/**
+ * `format` couldn't finish: a Biome run timed out (124) or wasn't found (127), or reading the files back failed. `run`
+ * is the Biome run that failed (null for the read-back).
+ */
 export class SiteFormatError extends Error {
   constructor(
     readonly stage: "biome" | "read-back",
     readonly result: SiteExecResult,
+    readonly run: SiteFormatRun | null = null,
   ) {
     super(stage === "biome" ? "Biome couldn't format the site's files." : "Reading back the formatted files failed.")
     this.name = "SiteFormatError"

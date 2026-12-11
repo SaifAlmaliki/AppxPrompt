@@ -116,8 +116,11 @@ export function createGateStep(deps: GateDeps): (projectId: string, step: GateSt
     const printed = (result: SiteExecResult) => [result.stdout, result.stderr].filter((text) => text.trim() !== "").join("\n")
     const exec = (cmd: SiteExecCommand, args: string[], timeoutMs: number) => deps.runner.exec(projectId, cmd, args, timeoutMs)
 
-    const failure = (result: SiteExecResult): GateResult => {
-      const command = step === "format" ? GATE_FORMAT : GATE_COMMANDS[step]
+    /** `command` names what ran, with its budget: the step's command, or one of format's Biome runs. */
+    const failure = (
+      result: SiteExecResult,
+      command: { label: string; timeoutMs: number } = step === "format" ? GATE_FORMAT : GATE_COMMANDS[step],
+    ): GateResult => {
       if (result.exitCode === 127) {
         return { ok: false, step, output: `${command.label} couldn't run: its command wasn't found in the site's VM.\n${clean(printed(result), QUOTED_OUTPUT)}` }
       }
@@ -147,7 +150,7 @@ export function createGateStep(deps: GateDeps): (projectId: string, step: GateSt
         formatted = await deps.runner.format(projectId, agents)
       } catch (error) {
         if (!(error instanceof SiteFormatError)) throw error
-        if (error.stage === "biome") return failure(error.result)
+        if (error.stage === "biome") return failure(error.result, error.run ?? undefined)
         return retry(`Reading back the formatted files failed.\n${clean(printed(error.result), QUOTED_OUTPUT)}`)
       }
       if (formatted === null) return retry("The site's VM isn't running, so its files couldn't be formatted.")

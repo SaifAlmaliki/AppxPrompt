@@ -90,6 +90,33 @@ describe("the stamp marks", () => {
     expect(unstampText(`&lt;main${stamp.replaceAll('"', "&#x22;")}&gt;`)).toBe("&lt;main&gt;")
     expect(unstampText('<a data-source="x" href="/">')).toBe('<a data-source="x" href="/">')
   })
+
+  it("unstampText removes the stamps' names from tsc's type text", () => {
+    // tsc 5's exact words for a stamped <Card /> that misses a prop.
+    const ts2741 = `Property 'title' is missing in type '{ "data-af-source": string; "data-af-version": string; }' but required in type '{ title: string; }'`
+    expect(unstampText(ts2741)).toBe(`Property 'title' is missing in type '{}' but required in type '{ title: string; }'`)
+    const mixed = `Property 'count' is missing in type '{ "data-af-source": string; "data-af-version": string; title: string; }' but required in type '{ title: string; count: number; }'.`
+    expect(unstampText(mixed)).toBe(`Property 'count' is missing in type '{ title: string; }' but required in type '{ title: string; count: number; }'.`)
+    expect(unstampText(`type '{ 'data-af-source': string; 'data-af-version': string; title: string; }'`)).toBe(`type '{ title: string; }'`)
+    expect(unstampText(`type '{ title: string; "data-af-source": "app/x.tsx:3:Card"; "data-af-version"?: string; }'`)).toBe(`type '{ title: string; }'`)
+    expect(unstampText(`{"data-af-source":"app/x.tsx:3:p","data-af-version":"0123abcd","className":"p-4"}`)).toBe(`{"className":"p-4"}`)
+    expect(unstampText("type '{ title: string; }'")).toBe("type '{ title: string; }'")
+  })
+
+  it("unstampText removes every form isStamped finds", () => {
+    const forms = [
+      [`<p data-af-source='app/x.tsx:1:p' data-af-version='0123abcd'>x</p>`, "<p>x</p>"],
+      [`<p data-af-source={"app/x.tsx:1:p"} data-af-version={\`0123abcd\`}>x</p>`, "<p>x</p>"],
+      [`<p data-af-source = "app/x.tsx:1:p" data-af-version= "0123abcd">x</p>`, "<p>x</p>"],
+      [`<main\n  data-af-source="app/x.tsx:1:main"\n  data-af-version="0123abcd"\n  className="p-4"\n>`, `<main\n  className="p-4"\n>`],
+      [`&lt;p data-af-source=&#39;app/x.tsx:1:p&#39;&gt;`, "&lt;p&gt;"],
+    ]
+    for (const [stamped, clean] of forms) {
+      expect(isStamped(stamped), stamped).toBe(true)
+      expect(unstampText(stamped), stamped).toBe(clean)
+      expect(isStamped(unstampText(stamped)), stamped).toBe(false)
+    }
+  })
 })
 
 describe("the stamping module", () => {

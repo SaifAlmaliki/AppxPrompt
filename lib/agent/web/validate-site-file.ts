@@ -9,6 +9,7 @@ import { isSafeSitePath, isTemplateOwned, type SiteFile } from "@/lib/generated-
 import { isAllowedSiteImport, SITE_ALLOWED_PACKAGES, SITE_TOOLING_PACKAGES } from "@/lib/generated-site/packages"
 import { SECTION_LIBRARY, SITE_SECTION_FILES, SITE_TEMPLATE_EXPORTS, SITE_UI_KIT_FILES, UI_KIT } from "@/lib/generated-site/sections"
 import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/site-files"
+import { isStamped } from "@/lib/generated-site/stamp-marks"
 import { bannedLookProblems, literalColorProblems, MAX_FIXED_WIDTH, physicalClassProblems } from "@/lib/generated-site/token-check"
 import { type PlannedPage, pageFilePath, type SiteComponent, type SitePlan, siteComponentPath } from "@/lib/site-protocol"
 
@@ -844,22 +845,27 @@ function isClientFile(program: Node): boolean {
   return (program.directives ?? []).some((directive: Node) => directive.value?.value === "use client")
 }
 
+const STAMPED_PROBLEM =
+  "It has data-af-source or data-af-version attributes, which only the preview adds to its own copy, so remove every one of them."
+
 /** Everything wrong with a file the agent wrote: `fatal` keeps it from being saved, `style` asks for one rewrite. */
 export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: string[]; style: string[] } {
   const refused = pathProblem(file.path, ctx.plan)
   if (refused) return { fatal: [refused], style: [] }
   const kind = siteFileKind(file.path, ctx.plan) as SiteFileKind
+  // The writers remove the stamps they can, so one left here would only make putSiteFiles throw.
+  const stamped = isStamped(file.content) ? [STAMPED_PROBLEM] : []
 
   let program: Node
   try {
     program = parseModule(file.content)
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
-    return { fatal: [`It doesn't parse (${reason}), so write the complete file as valid TypeScript and JSX.`], style: [] }
+    return { fatal: [`It doesn't parse (${reason}), so write the complete file as valid TypeScript and JSX.`, ...stamped], style: [] }
   }
 
   const isClient = isClientFile(program)
-  const fatal: string[] = []
+  const fatal: string[] = [...stamped]
   if (kind === "page" && !hasDefaultExport(program)) {
     fatal.push("It has no default export, so export the page as `export default function <Name>Page()`.")
   }

@@ -331,6 +331,13 @@ describe("site builder prompts", () => {
     for (const must of ["app/(marketing)/page.tsx", "export default 1", "Type error: x"]) expect(prompt).toContain(must)
   })
 
+  it("tells the fixer an error's line numbers are exact and its column numbers approximate", () => {
+    const prompt = siteFixPrompt({ path: "app/(marketing)/page.tsx", code: "export default 1", problem: "page.tsx(3,61): error TS2741" })
+    expect(prompt).toMatch(/line numbers[^\n]*exact[^\n]*column numbers[^\n]*approximate/i)
+    expect(prompt.indexOf("exact")).toBeGreaterThan(prompt.indexOf("# The error"))
+    expect(prompt.indexOf("exact")).toBeLessThan(prompt.indexOf("# The current file"))
+  })
+
   it("gives the reviewer the code, the reference and the leftover problems", () => {
     const prompt = siteReviewPrompt({ plan, page: plan.pages[1], code: "<main />", styleReference: "<HeroSplit />", problems: ["3: bg-blue-500"] })
     for (const must of [plan.pages[1].path, "<main />", "<HeroSplit />", "3: bg-blue-500"]) expect(prompt).toContain(must)

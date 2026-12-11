@@ -19,6 +19,7 @@ import {
   type SiteExecCommand,
   type SiteExecResult,
   SiteFormatError,
+  type SiteFormatRun,
   SiteNotRunningError,
   type SiteRunner,
 } from "@/lib/site-sandbox/runner"
@@ -147,13 +148,14 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 }
 
 /** `biome lint` sorts the Tailwind classes (an unsafe fix, so `check --write` doesn't), then `check` formats. */
-const FORMAT_RUNS: readonly { args: readonly string[]; timeoutMs: number }[] = [
+const FORMAT_RUNS: readonly (SiteFormatRun & { args: readonly string[] })[] = [
   {
+    label: "Biome's class sorting",
     args: ["lint", "--write", "--unsafe", "--only=nursery/useSortedClasses"],
     timeoutMs: SITE_FORMAT_LIMITS.sortClassesMs,
   },
   // --no-errors-on-unmatched: a path Biome's includes leave out isn't a failure.
-  { args: ["check", "--write", "--no-errors-on-unmatched"], timeoutMs: SITE_FORMAT_LIMITS.checkMs },
+  { label: "Biome's formatter", args: ["check", "--write", "--no-errors-on-unmatched"], timeoutMs: SITE_FORMAT_LIMITS.checkMs },
 ]
 
 /** The last `max` bytes of `text`, starting on a whole character. */
@@ -691,9 +693,14 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
       try {
         for (const run of FORMAT_RUNS) {
           const result = await exec(projectId, "node_modules/.bin/biome", [...run.args, ...paths], run.timeoutMs)
-          if (result.exitCode === 124 || result.exitCode === 127) throw new SiteFormatError("biome", result)
+          if (result.exitCode === 124 || result.exitCode === 127) {
+            throw new SiteFormatError("biome", result, { label: run.label, timeoutMs: run.timeoutMs })
+          }
         }
-        formatted = await readBack(projectId, formattable)
+        // Written raw just before, so unstamped unless a sync raced the format. Unstamped either way, so a stamp
+        // never reaches the store, and the restamp below never stamps twice.
+        const read = await readBack(projectId, formattable)
+        formatted = new Map([...read].map(([path, content]) => [path, unstampText(content)]))
       } finally {
         // Stamped again whatever happened: as Biome left them, or as stored when it didn't finish.
         const restamp = formattable.map((file) => ({ path: file.path, content: formatted?.get(file.path) ?? file.content }))
@@ -702,8 +709,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
       const read = formatted ?? new Map<string, string>()
       return files.map((file) => {
         const content = read.get(file.path)
-        // Written raw just before, so unstamped unless a sync raced the format; never let a stamp reach the store.
-        return content === undefined ? file : { path: file.path, content: unstampText(content) }
+        return content === undefined ? file : { path: file.path, content }
       })
     },
   }

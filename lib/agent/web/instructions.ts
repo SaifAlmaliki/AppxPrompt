@@ -539,6 +539,8 @@ ${path}
 # The error
 ${problem}
 
+Line numbers in the error are exact, but column numbers are approximate: find the spot on that line by what the error says.
+
 # The current file
 ${code}
 

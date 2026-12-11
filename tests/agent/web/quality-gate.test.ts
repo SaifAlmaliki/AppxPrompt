@@ -184,19 +184,20 @@ describe("the quality gate", () => {
     expect(gate.save).not.toHaveBeenCalled()
   })
 
-  it("fails format when a Biome run timed out or is missing", async () => {
-    const timedOut = setup({
-      format: async () => {
-        throw new SiteFormatError("biome", { exitCode: 124, stdout: "", stderr: "timed out after 40s" })
-      },
-    })
-    expect(await timedOut.step("p1", "format", { build: false })).toEqual({ ok: false, step: "format", output: expect.stringMatching(/timed out after 60 s/) })
-    const missing = setup({
-      format: async () => {
-        throw new SiteFormatError("biome", { exitCode: 127, stdout: "", stderr: "not found" })
-      },
-    })
-    expect(await missing.step("p1", "format", { build: false })).toEqual({ ok: false, step: "format", output: expect.stringMatching(/wasn't found/) })
+  it("fails format when a Biome run timed out or is missing, naming the run and its own budget", async () => {
+    const sorting = { label: "Biome's class sorting", timeoutMs: 20_000 }
+    const formatter = { label: "Biome's formatter", timeoutMs: 40_000 }
+    const failing = (run: typeof sorting, exitCode: number) =>
+      setup({
+        format: async () => {
+          throw new SiteFormatError("biome", { exitCode, stdout: "", stderr: "boom" }, run)
+        },
+      })
+    const result = async (gate: ReturnType<typeof setup>) => gate.step("p1", "format", { build: false })
+    expect(await result(failing(sorting, 124))).toEqual({ ok: false, step: "format", output: expect.stringMatching(/^Biome's class sorting timed out after 20 s\.\nboom/) })
+    expect(await result(failing(formatter, 124))).toEqual({ ok: false, step: "format", output: expect.stringMatching(/^Biome's formatter timed out after 40 s\./) })
+    const missing = failing(sorting, 127)
+    expect(await result(missing)).toEqual({ ok: false, step: "format", output: expect.stringMatching(/^Biome's class sorting couldn't run: its command wasn't found/) })
     expect(missing.save).not.toHaveBeenCalled()
   })
 

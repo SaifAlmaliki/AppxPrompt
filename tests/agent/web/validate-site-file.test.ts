@@ -237,6 +237,12 @@ describe("the brief's cases", () => {
     expect(siteFileCheck({ path: "proxy.ts", content: "x" }, ctx).fatal).not.toEqual([])
   })
 
+  it("refuses a file that has the preview's source stamps, which only the VM's copy may have", () => {
+    const stamped = { ...goodMarketingPage, content: goodMarketingPage.content.replace("<section", '<section data-af-source="x:1:section"') }
+    expect(stamped.content).not.toBe(goodMarketingPage.content)
+    expect(fatal(stamped)).toEqual([expect.stringMatching(/data-af-source/)])
+  })
+
   it("checks imports", () => {
     expect(fatal(page(`import fs from "node:fs"`))[0]).toMatch(/node:fs/)
     expect(fatal(page(`import x from "left-pad"`))[0]).toMatch(/left-pad/)

@@ -382,6 +382,22 @@ describe("writeSiteFile", () => {
     expect(await writeSiteFile("page", input())).toEqual({ code: homePage(`<p className="text-muted-foreground">Near the shore</p>`), style: [] })
   })
 
+  it("removes single-quoted and expression stamps too", async () => {
+    answers(homePage(`<p data-af-source='app/(marketing)/page.tsx:17:p' data-af-version={"0123abcd"}>Near the shore</p>`))
+    expect(await writeSiteFile("page", input())).toEqual({ code: homePage("<p>Near the shore</p>"), style: [] })
+  })
+
+  it("rewrites a file whose stamp couldn't be removed, and fails it when the rewrite still has one", async () => {
+    // A stamp whose value is an expression with braces in it is past what unstampText removes.
+    const stuck = homePage(`<p data-af-source={String({ line: 17 })}>Near the shore</p>`)
+    answers(stuck, homePage(`<p>Near the shore</p>`))
+    expect(await writeSiteFile("page", input())).toEqual({ code: homePage("<p>Near the shore</p>"), style: [] })
+    expect(textOf(1)).toMatch(/data-af-source/)
+
+    answers(stuck, stuck)
+    expect(await writeSiteFile("page", input())).toEqual({ failed: [expect.stringMatching(/data-af-source/)] })
+  })
+
   it("throws on an abort during the first write and never rewrites", async () => {
     const controller = new AbortController()
     const chunks = [homePage(`<p className="ml-4">x</p>`).slice(0, 50)]
@@ -511,6 +527,11 @@ describe("fixSiteFile", () => {
   it("removes stamps from a fix that copied them from a quoted code frame", async () => {
     answers(homePage(`<p data-af-source="app/(marketing)/page.tsx:17:p" data-af-version="0123abcd">x</p>`))
     expect(await fixSiteFile({ ...input(), code: homePage(), problem: "boom" })).toBe(homePage("<p>x</p>"))
+  })
+
+  it("returns null for a fix that still has a stamp, so it's never stored", async () => {
+    answers(homePage(`<p data-af-source={String({ line: 17 })}>x</p>`))
+    expect(await fixSiteFile({ ...input(), code: homePage(), problem: "boom" })).toBeNull()
   })
 
   it("returns null when the fix has fatal problems", async () => {

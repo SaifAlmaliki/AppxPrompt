@@ -355,16 +355,34 @@ describe("format", () => {
     expect(await t.runner.format(P, [big])).toEqual([big])
   })
 
-  it("throws SiteFormatError for a Biome step that timed out or is missing, and restamps the VM", async () => {
-    for (const exitCode of [124, 127]) {
-      const { t, disk, follow } = vm({ biome: (args) => (args[0] === "check" ? { exitCode, stdout: "", stderr: "boom" } : undefined) })
-      await startRunning(t)
-      follow()
-      const error = await t.runner.format(P, [{ path: PAGE, content: messy("Page") }]).catch((caught: unknown) => caught)
-      expect(error).toBeInstanceOf(SiteFormatError)
-      expect(error).toMatchObject({ stage: "biome", result: { exitCode } })
-      expect(isStamped(disk.get(PAGE)!)).toBe(true)
+  it("throws SiteFormatError for a Biome step that timed out or is missing, naming the run, and restamps the VM", async () => {
+    const runs = [
+      ["lint", { label: "Biome's class sorting", timeoutMs: 20_000 }],
+      ["check", { label: "Biome's formatter", timeoutMs: 40_000 }],
+    ] as const
+    for (const [command, run] of runs) {
+      for (const exitCode of [124, 127]) {
+        const { t, disk, follow } = vm({ biome: (args) => (args[0] === command ? { exitCode, stdout: "", stderr: "boom" } : undefined) })
+        await startRunning(t)
+        follow()
+        const error = await t.runner.format(P, [{ path: PAGE, content: messy("Page") }]).catch((caught: unknown) => caught)
+        expect(error).toBeInstanceOf(SiteFormatError)
+        expect(error).toMatchObject({ stage: "biome", run, result: { exitCode } })
+        expect(isStamped(disk.get(PAGE)!)).toBe(true)
+      }
     }
+  })
+
+  it("never stamps a file twice, even when what it reads back is stamped", async () => {
+    // As when a sync of the stamped copy lands between the raw write and the read-back.
+    const { t, disk, follow } = vm({
+      readBack: (asked) => ({ exitCode: 0, stdout: JSON.stringify({ [asked[0]]: stampSource(PAGE, tidy("Page")) }), stderr: "" }),
+    })
+    await startRunning(t)
+    follow()
+    expect(await t.runner.format(P, [{ path: PAGE, content: messy("Page") }])).toEqual([{ path: PAGE, content: tidy("Page") }])
+    expect(disk.get(PAGE)).toBe(stampSource(PAGE, tidy("Page")))
+    expect(disk.get(PAGE)!.match(/data-af-source=/g)).toHaveLength(1)
   })
 
   it("ignores Biome's other exit codes, since lint reports what it couldn't fix", async () => {
