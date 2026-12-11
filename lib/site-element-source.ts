@@ -437,6 +437,21 @@ export function inspectSiteElement(code: string, source: string): SiteElementInf
   return info
 }
 
+/**
+ * Where the element `source` stamps is among the file's elements of its tag, in the order they're written, and how
+ * many there are. Its line alone can't tell two of a kind apart once lines move: the same tag can be at that line and
+ * be another one. Null when the element can't be found for sure.
+ */
+export function siteElementOrdinal(code: string, source: string): { index: number; count: number } | null {
+  const located = locate(code, source)
+  if (!("element" in located)) return null
+  const tag = tagName(located.element)
+  const same = parseFile(code)
+    .elements.filter((element) => tagName(element) === tag)
+    .sort((a, b) => a.start - b.start)
+  return { index: same.indexOf(located.element), count: same.length }
+}
+
 // ---------- Writing ----------
 
 function merge(a: SiteElementEdit, b: SiteElementEdit): SiteElementEdit {

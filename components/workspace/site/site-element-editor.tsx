@@ -363,7 +363,6 @@ function ImagePromptForm({
 /** The AI's image tools and an upload, for an image whose address is written in the code. */
 function ImageTools({ editor, src, disabled }: { editor: SiteInlineEditor; src: string; disabled: boolean }) {
   const t = useTranslations("elementEditor.image")
-  const tActions = useTranslations("workspace.site.editor.actions")
   const { selectedImageJob: job, selectedImageError: imageError, changeImage } = editor
   const [tool, setTool] = React.useState<ImageTool | null>(null)
   const fileInput = React.useRef<HTMLInputElement>(null)
@@ -375,19 +374,6 @@ function ImageTools({ editor, src, disabled }: { editor: SiteInlineEditor; src: 
         <p role="alert" dir="auto" className="rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] leading-snug text-red-800">
           {imageError}
         </p>
-      )}
-      {editor.refusedImage && (
-        <div role="alert" className="space-y-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] leading-snug text-amber-900">
-          <p dir="auto">{editor.refusedImage.message}</p>
-          <div className="flex flex-wrap gap-3">
-            <button type="button" disabled={disabled || busy} onClick={() => editor.applyRefusedImage()} className="font-semibold underline underline-offset-2 disabled:opacity-60">
-              {tActions("useImage")}
-            </button>
-            <button type="button" onClick={editor.discardRefusedImage} className="font-semibold underline underline-offset-2">
-              {tActions("discardImage")}
-            </button>
-          </div>
-        </div>
       )}
       <div className="space-y-1">
         {IMAGE_TOOLS.map(({ id, icon: Icon }) => (
@@ -436,6 +422,28 @@ function ImageTools({ editor, src, disabled }: { editor: SiteInlineEditor; src: 
           {job === "upload" ? <Spinner /> : <UploadIcon />}
           {t("upload")}
         </Button>
+      </div>
+    </div>
+  )
+}
+
+/** A paid-for image waiting for a place, wherever the panel is: it goes in the selected image, or is discarded. */
+function RefusedImageNotice({ editor }: { editor: SiteInlineEditor }) {
+  const t = useTranslations("workspace.site.editor.actions")
+  const refused = editor.refusedImage
+  if (!refused) return null
+  return (
+    <div role="alert" className="space-y-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] leading-snug text-amber-900">
+      <p dir="auto">{refused.message}</p>
+      <div className="flex flex-wrap gap-3">
+        {refused.canUse && (
+          <button type="button" disabled={Boolean(editor.selectedImageJob)} onClick={() => editor.applyRefusedImage()} className="font-semibold underline underline-offset-2 disabled:opacity-60">
+            {t("useImage")}
+          </button>
+        )}
+        <button type="button" onClick={editor.discardRefusedImage} className="font-semibold underline underline-offset-2">
+          {t("discardImage")}
+        </button>
       </div>
     </div>
   )
@@ -841,6 +849,9 @@ export function SiteElementEditor({
           <LayoutTemplateIcon className="mt-px size-3.5 shrink-0" />
           {t("empty.shell")}
         </p>
+        <div className="mt-3 empty:hidden">
+          <RefusedImageNotice editor={editor} />
+        </div>
         <Button type="button" variant="outline" size="sm" onClick={editor.exit} className="mt-3 rounded-full">
           {t("exit")}
         </Button>
@@ -921,6 +932,7 @@ export function SiteElementEditor({
             </p>
           )}
           <SaveProblem editor={editor} onStartPreview={onStartPreview} />
+          <RefusedImageNotice editor={editor} />
         </div>
 
         {!aiOnly && info && (

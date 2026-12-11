@@ -61,7 +61,8 @@ function ownerOf(plan: SitePlan | null, path: string) {
 function imageSrcOf(target: SiteEditorSelection, edit: SiteElementEdit | undefined) {
   const info = target.info
   if (info?.componentName) return edit?.image?.src ?? info.props?.find((prop) => prop.kind === "image-src")?.value
-  return edit?.src ?? info?.src
+  // Only an image's src is written by an edit.
+  return target.kind === "image" ? (edit?.src ?? info?.src) : undefined
 }
 
 /** The image address written in the code at an element, as inspectSiteElement read it. */
@@ -520,7 +521,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const applyRefusedImage = React.useCallback(() => {
     const refused = refusedImageRef.current
     const target = selectionRef.current
-    if (!refused || !target?.info?.editable || imageSrcOf(target, filesRef.current[target.file]?.edits[target.source]) === undefined) return false
+    if (!refused || lockedRef.current || !target?.saveable || !target.info?.editable || imageSrcOf(target, filesRef.current[target.file]?.edits[target.source]) === undefined) return false
     const image = refused.alt === undefined ? { src: refused.url } : { src: refused.url, alt: refused.alt }
     if (!editElement(target, target.info.componentName ? { image } : image)) return false
     refusedImageRef.current = null
@@ -567,6 +568,9 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
         const startedOn = filesRef.current[path]?.base
         if (startedOn === undefined || !target.info?.editable) throw new Error(t("imageFailed"))
         const before = parser.inspectSiteElement(startedOn, source)
+        const beforeOrdinal = parser.siteElementOrdinal(startedOn, source)
+        // Nothing written there to replace, so nothing is asked for, or paid.
+        if (!before.editable || imageLiteral(before) === undefined || !beforeOrdinal) throw new Error(t("imageFailed"))
         const sourceUrl = imageSrcOf(target, filesRef.current[path]?.edits[source]) ?? current
         const response = await fetch(`/api/projects/${projectId}/images`, imageRequestInit(request, sourceUrl))
         const body = await response.json().catch(() => null)
@@ -579,11 +583,18 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
         const url: string = body.url
         const image = request.action === "generate" ? { src: url, alt: request.prompt } : { src: url }
 
-        // An element is known by its line, so the code at its line must still be it, with the image it had.
+        // An element is known by its line, so the code at its line must still be it, with the image it had, and the
+        // same one of its kind: another of the same tag can have moved onto that line.
         const file = filesRef.current[path]
         const after = file && !lockedRef.current ? parser.inspectSiteElement(file.base, source) : null
-        if (!file || !after?.editable || imageLiteral(after) === undefined || imageLiteral(after) !== imageLiteral(before)) {
-          refusedImageRef.current = { url, alt: request.action === "generate" ? request.prompt : undefined, message: tSite("imageChanged") }
+        const afterOrdinal = after?.editable ? parser.siteElementOrdinal(file!.base, source) : null
+        const same =
+          after?.editable &&
+          imageLiteral(after) === imageLiteral(before) &&
+          afterOrdinal?.index === beforeOrdinal.index &&
+          afterOrdinal.count === beforeOrdinal.count
+        if (!file || !after || !same) {
+          refusedImageRef.current = { url, alt: request.action === "generate" ? request.prompt : undefined, message: tSite("imageRefused") }
           setRefusedImage(refusedImageRef.current)
           return false
         }
@@ -687,7 +698,16 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
     /** Goes up each time the selection gets a new image, so its image fields show it rather than what was typed. */
     selectedImageResult: selection ? (imageResults[selection.source] ?? 0) : 0,
     /** A paid-for image that couldn't go where it was made, and why: the owner can put it in the selected image. */
-    refusedImage: refusedImage && { message: refusedImage.message },
+    refusedImage: refusedImage && {
+      message: refusedImage.message,
+      // Whether it can go in what's selected now: an image, or a section's, whose address is written in the code.
+      canUse: Boolean(
+        !locked &&
+          selection?.saveable &&
+          selection.info?.editable &&
+          imageSrcOf(selection, files[selection.file]?.edits[selection.source]) !== undefined
+      ),
+    },
     imageHosts,
     applyRefusedImage,
     discardRefusedImage,

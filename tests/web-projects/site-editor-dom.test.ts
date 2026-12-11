@@ -302,6 +302,7 @@ type Request = { method: string; url: string; body: unknown }
 const GENERATED = "https://ik.imagekit.io/appx/ik-genimg-prompt-sunlit%20room/appxprompt/p1/generated-1.jpg?ik-s=abc"
 /** The hosts the site can show images from, as the server gives them. */
 const IMAGE_HOSTS = ["a.example", "ik.imagekit.io"]
+const REFUSED = "The spot your image was for changed while it was being made. Your image is kept: pick where it goes, or discard it."
 
 function stubServer(
   options: { synced?: boolean; status?: number; reason?: string; content?: string; image?: () => Promise<Response> } = {},
@@ -698,13 +699,14 @@ describe("useSiteInlineEditor's AI images", () => {
 
     expect(await finish()).toBe(false)
     expect(seen.editor!.selectedImageJob).toBeUndefined()
-    expect(seen.editor!.refusedImage).toEqual({ message: "This part of your site changed while your image was being made. Please try again." })
+    expect(seen.editor!.refusedImage).toMatchObject({ message: REFUSED })
     expect(server.requests.some((r) => r.method === "PUT")).toBe(false)
 
     // The owner picks the hero again, on its new line.
     const source = "app/(marketing)/page.tsx:4:HeroSplit"
     await act(() => seen.editor!.handleSelected({ ...HEADING, source, tag: "HeroSplit", version: sourceVersion(moved) }))
     await until("the hero is read again", () => seen.editor!.selection?.source === source && Boolean(seen.editor!.selection?.info))
+    expect(seen.editor!.refusedImage).toEqual({ message: REFUSED, canUse: true })
     await act(() => {
       expect(seen.editor!.applyRefusedImage()).toBe(true)
     })
@@ -727,8 +729,80 @@ describe("useSiteInlineEditor's AI images", () => {
     await until("the file is got again", () => server.requests.filter((r) => r.method === "GET").length >= 2)
     await settle(20)
     expect(await finish()).toBe(false)
-    expect(seen.editor!.refusedImage?.message).toContain("changed while your image was being made")
+    expect(seen.editor!.refusedImage?.message).toBe(REFUSED)
     expect(server.requests.some((r) => r.method === "PUT")).toBe(false)
+  })
+
+  it("refuses rather than mis-apply a paid image when another section of the same kind moved onto its line", async () => {
+    const twoHeroes = (lines: string[]) => `export default function Home() {\n  return (\n    <>\n${lines.map((line) => `      ${line}\n`).join("")}    </>\n  )\n}\n`
+    const hero = (title: string) => `<HeroSplit title="${title}" lede="L" image={{ src: "data:image/svg+xml,x", alt: "A room", width: 1200, height: 900 }} />`
+    // The first hero is on line 5, under an intro.
+    const code = twoHeroes(["<p>Intro</p>", hero("First"), hero("Second")])
+    const source = "app/(marketing)/page.tsx:5:HeroSplit"
+    let release!: () => void
+    const made = new Promise<void>((resolve) => (release = resolve))
+    const server = stubServer({
+      content: code,
+      image: async () => {
+        await made
+        return Response.json({ url: GENERATED })
+      },
+    })
+    const { seen, element } = hookHarness({ code, imageTools: true })
+    await mount().render(element)
+    await act(() => seen.editor!.enter())
+    await act(() => seen.editor!.handleSelected({ ...HEADING, source, tag: "HeroSplit", version: sourceVersion(code) }))
+    await until("the first hero is read", () => Boolean(seen.editor!.selection?.info))
+    let result!: Promise<boolean>
+    await act(() => {
+      result = seen.editor!.changeImage({ action: "generate", prompt: PROMPT })
+    })
+    await until("the image is asked for", () => server.requests.some((r) => r.url.endsWith("/images")))
+
+    // Meanwhile the intro went: the first hero moved up to line 4, and the second, same tag and image, is on line 5.
+    const shifted = twoHeroes([hero("First"), hero("Second"), "<p>Intro</p>"])
+    const { siteElementOrdinal } = await import("@/lib/site-element-source")
+    expect(siteElementOrdinal(code, source)).toEqual({ index: 0, count: 2 })
+    expect(siteElementOrdinal(shifted, source)).toEqual({ index: 1, count: 2 })
+    server.options.content = shifted
+    await act(() => seen.editor!.reloadFile())
+    await until("the file is got again", () => server.requests.filter((r) => r.method === "GET").length >= 2)
+    await settle(20)
+    release()
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await result
+    })
+    expect(ok).toBe(false)
+    expect(seen.editor!.refusedImage?.message).toBe(REFUSED)
+    expect(server.requests.some((r) => r.method === "PUT")).toBe(false)
+  })
+
+  it("asks for no paid image when the code has no image address there to replace", async () => {
+    // The server's stored code writes the address as an expression, so there's no literal to put the image in.
+    const server = stubServer({ content: PHOTO })
+    vi.mocked(fetch).mockImplementation(
+      ((stubbed) => async (url: string, init: RequestInit = {}) => {
+        if (init.method === "PUT") {
+          const body = JSON.parse(init.body as string)
+          server.requests.push({ method: "PUT", url, body })
+          return Response.json({ ok: true, code: body.code.replace('src="https://a.example/x.jpg"', "src={photo}"), synced: true })
+        }
+        return stubbed(url, init)
+      })(vi.mocked(fetch).getMockImplementation()! as (url: string, init?: RequestInit) => Promise<Response>) as never,
+    )
+    const { seen, element } = hookHarness({ code: PHOTO, imageTools: true })
+    await mount().render(element)
+    await selectIn(seen, PHOTO, PHOTO_SOURCE, "img")
+    await act(() => seen.editor!.updateSelected({ alt: "New" }))
+    let ok: boolean | undefined
+    await act(async () => {
+      ok = await seen.editor!.changeImage({ action: "generate", prompt: PROMPT })
+    })
+    expect(server.requests.some((r) => r.method === "PUT")).toBe(true)
+    expect(ok).toBe(false)
+    expect(seen.editor!.selectedImageError).toBe("Couldn't finish this image. Please try again.")
+    expect(server.requests.some((r) => r.url.endsWith("/images"))).toBe(false)
   })
 
   it("says a plain failure, and asks for nothing, when the file closed before the image was asked for", async () => {
@@ -888,10 +962,10 @@ describe("SiteElementEditor's image field", () => {
     const editor = fakeEditor({
       imageTools: true,
       selection: IMAGE_SELECTION,
-      refusedImage: { message: "This part of your site changed while your image was being made. Please try again." },
+      refusedImage: { message: REFUSED, canUse: true },
     })
     await render(editorOf(editor))
-    const alert = [...container.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes("changed while"))!
+    const alert = [...container.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes(REFUSED))!
     expect(alert).toBeDefined()
     await act(() => [...alert.querySelectorAll("button")].find((b) => b.textContent === "Use this image")!.click())
     expect(editor.applyRefusedImage).toHaveBeenCalled()
@@ -899,10 +973,31 @@ describe("SiteElementEditor's image field", () => {
     expect(editor.discardRefusedImage).toHaveBeenCalled()
   })
 
+  it("shows a waiting paid image with nothing selected, and on an element it can't go in, with only Discard", async () => {
+    const buttons = (container: HTMLElement) =>
+      [...[...container.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes(REFUSED))!.querySelectorAll("button")].map((b) => b.textContent)
+    const { container, render } = mount()
+    const empty = fakeEditor({ selection: null, refusedImage: { message: REFUSED, canUse: false } })
+    await render(editorOf(empty))
+    expect(container.textContent).toContain("Click any part of the page to edit it")
+    expect(buttons(container)).toEqual(["Discard it"])
+    await act(() => [...container.querySelectorAll("button")].find((b) => b.textContent === "Discard it")!.click())
+    expect(empty.discardRefusedImage).toHaveBeenCalled()
+
+    // A heading, with or without image tools.
+    await render(editorOf(fakeEditor({ imageTools: true, refusedImage: { message: REFUSED, canUse: false } })))
+    expect(buttons(container)).toEqual(["Discard it"])
+    await render(editorOf(fakeEditor({ imageTools: false, selection: IMAGE_SELECTION, refusedImage: { message: REFUSED, canUse: true } })))
+    expect(buttons(container)).toEqual(["Use this image", "Discard it"])
+  })
+
   it("words the new image messages in Arabic, the hosts isolated", async () => {
     const ar = (await import("@/messages/ar.json")).default as { workspace: { site: { editor: Record<string, unknown> } } }
     const editorAr = ar.workspace.site.editor as { imageHostOnly: string; actions: Record<string, string> }
     expect(editorAr.imageHostOnly).toContain("\u2068{hosts}\u2069")
+    const refused = (editorAr as unknown as { saveProblems: { imageRefused: string } }).saveProblems.imageRefused
+    expect(refused).toBeTruthy()
+    expect(REFUSED).not.toMatch(/try again/i)
     expect(editorAr.actions.useImage).toBeTruthy()
     expect(editorAr.actions.discardImage).toBeTruthy()
   })
