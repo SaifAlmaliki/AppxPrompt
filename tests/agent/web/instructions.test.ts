@@ -331,6 +331,34 @@ describe("site builder prompts", () => {
     expect(prompt).toContain('"services"')
   })
 
+  it("asks for a change to a page with its current file and the request, keeping the rest", () => {
+    const code = 'export default function ServicesPage() {\n  return <main>Hand-written copy</main>\n}\n'
+    const prompt = sitePagePrompt({ plan, page: plan.pages[1], components: [], styleReference: null, edit: { code, request: "Add the prices" } })
+    expect(prompt).toContain("# Change this page")
+    expect(prompt).not.toContain("# Build this page")
+    const order = ["# The current file", code, "# Requested change", "Add the prices", "Change only what the request asks", "Write the complete file now."]
+    const at = order.map((part) => prompt.indexOf(part))
+    expect(at.every((index) => index >= 0)).toBe(true)
+    expect([...at].sort((a, b) => a - b)).toEqual(at)
+    expect(prompt).toMatch(/copy the owner edited by hand/)
+    expect(pagePrompt).not.toContain("# Requested change")
+    expect(SITE_PAGE_INSTRUCTIONS).toContain("# Changing a page")
+    expect(SITE_PAGE_INSTRUCTIONS).toMatch(/Change only what the request asks; keep everything else, including copy the owner edited by hand/)
+  })
+
+  it("asks for a change to a component with its current file and the request", () => {
+    const component = { name: "PriceTag", purpose: "A price." }
+    const prompt = siteComponentPrompt({ plan, component, earlier: [], edit: { code: "export function PriceTag() { return 1 }", request: "Show pence" } })
+    expect(prompt).toContain("# Change this component")
+    for (const must of ["# The current file", "export function PriceTag() { return 1 }", "# Requested change", "Show pence", "Change only what the request asks"]) {
+      expect(prompt).toContain(must)
+    }
+    expect(SITE_COMPONENT_INSTRUCTIONS).toContain("# Changing a component")
+    const added = siteComponentPrompt({ plan, component, earlier: [], request: "Show the price with its currency" })
+    expect(added).toContain("# Write this component")
+    expect(added).toContain("Show the price with its currency")
+  })
+
   it("gives the foundation the business and its pages", () => {
     const prompt = siteFoundationPrompt(plan)
     expect(prompt).toContain(plan.siteName)

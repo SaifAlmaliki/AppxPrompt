@@ -59,14 +59,25 @@ export type SiteBackend = AppBackend
 /** Placeholder until Phase 7 defines web server routes; `SitePlan.serverRoutes` is always [] before then. */
 export type SiteServerRoute = PlannedServerRoute
 
+/** A component change that's written and being checked: its code before, the pages it passed on, and its fixes so far. */
+export type SiteComponentRewrite = { previousCode: string; checked: string[]; fixRounds: number }
+
+/** A component to write or change. `failedBuild` is the build it last failed in, which doesn't try it again. */
+export type SitePendingComponent = { purpose: string; request: string; rewrite?: SiteComponentRewrite; failedBuild?: string }
+
 /** A round of chat changes to a built site, until it's done. */
 export type SitePendingChanges = {
   /** What to change about each page that has code, by page id. */
   edits: Record<string, string>
   /** The site's own components to write or change, by name. */
-  components?: Record<string, { purpose: string; request: string }>
+  components?: Record<string, SitePendingComponent>
   /** Components that couldn't be changed, which stay as they were. */
   failed?: string[]
+  /**
+   * The pages this round's build finished, by page id, with the edit each was given ("" for a new page), until the
+   * round ends: a page the quality gate then blames gets its old code back and its edit again.
+   */
+  built?: Record<string, string>
   added: string[]
   updated: string[]
   removed: string[]

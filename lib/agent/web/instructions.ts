@@ -391,6 +391,23 @@ function moduleOf(path: string): string {
   return `@/${path.replace(/\.tsx?$/, "")}`
 }
 
+/** A file being changed at the owner's request: its current code and what to change. */
+export type SiteFileEdit = { code: string; request: string }
+
+/** What a change to a page or component keeps. The owner's hand edits are in the current file, so this keeps them. */
+const EDIT_RULE = "Change only what the request asks; keep everything else, including copy the owner edited by hand."
+
+function editBlock(edit: SiteFileEdit): string {
+  const file = edit.code.endsWith("\n") ? edit.code : `${edit.code}\n`
+  return `# The current file
+${file}
+# Requested change
+${edit.request}
+
+${EDIT_RULE}
+`
+}
+
 export const SITE_COMPONENT_INSTRUCTIONS = `You are the AppxPrompt component builder, a senior front-end engineer with the eye of a senior web designer. You write one of a business website's own components per request: a file under \`components/<feature>/\` that its pages import.
 
 # Output
@@ -405,13 +422,30 @@ export const SITE_COMPONENT_INSTRUCTIONS = `You are the AppxPrompt component bui
 - Pass BookingWidget a \`timeZone\` only when the business's location makes its IANA zone certain (Edinburgh is "Europe/London").
 - It never renders an \`h1\`. When it has a heading, it takes a \`headingLevel\`.
 
+# Changing a component
+- When the prompt says "Change this component", it gives the current file and the requested change. ${EDIT_RULE} Keep its name, its export and the props pages already pass, so every page using it still works.
+
 ${SITE_ARCHITECTURE}
 
 ${SITE_CODE_RULES}
 
 ${SITE_CRAFT}`
 
-export function siteComponentPrompt({ plan, component, earlier }: { plan: SitePlan; component: SiteComponent; earlier: SiteFile[] }): string {
+export function siteComponentPrompt({
+  plan,
+  component,
+  earlier,
+  edit = null,
+  request = null,
+}: {
+  plan: SitePlan
+  component: SiteComponent
+  earlier: SiteFile[]
+  /** The component's current file and the change to make, when it's being changed. */
+  edit?: SiteFileEdit | null
+  /** What the owner asked of a new component. */
+  request?: string | null
+}): string {
   const path = siteComponentPath(component)
   return `${siteContext(plan)}
 
@@ -421,12 +455,12 @@ ${collectionLines(plan.collections) || "None."}
 # Pages
 ${plan.pages.map((page) => `- ${page.name}: "${page.path}"`).join("\n")}
 ${earlier.length > 0 ? `\n# Components written before this one, which it may use\n${fileBlocks(earlier)}\n` : ""}
-# Write this component
+# ${edit ? "Change this component" : "Write this component"}
 Name: ${component.name}
 File: ${path}
 Pages import it as: \`import { ${component.name} } from "${moduleOf(path)}"\`
 Purpose: ${component.purpose}
-
+${!edit && request ? `The owner asked for: ${request}\n` : ""}${edit ? `\n${editBlock(edit)}` : ""}
 Write the complete file now.`
 }
 
@@ -451,6 +485,9 @@ export const SITE_PAGE_INSTRUCTIONS = `You are the AppxPrompt page builder, a se
 - When the page holds copy you wrote in place of the owner's, such as a service description or an FAQ answer, put this comment on the lines above \`export default function\`, saying what is a stand-in:
 ${SITE_STAND_IN_NOTE}
   Keep the note while any stand-in content remains; remove it once every quote, person and detail is the owner's.
+
+# Changing a page
+- When the prompt says "Change this page", it gives the current file and the requested change. ${EDIT_RULE} The owner may have changed words, links and images in the preview, and those stay exactly as they are unless the request is about them.
 
 ${PAGE_ARCHITECTURE}
 
@@ -485,13 +522,17 @@ export function sitePagePrompt({
   page,
   components,
   styleReference,
+  edit = null,
 }: {
   plan: SitePlan
   page: PlannedPage
   components: SiteFile[]
   styleReference: string | null
+  /** The page's current file and the change to make, when it's being changed rather than built. */
+  edit?: SiteFileEdit | null
 }): string {
   const position = plan.pages.findIndex((other) => other.id === page.id)
+  const heading = edit ? "Change this page" : `Build this page${position >= 0 ? ` (${position + 1} of ${plan.pages.length})` : ""}`
   return `${siteContext(plan)}
 
 # Contact details
@@ -506,7 +547,7 @@ ${collectionLines(plan.collections) || "None."}
 # The site's own components
 ${components.length > 0 ? `Import each from its file, as "@/components/<feature>/<name>".\n\n${fileBlocks(components)}` : "None: this page is built from the kit and the sections."}
 
-# Build this page${position >= 0 ? ` (${position + 1} of ${plan.pages.length})` : ""}
+# ${heading}
 Name: ${page.name}
 Path: ${page.path}
 File: ${pageFilePath(page)}
@@ -514,7 +555,7 @@ Purpose: ${page.purpose}
 Key elements:
 ${page.keyElements.map((element) => `- ${element}`).join("\n")}
 ${accessNote(page)}
-${styleReference ? `\n# Style reference\nAn earlier page of this site. Match its spacing, heading treatment and voice, so the two look like one site, and choose other sections and variants rather than repeating its layout:\n\n${styleReference}\n` : ""}
+${styleReference ? `\n# Style reference\nAn earlier page of this site. Match its spacing, heading treatment and voice, so the two look like one site, and choose other sections and variants rather than repeating its layout:\n\n${styleReference}\n` : ""}${edit ? `\n${editBlock(edit)}` : ""}
 Write the complete file now.`
 }
 

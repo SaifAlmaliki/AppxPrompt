@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { siteBuildSummary, type SiteBuildOutcome } from "@/lib/agent/web/summary"
+import { siteBuildSummary, type SiteBuildOutcome, siteChangesSummary, type SiteChangesOutcome } from "@/lib/agent/web/summary"
 import { isolate } from "@/lib/i18n/activity"
 
 const outcome = (extra: Partial<SiteBuildOutcome> = {}): SiteBuildOutcome => ({
@@ -61,6 +61,49 @@ describe("siteBuildSummary in English", () => {
 
   it("adds no direction marks", () => {
     expect(siteBuildSummary(outcome(), "en")).not.toMatch(/[\u2068\u2069]/)
+  })
+})
+
+describe("siteChangesSummary", () => {
+  const changes = (extra: Partial<SiteChangesOutcome> = {}): SiteChangesOutcome => ({
+    added: [],
+    updated: [],
+    removed: [],
+    kept: [],
+    notAdded: [],
+    gateFailed: false,
+    unavailable: false,
+    refunded: 0,
+    ...extra,
+  })
+
+  it("names what was added, changed and removed", () => {
+    expect(siteChangesSummary(changes({ added: ["FAQ"], updated: ["About", "Treatments"], removed: ["Blog"] }), "en")).toBe(
+      "All done! I added FAQ, updated About and Treatments and removed Blog. Have a look in the preview, and tell me if you'd like anything else changed.",
+    )
+    expect(siteChangesSummary(changes({ added: ["FAQ"], notAdded: ["Price Tag"] }), "en")).toBe(
+      "All done! I added FAQ. I couldn't add Price Tag. Have a look in the preview, and tell me if you'd like anything else changed.",
+    )
+  })
+
+  it("names what kept its old version and what couldn't be added, with the refund", () => {
+    expect(siteChangesSummary(changes({ added: ["FAQ"], updated: ["Treatments"], kept: ["About"], refunded: 5 }), "en")).toBe(
+      'I added FAQ and updated Treatments. I couldn\'t change About, so it\'s still as before. I returned the 5 credits for what didn\'t finish. Say "try again" and I\'ll have another go.',
+    )
+    expect(siteChangesSummary(changes({ kept: ["About", "Card"], notAdded: ["FAQ"], refunded: 15 }), "en")).toBe(
+      'I couldn\'t change About and Card, so they\'re still as before. I couldn\'t add FAQ. I returned the 15 credits for what didn\'t finish. Say "try again" and I\'ll have another go.',
+    )
+    expect(siteChangesSummary(changes({ updated: ["About"], gateFailed: true, refunded: 5 }), "en")).toBe(
+      'I updated About. The site\'s code check still fails, though. I returned the 5 credits for what didn\'t finish. Say "try again" and I\'ll have another go.',
+    )
+    expect(siteChangesSummary(changes({ kept: ["About"], unavailable: true }), "en")).toBe("I couldn't start your site to check its pages today. Try again later.")
+  })
+
+  it("isolates the names in Arabic", () => {
+    expect(siteChangesSummary(changes({ added: ["FAQ"], kept: ["About"], refunded: 5 }), "ar")).toBe(
+      `أضفتُ ${isolate("FAQ")}. تعذّر عليّ تغيير ${isolate("About")}، لذا تبقى على حالها. أعدتُ إليك 5 نقاط مقابل ما لم يكتمل. قل «حاول مجددًا» وسأحاول مرة أخرى.`,
+    )
+    expect(siteChangesSummary(changes({ updated: ["About"] }), "ar")).toContain(`حدّثتُ ${isolate("About")}`)
   })
 })
 

@@ -4,9 +4,10 @@
 import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm"
 
 import { db, sitePages } from "@/db"
+import { type SitePendingUpdate, updateSitePendingChanges } from "@/lib/agent/web/site-plan"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { deleteSiteFiles, putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
-import { pageFilePath, type PlannedPage, type ProjectPage, type SitePlan } from "@/lib/site-protocol"
+import { pageFilePath, type PlannedPage, type ProjectPage, type SiteComponent, type SitePendingChanges, type SitePlan } from "@/lib/site-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -147,18 +148,42 @@ export async function setSitePage(
   return row
 }
 
-/** Changes a page's row and stores or deletes its files in one transaction, so its code and its stage never disagree. */
+/**
+ * Changes a page's row and stores or deletes its files in one transaction, so its code and its stage never disagree.
+ * `pending` changes the plan's round of changes in the same transaction, so a finished edit leaves the queue with it.
+ */
 export async function saveSitePage(
   projectId: string,
   pageId: string,
   changes: SitePageChanges,
-  files: { put?: SiteFile[]; remove?: string[] } = {},
+  files: { put?: SiteFile[]; remove?: string[]; pending?: SitePendingUpdate } = {},
 ): Promise<SitePageRow> {
   return db.transaction(async (tx) => {
     if (files.put?.length) await putSiteFiles(projectId, files.put, tx)
     if (files.remove?.length) await deleteSiteFiles(projectId, files.remove, tx)
+    if (files.pending) await updateSitePendingChanges(projectId, files.pending, tx)
     return setSitePage(projectId, pageId, changes, tx)
   })
+}
+
+/** Stores a component's file and changes the plan's components and round of changes, in one transaction. */
+export async function saveSiteComponent(
+  projectId: string,
+  work: { put?: SiteFile[]; components?: SiteComponent[]; pending?: SitePendingUpdate },
+): Promise<SitePlan> {
+  return db.transaction(async (tx) => {
+    if (work.put?.length) await putSiteFiles(projectId, work.put, tx)
+    return updateSitePendingChanges(projectId, work.pending ?? ((pending) => pending), tx, work.components ? { components: work.components } : {})
+  })
+}
+
+/**
+ * Ends a round of changes in `tx`: the plan keeps `pending` (what failed, for a retry) or, when null, no round at all,
+ * and no page keeps code to restore any more.
+ */
+export async function endSiteChanges(projectId: string, pending: SitePendingChanges | null, tx: Transaction): Promise<void> {
+  await updateSitePendingChanges(projectId, () => pending ?? undefined, tx)
+  await tx.update(sitePages).set({ previousCode: null }).where(and(eq(sitePages.projectId, projectId), isNotNull(sitePages.previousCode)))
 }
 
 /** Fails every page still waiting to be written or being written, as a build ends early. */

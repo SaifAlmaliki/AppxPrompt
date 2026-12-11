@@ -2153,6 +2153,10 @@
     "siteFailedSome": "بنيتُ {built, number, integer} من {total, plural, zero {{total, number, integer} صفحة} one {صفحة واحدة} two {صفحتين} few {{total, number, integer} صفحات} many {{total, number, integer} صفحة} other {{total, number, integer} صفحة}}. لم تنجح {names}.{refundNote} قل «حاول مجددًا» وسأعيد {count, plural, zero {بناءها} one {بناءها} two {بناءهما} few {بناءها} many {بناءها} other {بناءها}} مع الإبقاء على الصفحات المكتملة.",
     "siteFailedNone": "لم أتمكن من بناء الصفحات هذه المرة.{refundNote} قل «حاول مجددًا» وسأحاول مرة أخرى.",
     "siteGateFailed": "كُتبت الصفحات، لكن فحص شيفرة الموقع ما زال يفشل.{refundNote} قل «حاول مجددًا» وسأصلحه.",
-    "siteBuildUnavailable": "لم أتمكن اليوم من تشغيل موقعك لفحص صفحاته.{refundNote} حاول لاحقًا."
+    "siteBuildUnavailable": "لم أتمكن اليوم من تشغيل موقعك لفحص صفحاته.{refundNote} حاول لاحقًا.",
+    "siteChangesKept": "تعذّر عليّ تغيير {names}، لذا تبقى على حالها.",
+    "siteChangesNotAdded": "تعذّر عليّ إضافة {names}.",
+    "siteChangesGateFailed": "لكن فحص شيفرة الموقع ما زال يفشل.",
+    "siteChangesFailed": "{parts}{refundNote} قل «حاول مجددًا» وسأحاول مرة أخرى."
   }
 }

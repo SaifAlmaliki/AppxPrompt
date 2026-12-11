@@ -2153,6 +2153,10 @@
     "siteFailedSome": "I built {built, number, integer} of {total, number, integer} pages. {names} didn't come out right.{refundNote} Say \"try again\" and I'll retry {count, plural, one {it} other {them}}, keeping the finished pages.",
     "siteFailedNone": "I couldn't build the pages this time.{refundNote} Say \"try again\" and I'll have another go.",
     "siteGateFailed": "The pages are written, but the site's code check still fails.{refundNote} Say \"try again\" and I'll fix it.",
-    "siteBuildUnavailable": "I couldn't start your site to check its pages today.{refundNote} Try again later."
+    "siteBuildUnavailable": "I couldn't start your site to check its pages today.{refundNote} Try again later.",
+    "siteChangesKept": "I couldn't change {names}, so {count, plural, one {it's} other {they're}} still as before.",
+    "siteChangesNotAdded": "I couldn't add {names}.",
+    "siteChangesGateFailed": "The site's code check still fails, though.",
+    "siteChangesFailed": "{parts}{refundNote} Say \"try again\" and I'll have another go."
   }
 }
