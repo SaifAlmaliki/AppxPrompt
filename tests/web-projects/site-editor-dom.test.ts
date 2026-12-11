@@ -1,13 +1,12 @@
-// The website editor and its hook, rendered for real in happy-dom (the site template's), with fetch stubbed.
-import { pathToFileURL } from "node:url"
-
+// The website editor and its hook, rendered for real in happy-dom, with fetch stubbed.
+import { Window } from "happy-dom"
+import { IntlProvider } from "use-intl"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 
 import type { SiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import type { SitePlan } from "@/lib/site-protocol"
 
 import { sitePlanFixture } from "../agent/web/fixtures"
-import { templateRequire } from "../generated-site/template-deps"
 
 vi.mock("next-intl", async () => await import("use-intl"))
 
@@ -15,16 +14,15 @@ type ReactModule = typeof import("react")
 let React: ReactModule
 let act: ReactModule["act"]
 let createRoot: typeof import("react-dom/client").createRoot
-let IntlProvider: typeof import("use-intl").IntlProvider
 let SiteElementEditor: typeof import("@/components/workspace/site/site-element-editor").SiteElementEditor
 let useSiteInlineEditor: typeof import("@/hooks/use-site-inline-editor").useSiteInlineEditor
 let sourceVersion: typeof import("@/lib/site-inspector-protocol").sourceVersion
 let messages: Record<string, unknown>
-let win: Window & typeof globalThis
+let win: Window
 
 beforeAll(async () => {
-  const { Window } = await import(pathToFileURL(templateRequire.resolve("happy-dom")).href)
-  win = new Window({ url: "http://localhost/" }) as unknown as Window & typeof globalThis
+  // React DOM reads the DOM globals when it loads, so they're set before it's imported below.
+  win = new Window({ url: "http://localhost/" })
   for (const key of Object.getOwnPropertyNames(win)) {
     if (key in globalThis && !["window", "document", "navigator", "location", "Event", "KeyboardEvent", "MouseEvent"].includes(key)) continue
     try {
@@ -36,7 +34,6 @@ beforeAll(async () => {
   React = await import("react")
   act = React.act
   createRoot = (await import("react-dom/client")).createRoot
-  IntlProvider = (await import("use-intl")).IntlProvider
   SiteElementEditor = (await import("@/components/workspace/site/site-element-editor")).SiteElementEditor
   useSiteInlineEditor = (await import("@/hooks/use-site-inline-editor")).useSiteInlineEditor
   sourceVersion = (await import("@/lib/site-inspector-protocol")).sourceVersion
@@ -73,7 +70,7 @@ async function until(what: string, check: () => boolean, ms = 3000) {
 
 function type(field: HTMLTextAreaElement, value: string) {
   Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")!.set!.call(field, value)
-  field.dispatchEvent(new win.Event("input", { bubbles: true }))
+  field.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event)
 }
 
 const SOURCE = "app/(marketing)/page.tsx:3:h1"
@@ -174,7 +171,7 @@ const CODE = 'export default function Home() {\n  return (\n    <h1 className="t
 
 type Request = { method: string; url: string; body: unknown }
 
-function stubServer(options: { synced?: boolean; status?: number; reason?: string } = {}) {
+function stubServer(options: { synced?: boolean; status?: number; reason?: string; content?: string } = {}) {
   const requests: Request[] = []
   let releaseResync: () => void = () => {}
   const resyncDone = new Promise<void>((resolve) => (releaseResync = resolve))
@@ -184,7 +181,7 @@ function stubServer(options: { synced?: boolean; status?: number; reason?: strin
       const method = init.method ?? "GET"
       const body = typeof init.body === "string" ? JSON.parse(init.body) : null
       requests.push({ method, url, body })
-      if (method === "GET") return Response.json({ path: "app/(marketing)/page.tsx", content: CODE })
+      if (method === "GET") return Response.json({ path: "app/(marketing)/page.tsx", content: options.content ?? CODE })
       if (method === "PUT") {
         if (options.status) return Response.json({ error: "server words", reason: options.reason }, { status: options.status })
         return Response.json({ ok: true, code: body.code, synced: options.synced ?? true })
@@ -193,41 +190,33 @@ function stubServer(options: { synced?: boolean; status?: number; reason?: strin
       return Response.json({ synced: true })
     })
   )
-  return { requests, releaseResync }
+  return { requests, releaseResync, options }
 }
 
-function hookHarness() {
+function hookHarness({ withEditor = false } = {}) {
   const seen: { saving: boolean[]; editor: SiteInlineEditor | null } = { saving: [], editor: null }
   function Harness() {
-    const agent = {
-      plan: sitePlanFixture(),
-      busy: false,
-      status: "ready",
-      files: [{ path: "app/(marketing)/page.tsx", content: CODE }],
-      send: vi.fn(async () => true),
-      apply: vi.fn(),
-    }
+    // As the agent's state does: a site-files event puts the stored code in.
+    const [files, setFiles] = React.useState([{ path: "app/(marketing)/page.tsx", content: CODE }])
+    const apply = React.useCallback((event: { type: string; put?: { path: string; content: string }[] }) => {
+      if (event.type === "site-files") setFiles((current) => current.map((file) => event.put?.find((put) => put.path === file.path) ?? file))
+    }, [])
+    const [plan] = React.useState(sitePlanFixture)
+    const agent = { plan, busy: false, status: "ready", files, send: async () => true, apply }
     const editor = useSiteInlineEditor("p1", agent as never, false, false)
     seen.saving.push(editor.saving)
     seen.editor = editor
-    return null
+    return withEditor && editor.editing ? editorOf(editor) : null
   }
   return { seen, element: h(Harness) }
 }
 
+const CHANGED = CODE.replace(">Hello<", ">Hello from elsewhere<")
+const HEADING = { source: SOURCE, tag: "h1", rect: { x: 0, y: 0, width: 10, height: 10 }, label: "Hello", instances: 1, hasParent: true }
+
 async function selectHeading(seen: { editor: SiteInlineEditor | null }) {
   await act(() => seen.editor!.enter())
-  await act(() =>
-    seen.editor!.handleSelected({
-      source: SOURCE,
-      version: sourceVersion(CODE),
-      tag: "h1",
-      rect: { x: 0, y: 0, width: 10, height: 10 },
-      label: "Hello",
-      instances: 1,
-      hasParent: true,
-    })
-  )
+  await act(() => seen.editor!.handleSelected({ ...HEADING, version: sourceVersion(CODE) }))
   await until("the heading is read", () => seen.editor!.selection?.info !== null && seen.editor!.selection?.info !== undefined)
 }
 
@@ -251,6 +240,32 @@ describe("useSiteInlineEditor", () => {
     await act(() => seen.editor!.reloadFile())
     expect(seen.editor!.revision).toBeGreaterThan(opened + 1)
     await until("the file is open again", () => seen.editor!.selection?.info !== null)
+    expect(seen.editor!.selectedEdit).toBeUndefined()
+  })
+
+  it("shows the server's new text after getting the latest version of a page that changed elsewhere", async () => {
+    const server = stubServer({ status: 409, reason: "fileChanged" })
+    const { seen, element } = hookHarness({ withEditor: true })
+    const { container, render } = mount()
+    await render(element)
+    await selectHeading(seen)
+    const field = () => container.querySelector("textarea")
+    await until("the text field", () => field()?.value === "Hello")
+
+    await act(() => type(field()!, "Hi"))
+    await act(async () => {
+      await seen.editor!.retrySave()
+    })
+    expect(seen.editor!.saveFailure).toBe("changed")
+
+    // Someone else changed it meanwhile.
+    server.options.content = CHANGED
+    await act(() => seen.editor!.reloadFile())
+    // Until it's read again, there are no fields to start from old values.
+    expect(field()).toBeNull()
+    // The preview draws the page from the new code, as it does once it's synced.
+    await act(() => seen.editor!.handleSelected({ ...HEADING, version: sourceVersion(CHANGED) }))
+    await until("the new text", () => field()?.value === "Hello from elsewhere")
     expect(seen.editor!.selectedEdit).toBeUndefined()
   })
 

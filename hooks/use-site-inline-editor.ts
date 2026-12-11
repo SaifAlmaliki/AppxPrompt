@@ -41,6 +41,7 @@ export type SiteEditPatch = Omit<SiteElementEdit, "source">
 const SAVE_DELAY_MS = 400
 /** How long the preview has to show a save before the editor fetches the file again and writes it in once more. */
 const PREVIEW_CATCH_UP_MS = 5000
+const RESYNC_TIMEOUT_MS = 10_000
 
 function parseLocation(source: string) {
   const match = source.match(/^(.+):(\d+):[A-Za-z_]\w*$/)
@@ -73,7 +74,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const [attached, setAttached] = React.useState(false)
   const [storedFiles, setStoredFiles] = React.useState<Record<string, SiteEditedFile>>({})
   const [unavailable, setUnavailable] = React.useState<Record<string, true>>({})
-  const [inspected, setInspected] = React.useState<{ key: string; source: string; info: SiteElementInfo } | null>(null)
+  const [inspected, setInspected] = React.useState<{ key: string; source: string; revision: number; info: SiteElementInfo } | null>(null)
   const [saving, setSaving] = React.useState(false)
   const [saveError, setSaveError] = React.useState<{ failure: SiteSaveFailure; message: string } | null>(null)
   const [behindKey, setBehindKey] = React.useState<string | null>(null)
@@ -151,6 +152,8 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path }),
+        // The save queue waits for it, so a request that hangs mustn't hold the next save.
+        signal: AbortSignal.timeout(RESYNC_TIMEOUT_MS),
       }).catch(() => null)
     },
     [projectId]
@@ -328,22 +331,25 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   const infoSource = selected?.source
   const infoBase = selectedFile?.base
   const inspectedKey = inspected?.key
+  const inspectedRevision = inspected?.revision
   React.useEffect(() => {
-    if (!infoKey || inspectedKey === infoKey || infoSource === undefined || infoBase === undefined) return
+    if (!infoKey || infoSource === undefined || infoBase === undefined) return
+    if (inspectedKey === infoKey && inspectedRevision === revision) return
     let cancelled = false
     void loadSource().then((module) => {
-      if (!cancelled) setInspected({ key: infoKey, source: infoSource, info: module.inspectSiteElement(infoBase, infoSource) })
+      if (!cancelled) setInspected({ key: infoKey, source: infoSource, revision, info: module.inspectSiteElement(infoBase, infoSource) })
     })
     return () => {
       cancelled = true
     }
-  }, [infoBase, infoKey, infoSource, inspectedKey, loadSource])
+  }, [infoBase, infoKey, infoSource, inspectedKey, inspectedRevision, loadSource, revision])
 
   const selection: SiteEditorSelection | null = selected
     ? {
         ...selected,
-        // While the preview catches up with a save, and until the saved code is read, the element is as last read.
-        info: inspected?.source === selected.source ? inspected.info : null,
+        // While the preview catches up with a save, the element is as last read. After an undo or once the file is
+        // opened again (the revision moved on) it's read again first, so the fields never start from old values.
+        info: selectedFile && inspected?.source === selected.source && inspected.revision === revision ? inspected.info : null,
         unavailable: Boolean(unavailable[selected.file]),
       }
     : null
@@ -379,6 +385,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
       // Changed somewhere else: the stored code is the base now.
       if (content !== current.saved) {
         setFile(path, openSiteFile(content))
+        setInspected(null)
         bumpRevision()
         showStored(path, content)
       }
@@ -457,6 +464,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
     saveTimer.current = undefined
     setSaveError(null)
     held.current = null
+    setInspected(null)
     bumpRevision()
     if (!target) return
     setFile(target.file, null)
