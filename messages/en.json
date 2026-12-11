@@ -968,7 +968,9 @@
           "startPreview": "Start the preview",
           "reloadPreview": "Reload the preview",
           "tryAgain": "Try again",
-          "discard": "Discard my unsaved changes"
+          "discard": "Discard my unsaved changes",
+          "useImage": "Use this image",
+          "discardImage": "Discard it"
         },
         "saveProblems": {
           "busy": "The agent is working on the site. Your edit saves once it's done.",
@@ -1000,6 +1002,8 @@
         "imageHint": "An address starting with https://.",
         "imageToolsOff": "AI images aren't set up yet, so an image takes an address starting with https://.",
         "imageInvalid": "Use an address that starts with https://.",
+        "imageHostOnly": "This site can only show images from {hosts}.",
+        "imageNoHosts": "This site can't show images from other addresses yet.",
         "altRequired": "Describe the image for people who can't see it.",
         "default": "Default",
         "custom": "Custom",

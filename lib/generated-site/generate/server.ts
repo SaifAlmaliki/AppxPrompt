@@ -183,12 +183,16 @@ function list(values: (string | undefined)[]): string[] {
   return [...new Set(values.filter((value): value is string => Boolean(value)))].sort()
 }
 
+/** The hosts lib/site-hosts.json lets a site show images from: ImageKit's, when it's set. */
+export function siteImageHosts(): string[] {
+  return list([httpsUrl(process.env.IMAGEKIT_URL_ENDPOINT)?.host])
+}
+
 /** The content of lib/site-hosts.json, from AppxPrompt's own settings. */
 export function siteHostsFile(): string {
   const app = httpsUrl(process.env.NEXT_PUBLIC_APP_URL)?.origin
   const localApp = localHttpOrigin(process.env.NEXT_PUBLIC_APP_URL)
-  const images = httpsUrl(process.env.IMAGEKIT_URL_ENDPOINT)?.host
-  const hosts: SiteHosts = { images: list([images]), connect: list([app]), frameAncestors: list([app, localApp]) }
+  const hosts: SiteHosts = { images: siteImageHosts(), connect: list([app]), frameAncestors: list([app, localApp]) }
   const sorted = { connect: hosts.connect, frameAncestors: hosts.frameAncestors, images: hosts.images }
   return JSON.stringify(sorted, null, 2) + "\n"
 }

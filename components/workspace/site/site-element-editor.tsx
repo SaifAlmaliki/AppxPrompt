@@ -38,6 +38,7 @@ import { fieldsForKind, isSiteImageSrc, SITE_CLASS_GROUPS, type SiteClassGroup }
 import type { SiteElementKind } from "@/lib/site-element-kind"
 import type { SiteComponentList, SiteComponentProp } from "@/lib/site-element-source"
 import type { SitePlan } from "@/lib/site-protocol"
+import { isAllowedSiteImage, usableSiteImageHosts } from "@/lib/site-image-hosts"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -362,6 +363,7 @@ function ImagePromptForm({
 /** The AI's image tools and an upload, for an image whose address is written in the code. */
 function ImageTools({ editor, src, disabled }: { editor: SiteInlineEditor; src: string; disabled: boolean }) {
   const t = useTranslations("elementEditor.image")
+  const tActions = useTranslations("workspace.site.editor.actions")
   const { selectedImageJob: job, selectedImageError: imageError, changeImage } = editor
   const [tool, setTool] = React.useState<ImageTool | null>(null)
   const fileInput = React.useRef<HTMLInputElement>(null)
@@ -373,6 +375,19 @@ function ImageTools({ editor, src, disabled }: { editor: SiteInlineEditor; src: 
         <p role="alert" dir="auto" className="rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] leading-snug text-red-800">
           {imageError}
         </p>
+      )}
+      {editor.refusedImage && (
+        <div role="alert" className="space-y-1.5 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] leading-snug text-amber-900">
+          <p dir="auto">{editor.refusedImage.message}</p>
+          <div className="flex flex-wrap gap-3">
+            <button type="button" disabled={disabled || busy} onClick={() => editor.applyRefusedImage()} className="font-semibold underline underline-offset-2 disabled:opacity-60">
+              {tActions("useImage")}
+            </button>
+            <button type="button" onClick={editor.discardRefusedImage} className="font-semibold underline underline-offset-2">
+              {tActions("discardImage")}
+            </button>
+          </div>
+        </div>
       )}
       <div className="space-y-1">
         {IMAGE_TOOLS.map(({ id, icon: Icon }) => (
@@ -447,7 +462,19 @@ function ImageFields({
   const t = useTranslations("workspace.site.editor")
   const [draft, setDraft] = React.useState(src ?? "")
   const [altDraft, setAltDraft] = React.useState(alt ?? "")
-  const invalid = draft !== "" && draft !== src && !isSiteImageSrc(draft)
+  const typed = draft !== "" && draft !== src
+  const hosts = usableSiteImageHosts(editor.imageHosts)
+  // An https address on a host the site doesn't allow would break its next/image and its img-src.
+  const problem = !typed
+    ? null
+    : !isSiteImageSrc(draft)
+      ? t("imageInvalid")
+      : !isAllowedSiteImage(draft, hosts)
+        ? hosts.length > 0
+          ? t("imageHostOnly", { hosts: hosts.join(", ") })
+          : t("imageNoHosts")
+        : null
+  const invalid = problem !== null
   const altMissing = altDraft.trim() === ""
   // While an image is on its way, a typed one would be replaced by it.
   const locked = disabled || Boolean(editor.selectedImageJob)
@@ -457,7 +484,7 @@ function ImageFields({
         <FieldRow
           label={t("fields.imageSrc")}
           id={`${idPrefix}-src`}
-          note={invalid ? t("imageInvalid") : editor.imageTools ? t("imageHint") : t("imageToolsOff")}
+          note={problem ?? (editor.imageTools ? t("imageHint") : t("imageToolsOff"))}
         >
           <input
             id={`${idPrefix}-src`}
@@ -469,7 +496,7 @@ function ImageFields({
             aria-invalid={invalid}
             onChange={(event) => {
               setDraft(event.target.value)
-              if (isSiteImageSrc(event.target.value)) void onSrc(event.target.value)
+              if (isSiteImageSrc(event.target.value) && isAllowedSiteImage(event.target.value, hosts)) void onSrc(event.target.value)
             }}
             className={cn(inputClass, invalid && "border-red-300")}
           />

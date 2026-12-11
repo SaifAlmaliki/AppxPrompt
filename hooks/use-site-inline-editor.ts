@@ -8,6 +8,7 @@ import type { useSiteAgent } from "@/hooks/use-site-agent"
 import { useUpgradeDialog } from "@/components/billing/upgrade-dialog"
 import { useAuth } from "@/lib/auth-client"
 import { isUpgradeReason } from "@/lib/plans"
+import { isAllowedSiteImage, usableSiteImageHosts } from "@/lib/site-image-hosts"
 import {
   addSiteEdit,
   afterSiteSave,
@@ -63,6 +64,13 @@ function imageSrcOf(target: SiteEditorSelection, edit: SiteElementEdit | undefin
   return edit?.src ?? info?.src
 }
 
+/** The image address written in the code at an element, as inspectSiteElement read it. */
+function imageLiteral(info: SiteElementInfo) {
+  return info.componentName ? info.props?.find((prop) => prop.kind === "image-src")?.value : info.src
+}
+
+type RefusedImage = { url: string; alt?: string; message: string }
+
 function imageRequestInit(request: ImageRequest, sourceUrl: string | undefined): RequestInit {
   if (request.action === "upload") {
     const body = new FormData()
@@ -86,11 +94,12 @@ export function useSiteElementLabel() {
  * Edit mode in the website preview: what's selected, and the owner's hand edits as they go to the server. A file
  * opens only through the server's ownership check; the preview shows a change once the save has reached it.
  */
-export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools: boolean, readOnly: boolean) {
+export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools: boolean, readOnly: boolean, imageHosts: readonly string[]) {
   const { plan, busy, status, files: agentFiles, send, apply } = agent
   const locked = readOnly || busy || status === "building"
   const t = useTranslations("workspace.errors")
   const tSite = useTranslations("workspace.site.editor.saveProblems")
+  const tEditor = useTranslations("workspace.site.editor")
   const elementLabel = useSiteElementLabel()
   const openUpgrade = useUpgradeDialog()
   const { refresh: refreshAccount } = useAuth()
@@ -115,6 +124,9 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
   // How many images each element has been given, so its image fields start again from the new one.
   const [imageResults, setImageResults] = React.useState<Record<string, number>>({})
   const imageJobsRef = React.useRef(imageJobs)
+  // An image that was made and paid for but couldn't go where it was asked for, until it's put in or discarded.
+  const [refusedImage, setRefusedImage] = React.useState<RefusedImage | null>(null)
+  const refusedImageRef = React.useRef(refusedImage)
 
   const agentCode = React.useCallback((path: string) => agentFiles.find((file) => file.path === path)?.content, [agentFiles])
 
@@ -481,32 +493,61 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
     scheduleSave()
   }, [fileMatches, scheduleSave, selected, selectedFile, setFile])
 
-  /** A new image address for the selected image, or for a section's image. Only an https address is taken. */
+  /** Why the site can't show `src`, or null when it can: an https address on one of the site's image hosts. */
+  const imageSrcProblem = React.useCallback(
+    async (src: string) => {
+      const { isSiteImageSrc } = await import("@/lib/site-class-tokens")
+      if (!isSiteImageSrc(src)) return tEditor("imageInvalid")
+      if (isAllowedSiteImage(src, imageHosts)) return null
+      const hosts = usableSiteImageHosts(imageHosts)
+      return hosts.length > 0 ? tEditor("imageHostOnly", { hosts: hosts.join(", ") }) : tEditor("imageNoHosts")
+    },
+    [imageHosts, tEditor]
+  )
+
+  /** A new image address for the selected image, or for a section's image, which the site must be able to show. */
   const setImage = React.useCallback(
     async (image: { src?: string; alt?: string }) => {
       const target = selectionRef.current
       if (!target) return false
-      const { isSiteImageSrc } = await import("@/lib/site-class-tokens")
-      if (image.src !== undefined && !isSiteImageSrc(image.src)) return false
+      if (image.src !== undefined && (await imageSrcProblem(image.src)) !== null) return false
       return editElement(target, target.info?.componentName ? { image } : image)
     },
-    [editElement]
+    [editElement, imageSrcProblem]
   )
+
+  /** Puts the image that couldn't go where it was made into the selected image instead, with nothing more to pay. */
+  const applyRefusedImage = React.useCallback(() => {
+    const refused = refusedImageRef.current
+    const target = selectionRef.current
+    if (!refused || !target?.info?.editable || imageSrcOf(target, filesRef.current[target.file]?.edits[target.source]) === undefined) return false
+    const image = refused.alt === undefined ? { src: refused.url } : { src: refused.url, alt: refused.alt }
+    if (!editElement(target, target.info.componentName ? { image } : image)) return false
+    refusedImageRef.current = null
+    setRefusedImage(null)
+    setImageResults((results) => ({ ...results, [target.source]: (results[target.source] ?? 0) + 1 }))
+    return true
+  }, [editElement])
+
+  const discardRefusedImage = React.useCallback(() => {
+    refusedImageRef.current = null
+    setRefusedImage(null)
+  }, [])
 
   /**
    * Gets a new image for the selected image, or a section's, from the images route (an AI image costs a credit, given
    * back if it fails) and puts it in like any other edit. This can take a minute, so the result goes to the element
-   * this started on, whatever's selected by then, and is refused if that file's code changed meanwhile. A generated
-   * image's description becomes its alt text, which the owner can change.
+   * this started on, whatever's selected by then. Other edits to the file may be saved meanwhile: the image still goes
+   * in while the code at the element's line is still that element, with the image it had. Otherwise it's kept, paid
+   * for, for the owner to put in an image they pick. A generated image's description becomes its alt text.
    */
   const changeImage = React.useCallback(
     async (request: ImageRequest) => {
-      const target = selectionRef.current
-      if (!target?.saveable || !target.info?.editable || lockedRef.current || imageJobsRef.current[target.source]) return false
-      const { source, file: path } = target
-      const section = Boolean(target.info.componentName)
+      const picked = selectionRef.current
+      if (!picked?.saveable || !picked.info?.editable || lockedRef.current || imageJobsRef.current[picked.source]) return false
+      const { source, file: path } = picked
       const { isSiteImageSrc } = await import("@/lib/site-class-tokens")
-      const current = imageSrcOf(target, filesRef.current[path]?.edits[source])
+      const current = imageSrcOf(picked, filesRef.current[path]?.edits[source])
       // Only a literal address can be replaced, and only an https one can be the source of a change.
       if (current === undefined || (request.action === "transform" && !isSiteImageSrc(current))) return false
 
@@ -519,20 +560,35 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
         setImageJobs(others)
       }
       try {
-        // An edit still waiting would change the file's code while the image is made, and so refuse it.
+        // What's waiting goes first, so the element is read from the code as saved.
         await flush()
+        const target = selectionRef.current?.source === source ? selectionRef.current : picked
+        const parser = await loadSource()
         const startedOn = filesRef.current[path]?.base
-        if (startedOn === undefined) throw new Error(tSite("imageChanged"))
-        const response = await fetch(`/api/projects/${projectId}/images`, imageRequestInit(request, current))
+        if (startedOn === undefined || !target.info?.editable) throw new Error(t("imageFailed"))
+        const before = parser.inspectSiteElement(startedOn, source)
+        const sourceUrl = imageSrcOf(target, filesRef.current[path]?.edits[source]) ?? current
+        const response = await fetch(`/api/projects/${projectId}/images`, imageRequestInit(request, sourceUrl))
         const body = await response.json().catch(() => null)
         if (isUpgradeReason(body?.code)) openUpgrade(body.code)
         if (!response.ok || typeof body?.url !== "string") throw new Error(typeof body?.error === "string" ? body.error : t("imageFailed"))
         void refreshAccount()
         if (!isSiteImageSrc(body.url)) throw new Error(t("imageFailed"))
-        // An element is known by its line, so in code that changed this could land on another one.
-        if (lockedRef.current || filesRef.current[path]?.base !== startedOn) throw new Error(tSite("imageChanged"))
-        const image = request.action === "generate" ? { src: body.url, alt: request.prompt } : { src: body.url }
-        if (!editElement(target, section ? { image } : image)) throw new Error(tSite("imageChanged"))
+        const problem = await imageSrcProblem(body.url)
+        if (problem !== null) throw new Error(problem)
+        const url: string = body.url
+        const image = request.action === "generate" ? { src: url, alt: request.prompt } : { src: url }
+
+        // An element is known by its line, so the code at its line must still be it, with the image it had.
+        const file = filesRef.current[path]
+        const after = file && !lockedRef.current ? parser.inspectSiteElement(file.base, source) : null
+        if (!file || !after?.editable || imageLiteral(after) === undefined || imageLiteral(after) !== imageLiteral(before)) {
+          refusedImageRef.current = { url, alt: request.action === "generate" ? request.prompt : undefined, message: tSite("imageChanged") }
+          setRefusedImage(refusedImageRef.current)
+          return false
+        }
+        setFile(path, addSiteEdit(file, { ...(after.componentName ? { image } : image), source }))
+        scheduleSave()
         setImageResults((results) => ({ ...results, [source]: (results[source] ?? 0) + 1 }))
         return true
       } catch (cause) {
@@ -543,7 +599,7 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
         finish()
       }
     },
-    [editElement, flush, openUpgrade, projectId, refreshAccount, t, tSite]
+    [flush, imageSrcProblem, loadSource, openUpgrade, projectId, refreshAccount, scheduleSave, setFile, t, tSite]
   )
 
   const resetSelected = React.useCallback(() => {
@@ -630,6 +686,11 @@ export function useSiteInlineEditor(projectId: string, agent: Agent, imageTools:
     selectedImageError: selection ? imageErrors[selection.source] : undefined,
     /** Goes up each time the selection gets a new image, so its image fields show it rather than what was typed. */
     selectedImageResult: selection ? (imageResults[selection.source] ?? 0) : 0,
+    /** A paid-for image that couldn't go where it was made, and why: the owner can put it in the selected image. */
+    refusedImage: refusedImage && { message: refusedImage.message },
+    imageHosts,
+    applyRefusedImage,
+    discardRefusedImage,
     selectParentSignal,
     clearSelectionSignal,
     enter,

@@ -100,6 +100,8 @@ function fakeEditor(overrides: Partial<SiteInlineEditor> = {}): SiteInlineEditor
     waitingForSave: false,
     previewBehind: false,
     imageTools: false,
+    imageHosts: ["ik.imagekit.io"],
+    refusedImage: null,
     selectParentSignal: 0,
     clearSelectionSignal: 0,
     revision: 0,
@@ -122,6 +124,8 @@ function fakeEditor(overrides: Partial<SiteInlineEditor> = {}): SiteInlineEditor
     updateSelected: vi.fn(),
     setImage: vi.fn(async () => true),
     changeImage: vi.fn(async () => true),
+    applyRefusedImage: vi.fn(() => true),
+    discardRefusedImage: vi.fn(),
     resetSelected: vi.fn(),
     reloadFile: vi.fn(),
     retrySave: vi.fn(async () => true),
@@ -296,6 +300,8 @@ const CODE = 'export default function Home() {\n  return (\n    <h1 className="t
 type Request = { method: string; url: string; body: unknown }
 
 const GENERATED = "https://ik.imagekit.io/appx/ik-genimg-prompt-sunlit%20room/appxprompt/p1/generated-1.jpg?ik-s=abc"
+/** The hosts the site can show images from, as the server gives them. */
+const IMAGE_HOSTS = ["a.example", "ik.imagekit.io"]
 
 function stubServer(
   options: { synced?: boolean; status?: number; reason?: string; content?: string; image?: () => Promise<Response> } = {},
@@ -332,7 +338,7 @@ function hookHarness({ withEditor = false, code = CODE, imageTools = false } = {
     }, [])
     const [plan] = React.useState(sitePlanFixture)
     const agent = { plan, busy: false, status: "ready", files, send: async () => true, apply }
-    const editor = useSiteInlineEditor("p1", agent as never, imageTools, false)
+    const editor = useSiteInlineEditor("p1", agent as never, imageTools, false, IMAGE_HOSTS)
     seen.saving.push(editor.saving)
     seen.editor = editor
     return withEditor && editor.editing ? editorOf(editor) : null
@@ -619,6 +625,7 @@ describe("useSiteInlineEditor's AI images", () => {
     })
     expect(seen.editor!.selectedEdit?.src).toBe(GENERATED)
     expect(seen.editor!.selectedEdit?.alt).toBeUndefined()
+    expect(await savedCode(server, seen)).toBe(PHOTO.replace("https://a.example/x.jpg", GENERATED))
 
     const placeholder = stubServer({ content: HERO })
     const hero = hookHarness({ code: HERO, imageTools: true })
@@ -632,42 +639,147 @@ describe("useSiteInlineEditor's AI images", () => {
     expect(placeholder.requests.some((r) => r.url.endsWith("/images"))).toBe(false)
   })
 
-  it("refuses the image when the page changed while it was being made", async () => {
+  /** Starts a generation whose answer waits for `release`, with the hero selected. */
+  async function generating(code: string) {
     let release!: () => void
     const made = new Promise<void>((resolve) => (release = resolve))
     const server = stubServer({
-      content: HERO,
+      content: code,
       image: async () => {
         await made
         return Response.json({ url: GENERATED })
       },
     })
-    const { seen, element } = hookHarness({ code: HERO, imageTools: true })
+    const { seen, element } = hookHarness({ code, imageTools: true })
     const { render } = mount()
     await render(element)
-    await selectIn(seen, HERO, HERO_SOURCE, "HeroSplit")
+    await selectIn(seen, code, HERO_SOURCE, "HeroSplit")
     let result!: Promise<boolean>
     await act(() => {
       result = seen.editor!.changeImage({ action: "generate", prompt: PROMPT })
     })
     await until("the image is asked for", () => server.requests.some((r) => r.url.endsWith("/images")))
     expect(seen.editor!.selectedImageJob).toBe("generate")
+    const finish = async () => {
+      release()
+      let ok: boolean | undefined
+      await act(async () => {
+        ok = await result
+      })
+      return ok
+    }
+    return { server, seen, finish }
+  }
 
-    // Changed somewhere else meanwhile, and got again from the server.
-    server.options.content = HERO.replace('title="Hi"', 'title="Hello"')
+  it("puts a paid image in after another of the section's props was edited and saved while it was made", async () => {
+    const { server, seen, finish } = await generating(HERO)
+    await act(() => seen.editor!.updateSelected({ props: { title: "Hello" } }))
+    const titled = HERO.replace('title="Hi"', 'title="Hello"')
+    await until("the title is saved", () => server.requests.some((r) => r.method === "PUT") && !seen.editor!.saving)
+    expect((server.requests.find((r) => r.method === "PUT")!.body as { code: string }).code).toBe(titled)
+
+    expect(await finish()).toBe(true)
+    expect(seen.editor!.selectedImageError).toBeUndefined()
+    expect(seen.editor!.refusedImage).toBeNull()
+    await until("the image is saved", () => server.requests.filter((r) => r.method === "PUT").length === 2 && !seen.editor!.saving)
+    expect((server.requests.filter((r) => r.method === "PUT")[1].body as { code: string }).code).toBe(
+      titled.replace('src: "data:image/svg+xml,x", alt: "A room"', `src: ${JSON.stringify(GENERATED)}, alt: ${JSON.stringify(PROMPT)}`),
+    )
+  })
+
+  it("keeps a paid image when its element moved, and puts it in the image picked next without paying again", async () => {
+    const { server, seen, finish } = await generating(HERO)
+    // Changed somewhere else meanwhile: a line above the hero, so its line holds something else now.
+    const moved = HERO.replace("  return (\n", "  return (\n    <>\n").replace("/>\n  )", "/>\n    </>\n  )")
+    server.options.content = moved
     await act(() => seen.editor!.reloadFile())
     await until("the file is got again", () => server.requests.filter((r) => r.method === "GET").length >= 2)
     await settle(20)
-    release()
+
+    expect(await finish()).toBe(false)
+    expect(seen.editor!.selectedImageJob).toBeUndefined()
+    expect(seen.editor!.refusedImage).toEqual({ message: "This part of your site changed while your image was being made. Please try again." })
+    expect(server.requests.some((r) => r.method === "PUT")).toBe(false)
+
+    // The owner picks the hero again, on its new line.
+    const source = "app/(marketing)/page.tsx:4:HeroSplit"
+    await act(() => seen.editor!.handleSelected({ ...HEADING, source, tag: "HeroSplit", version: sourceVersion(moved) }))
+    await until("the hero is read again", () => seen.editor!.selection?.source === source && Boolean(seen.editor!.selection?.info))
+    await act(() => {
+      expect(seen.editor!.applyRefusedImage()).toBe(true)
+    })
+    expect(seen.editor!.refusedImage).toBeNull()
+    expect(seen.editor!.selectedEdit?.image).toEqual({ src: GENERATED, alt: PROMPT })
+    await until("the image is saved", () => server.requests.some((r) => r.method === "PUT") && !seen.editor!.saving)
+    expect((server.requests.find((r) => r.method === "PUT")!.body as { code: string }).code).toBe(
+      moved.replace('src: "data:image/svg+xml,x", alt: "A room"', `src: ${JSON.stringify(GENERATED)}, alt: ${JSON.stringify(PROMPT)}`),
+    )
+    expect(server.requests.filter((r) => r.url.endsWith("/images"))).toHaveLength(1)
+  })
+
+  it.each([
+    ["its image was changed", HERO.replace("data:image/svg+xml,x", "https://a.example/other.jpg")],
+    ["it's gone", HERO.replace(/<HeroSplit[^\n]*\n/, "<p>Gone</p>\n")],
+  ])("keeps a paid image when, meanwhile, its element's %s", async (_, changed) => {
+    const { server, seen, finish } = await generating(HERO)
+    server.options.content = changed
+    await act(() => seen.editor!.reloadFile())
+    await until("the file is got again", () => server.requests.filter((r) => r.method === "GET").length >= 2)
+    await settle(20)
+    expect(await finish()).toBe(false)
+    expect(seen.editor!.refusedImage?.message).toContain("changed while your image was being made")
+    expect(server.requests.some((r) => r.method === "PUT")).toBe(false)
+  })
+
+  it("says a plain failure, and asks for nothing, when the file closed before the image was asked for", async () => {
+    const server = stubServer({ content: PHOTO })
+    const { seen, element } = hookHarness({ code: PHOTO, imageTools: true })
+    await mount().render(element)
+    await selectIn(seen, PHOTO, PHOTO_SOURCE, "img")
+    let result!: Promise<boolean>
+    await act(() => {
+      result = seen.editor!.changeImage({ action: "generate", prompt: PROMPT })
+      seen.editor!.reloadFile()
+    })
     let ok: boolean | undefined
     await act(async () => {
       ok = await result
     })
     expect(ok).toBe(false)
-    expect(seen.editor!.selectedImageJob).toBeUndefined()
-    expect(seen.editor!.selectedImageError).toBe("This part of your site changed while your image was being made. Please try again.")
+    expect(seen.editor!.selectedImageError).toBe("Couldn't finish this image. Please try again.")
+    expect(server.requests.some((r) => r.url.endsWith("/images"))).toBe(false)
+  })
+
+  it("takes an address only on one of the site's image hosts", async () => {
+    const server = stubServer({ content: PHOTO })
+    const { seen, element } = hookHarness({ code: PHOTO })
+    await mount().render(element)
+    await selectIn(seen, PHOTO, PHOTO_SOURCE, "img")
+    for (const src of ["https://evil.example/x.jpg", "https://ik.imagekit.io:8443/x.jpg", "http://ik.imagekit.io/x.jpg"]) {
+      let ok: boolean | undefined
+      await act(async () => {
+        ok = await seen.editor!.setImage({ src })
+      })
+      expect([src, ok]).toEqual([src, false])
+    }
     expect(seen.editor!.selectedEdit).toBeUndefined()
-    expect(server.requests.some((r) => r.method === "PUT")).toBe(false)
+    await act(async () => {
+      expect(await seen.editor!.setImage({ src: "https://ik.imagekit.io/appx/room.jpg?tr=w-800" })).toBe(true)
+    })
+    expect(seen.editor!.selectedEdit?.src).toBe("https://ik.imagekit.io/appx/room.jpg?tr=w-800")
+    expect(await savedCode(server, seen)).toBe(PHOTO.replace("https://a.example/x.jpg", "https://ik.imagekit.io/appx/room.jpg?tr=w-800"))
+  })
+
+  it("won't put in an image from a host the site can't show, even from the images route", async () => {
+    stubServer({ content: PHOTO, image: async () => Response.json({ url: "https://elsewhere.example/x.jpg" }) })
+    const { seen, element } = hookHarness({ code: PHOTO, imageTools: true })
+    await mount().render(element)
+    await selectIn(seen, PHOTO, PHOTO_SOURCE, "img")
+    await act(async () => {
+      expect(await seen.editor!.changeImage({ action: "generate", prompt: PROMPT })).toBe(false)
+    })
+    expect(seen.editor!.selectedImageError).toBe("This site can only show images from a.example, ik.imagekit.io.")
+    expect(seen.editor!.selectedEdit).toBeUndefined()
   })
 
   it("takes only an https address from the images route, and opens the upgrade dialog when credits run out", async () => {
@@ -750,5 +862,48 @@ describe("SiteElementEditor's image field", () => {
     expect(container.textContent).toContain("Describe the image for people who can't see it.")
     await act(() => type(alt, "غرفة علاج مشمسة"))
     expect(editor.updateSelected).toHaveBeenCalledWith({ alt: "غرفة علاج مشمسة" })
+  })
+
+  it("says which hosts an address must be on, and doesn't send one from elsewhere", async () => {
+    const { container, render } = mount()
+    const editor = fakeEditor({ selection: IMAGE_SELECTION, imageHosts: ["ik.imagekit.io"] })
+    await render(editorOf(editor))
+    const url = container.querySelector('input[type="url"]') as HTMLInputElement
+    await act(() => type(url, "https://evil.example/x.jpg"))
+    expect(url.getAttribute("aria-invalid")).toBe("true")
+    expect(container.textContent).toContain("This site can only show images from ik.imagekit.io.")
+    expect(editor.setImage).not.toHaveBeenCalled()
+    await act(() => type(url, "https://ik.imagekit.io/appx/room.jpg"))
+    expect(url.getAttribute("aria-invalid")).toBe("false")
+    expect(editor.setImage).toHaveBeenCalledWith({ src: "https://ik.imagekit.io/appx/room.jpg" })
+
+    const { container: none, render: renderNone } = mount()
+    await renderNone(editorOf(fakeEditor({ selection: IMAGE_SELECTION, imageHosts: [] })))
+    await act(() => type(none.querySelector('input[type="url"]') as HTMLInputElement, "https://ik.imagekit.io/x.jpg"))
+    expect(none.textContent).toContain("This site can't show images from other addresses yet.")
+  })
+
+  it("offers to use an image that couldn't go where it was made", async () => {
+    const { container, render } = mount()
+    const editor = fakeEditor({
+      imageTools: true,
+      selection: IMAGE_SELECTION,
+      refusedImage: { message: "This part of your site changed while your image was being made. Please try again." },
+    })
+    await render(editorOf(editor))
+    const alert = [...container.querySelectorAll('[role="alert"]')].find((el) => el.textContent?.includes("changed while"))!
+    expect(alert).toBeDefined()
+    await act(() => [...alert.querySelectorAll("button")].find((b) => b.textContent === "Use this image")!.click())
+    expect(editor.applyRefusedImage).toHaveBeenCalled()
+    await act(() => [...alert.querySelectorAll("button")].find((b) => b.textContent === "Discard it")!.click())
+    expect(editor.discardRefusedImage).toHaveBeenCalled()
+  })
+
+  it("words the new image messages in Arabic, the hosts isolated", async () => {
+    const ar = (await import("@/messages/ar.json")).default as { workspace: { site: { editor: Record<string, unknown> } } }
+    const editorAr = ar.workspace.site.editor as { imageHostOnly: string; actions: Record<string, string> }
+    expect(editorAr.imageHostOnly).toContain("\u2068{hosts}\u2069")
+    expect(editorAr.actions.useImage).toBeTruthy()
+    expect(editorAr.actions.discardImage).toBeTruthy()
   })
 })

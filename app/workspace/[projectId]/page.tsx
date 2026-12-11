@@ -9,6 +9,7 @@ import { toProjectScreen, toProjectServerRoute } from "@/lib/agent-protocol"
 import { listSitePages, toProjectPage } from "@/lib/agent/web/pages-store"
 import { BACKEND_CONNECT_RESULTS, type BackendConnectResult } from "@/lib/backend-protocol"
 import { getBackendStatus } from "@/lib/cloudhike/backend"
+import { siteImageHosts } from "@/lib/generated-site/generate/server"
 import { siteFilesForRole } from "@/lib/generated-site/roles"
 import { listSiteFiles } from "@/lib/generated-site/store"
 import { GITHUB_CONNECT_RESULTS, type GitHubConnectResult } from "@/lib/github-protocol"
@@ -87,6 +88,7 @@ export default async function WorkspacePage({
           pages={pageRows.map((row) => toProjectPage(row, codeByPath.get(pageFilePath(row)) ?? null))}
           files={files}
           imageTools={isImageKitEnabled()}
+          imageHosts={siteImageHosts()}
           readOnly={role !== "owner"}
         />
       </div>
