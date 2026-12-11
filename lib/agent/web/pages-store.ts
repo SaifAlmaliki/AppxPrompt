@@ -1,7 +1,7 @@
 // A website project's planned pages and where each one's build is. Server only, and the only
 // module that reads or writes the `site_pages` table.
 
-import { and, asc, eq, inArray, ne } from "drizzle-orm"
+import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm"
 
 import { db, sitePages } from "@/db"
 import type { SiteFile } from "@/lib/generated-site/files"
@@ -99,6 +99,35 @@ export async function prepareSitePages(projectId: string, plan: SitePlan): Promi
     }
     return rowsOf(projectId, tx)
   })
+}
+
+/** The rows whose kept code `rewrite` changes, with the code it gives. */
+export function previousCodeRewrites(
+  rows: Pick<SitePageRow, "pageId" | "previousCode">[],
+  rewrite: (code: string) => string,
+): { pageId: string; previousCode: string }[] {
+  return rows.flatMap(({ pageId, previousCode }) => {
+    if (previousCode === null) return []
+    const next = rewrite(previousCode)
+    return next === previousCode ? [] : [{ pageId, previousCode: next }]
+  })
+}
+
+/**
+ * Rewrites the code each page keeps to restore after a failed rebuild, so saving chat changes can point its links
+ * at moved paths. Only `previous_code` changes: status, stage and position are `prepareSitePages`' alone.
+ */
+export async function rewritePreviousCode(projectId: string, rewrite: (code: string) => string, tx: Transaction): Promise<void> {
+  const rows = await tx
+    .select({ pageId: sitePages.pageId, previousCode: sitePages.previousCode })
+    .from(sitePages)
+    .where(and(eq(sitePages.projectId, projectId), isNotNull(sitePages.previousCode)))
+  for (const { pageId, previousCode } of previousCodeRewrites(rows, rewrite)) {
+    await tx
+      .update(sitePages)
+      .set({ previousCode })
+      .where(and(eq(sitePages.projectId, projectId), eq(sitePages.pageId, pageId)))
+  }
 }
 
 type SitePageChanges = Partial<Pick<SitePageRow, "status" | "stage" | "fixRounds" | "reviewNotes" | "previousCode">>

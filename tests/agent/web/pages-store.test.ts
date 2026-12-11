@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 
 vi.mock("@/db", async () => ({ ...(await vi.importActual<object>("@/db/schema")), db: {} }))
 
-import { pageRowsFor, pagesMatchPlan, preparedPageRows, sitePageCosts, toProjectPage } from "@/lib/agent/web/pages-store"
+import { pageRowsFor, pagesMatchPlan, preparedPageRows, previousCodeRewrites, sitePageCosts, toProjectPage } from "@/lib/agent/web/pages-store"
 import { mobilePlanOf } from "@/lib/projects"
 import { siteComponentPath, siteComponentStreamId } from "@/lib/site-protocol"
 import { MOBILE_PLAN } from "../../mobile-guard/fixtures"
@@ -82,6 +82,14 @@ describe("site pages", () => {
     const code = new Map([["services", "half of the new services"]])
     const services = preparedPageRows("p1", rows, changed, code).find((r) => r.pageId === "services")!
     expect([services.status, services.stage, services.previousCode]).toEqual(["pending", "write", "the old services"])
+  })
+
+  it("rewrites only the code kept to restore that changes", () => {
+    const rows = [
+      { pageId: "about", previousCode: `href="/services"` },
+      { pageId: "home", previousCode: `href="/"` },
+    ]
+    expect(previousCodeRewrites(rows, (code) => code.replace("/services", "/care"))).toEqual([{ pageId: "about", previousCode: `href="/care"` }])
   })
 
   it("counts an edited page that has code to restore as built, so it's charged and refunded as an edit", () => {

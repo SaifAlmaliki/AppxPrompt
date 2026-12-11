@@ -9,7 +9,21 @@ const state = vi.hoisted(() => ({
   /** The transaction applySiteChanges is in, or null outside it. */
   tx: null as object | null,
   outside: [] as string[],
+  /** Each page row's `previous_code`, by page id. */
+  previousCode: new Map<string, string>(),
 }))
+
+vi.mock("@/lib/agent/web/pages-store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/agent/web/pages-store")>()
+  return {
+    ...real,
+    rewritePreviousCode: async (_projectId: string, rewrite: (code: string) => string, tx?: unknown) => {
+      if (!tx || tx !== state.tx) state.outside.push("rewritePreviousCode")
+      const rows = [...state.previousCode].map(([pageId, previousCode]) => ({ pageId, previousCode }))
+      for (const { pageId, previousCode } of real.previousCodeRewrites(rows, rewrite)) state.previousCode.set(pageId, previousCode)
+    },
+  }
+})
 
 vi.mock("@/db", async () => ({ ...(await vi.importActual<object>("@/db/schema")), db: {} }))
 vi.mock("@/lib/generated-site/store", async () => {
@@ -125,6 +139,7 @@ beforeEach(() => {
   state.files = new Map([...pageFiles(), ...generatedSiteFiles(plan)].map((file) => [file.path, file.content]))
   state.plan = structuredClone(plan)
   state.outside = []
+  state.previousCode = new Map()
   runner = { sync: vi.fn<SiteRunner["sync"]>(async () => true), remove: vi.fn<SiteRunner["remove"]>(async () => true) }
 })
 afterEach(() => vi.restoreAllMocks())
@@ -149,6 +164,46 @@ describe("applySiteChanges", () => {
     expect(saved.plan.pages.find((p) => p.id === "services")!.path).toBe("/treatments")
     expect(state.files.get("lib/site-config.ts")).toBe(generatedSiteFiles(saved.plan).find((f) => f.path === "lib/site-config.ts")!.content)
     expect(state.outside).toEqual([])
+  })
+
+  it("points the code an edited page keeps to restore at the moved paths too, and leaves links to removed paths for the gate", async () => {
+    state.previousCode.set("about", `<Link href="/services">Treatments</Link><Link href="/services/pricing">Prices</Link>`)
+    state.previousCode.set("pricing", `<Link href="/">Home</Link>`)
+    await applySiteChanges(P, planned({ editPages: [{ ...services, path: "/treatments", request: "" }] }), deps())
+    expect(state.previousCode.get("about")).toBe(`<Link href="/treatments">Treatments</Link><Link href="/services/pricing">Prices</Link>`)
+    expect(state.previousCode.get("pricing")).toBe(`<Link href="/">Home</Link>`)
+    expect(state.outside).toEqual([])
+
+    state.previousCode.set("home", `<Link href="/about">About</Link>`)
+    await applySiteChanges(P, planned({ removePageIds: ["about"] }), deps())
+    expect(state.previousCode.get("home")).toBe(`<Link href="/about">About</Link>`)
+  })
+
+  it("moves a page between route groups when only its kind changes, and leaves every link as it was", async () => {
+    const before = new Map(state.files)
+    const saved = await applySiteChanges(P, planned({ editPages: [{ ...about, kind: "app", request: "" }] }), deps())
+    expect(state.files.get("app/(app)/about/page.tsx")).toBe(aboutCode)
+    expect(state.files.has(ABOUT)).toBe(false)
+    for (const path of [HOME, SERVICES, pageFilePath(pricing), CARD]) expect(state.files.get(path)).toBe(before.get(path))
+    expect(saved.removed).toEqual([ABOUT])
+    expect(runner.remove).toHaveBeenCalledWith(P, [ABOUT])
+    expect(saved.put.map((f) => f.path)).toContain("app/(app)/about/page.tsx")
+    expect(saved.put.map((f) => f.path)).not.toContain(HOME)
+  })
+
+  it("deletes a removed page's stale file at the path an unbuilt page moves to, in the store and the VM", async () => {
+    state.files.delete(ABOUT)
+    const unbuilt = planSiteChanges(
+      plan,
+      pageFiles().filter((file) => file.path !== ABOUT),
+      req({ removePageIds: ["services"], editPages: [{ ...about, path: "/services", request: "" }] }),
+      5,
+    ) as SiteChanges
+    expect(unbuilt.removedFiles).toEqual([])
+    const saved = await applySiteChanges(P, unbuilt, deps())
+    expect(state.files.has(SERVICES)).toBe(false)
+    expect(saved.removed).toEqual(expect.arrayContaining([SERVICES]))
+    expect(runner.remove.mock.calls[0][1]).toEqual(expect.arrayContaining([SERVICES]))
   })
 
   it("swaps two pages' paths without losing either page's code", async () => {

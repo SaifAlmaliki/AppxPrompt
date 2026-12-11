@@ -8,7 +8,7 @@ import { applyAppChanges } from "@/lib/agent/changes"
 import { runPlannerTurn } from "@/lib/agent/planner"
 import { emitServices } from "@/lib/agent/services-event"
 import { getRun, startRun, type ProjectRun } from "@/lib/agent/runs"
-import { applySiteChanges, isFreeSiteChange, siteChangeTitle, type SiteChanges } from "@/lib/agent/web/changes"
+import { applySiteChanges, siteChangeTitle, type SiteChanges } from "@/lib/agent/web/changes"
 import { runWebPlannerTurn } from "@/lib/agent/web/planner"
 import { assertCanUseAgent, chargeForBuild, PlanLimitError, planLimitResponse, refundCharge, type BuildCharge } from "@/lib/billing/credits"
 import { requestLocale } from "@/i18n/request"
@@ -205,7 +205,7 @@ async function respond(run: ProjectRun, project: Project, user: SessionUser, t: 
 
 /**
  * A website's side of `respond`, as mobile's: the build of a confirmed plan, or the chat's changes. Changes that
- * leave the round of changes as it was (the site name, navigation or contact details) are saved free, with no build.
+ * need no build (`changes.free`: only the site name, navigation or contact details) are saved free.
  */
 async function respondToSite(
   run: ProjectRun,
@@ -217,11 +217,11 @@ async function respondToSite(
   if (!changes && (!confirmed || !plan)) return
   const before = isSitePlan(project.plan) ? project.plan : null
 
-  if (changes && before && isFreeSiteChange(before, changes)) {
+  if (changes?.free) {
     const saved = await applySiteChanges(project.id, changes)
     run.emit({ type: "site-plan", plan: saved.plan })
     if (saved.put.length > 0 || saved.removed.length > 0) run.emit({ type: "site-files", put: saved.put, removed: saved.removed })
-    await renameSite(run, project, before, saved.plan)
+    if (before) await renameSite(run, project, before, saved.plan)
     return
   }
 
@@ -256,16 +256,23 @@ async function respondToSite(
   }
 }
 
-/** Renames the project after its site once the changes rename the site, unless the owner chose the name. */
+/**
+ * Renames the project after its site once the changes rename the site, unless the owner chose the name. Best
+ * effort: the changes are saved, and maybe paid for, so a failed rename must not stop their build.
+ */
 async function renameSite(run: ProjectRun, project: Project, before: SitePlan, after: SitePlan) {
   const title = siteChangeTitle(project, before, after)
   if (!title) return
-  const [renamed] = await db
-    .update(projects)
-    .set({ title })
-    .where(and(eq(projects.id, project.id), eq(projects.platform, "web"), eq(projects.titleByOwner, false)))
-    .returning({ title: projects.title })
-  if (renamed) run.emit({ type: "project-title", title: renamed.title })
+  try {
+    const [renamed] = await db
+      .update(projects)
+      .set({ title })
+      .where(and(eq(projects.id, project.id), eq(projects.platform, "web"), eq(projects.titleByOwner, false)))
+      .returning({ title: projects.title })
+    if (renamed) run.emit({ type: "project-title", title: renamed.title })
+  } catch (cause) {
+    console.error(`Renaming the project after its site failed (${cause instanceof Error ? cause.name : "Error"}).`)
+  }
 }
 
 const encoder = new TextEncoder()

@@ -198,7 +198,7 @@ const updateApp = tool<typeof siteChangesSchema, WebPlannerContext>({
     const changes = planSiteChanges(ctx.plan, files, siteChangeRequestOf(input), maxScreens)
     if (typeof changes === "string") return `Nothing changed: ${changes} Fix it and call update_app again.`
     // The header, footer and site details are regenerated from the plan, so changing only them is free.
-    const free = changes.plan.pendingChanges === ctx.plan.pendingChanges
+    const { free } = changes
     const missing = free ? null : creditsMissing(ctx, changes.plan)
     if (missing) return `Nothing changed: ${missing}`
     ctx.changes = changes

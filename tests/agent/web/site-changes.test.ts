@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
 
 import {
-  isFreeSiteChange,
   linksToPath,
   planSiteChanges,
   rewriteSiteLinks,
@@ -384,12 +383,20 @@ describe("siteLinkMoves", () => {
   })
 })
 
-describe("isFreeSiteChange", () => {
-  it("is free when the round of changes is the one the plan had", () => {
+describe("free", () => {
+  it("is free exactly when nothing needs a rebuild", () => {
     const earlier = sitePlan({ pendingChanges: { edits: { about: "Shorter" }, added: [], updated: ["About"], removed: [] } })
-    expect(isFreeSiteChange(plan, changed({ siteName: "Leith Physio" }))).toBe(true)
-    expect(isFreeSiteChange(structuredClone(earlier), changed({ siteName: "Leith Physio" }, earlier))).toBe(true)
-    expect(isFreeSiteChange(plan, changed({ editPages: [{ ...about, request: "Shorter" }] }))).toBe(false)
+    expect(changed({ siteName: "Leith Physio" }).free).toBe(true)
+    expect(changed({ siteName: "Leith Physio" }, earlier).free).toBe(true)
+    expect(changed({ editPages: [{ ...about, request: "Shorter" }] }).free).toBe(false)
+  })
+
+  it("isn't free for a move after a round that failed, though the round of changes reads the same", () => {
+    const failed = changed({ editPages: [{ ...services, request: "Add the prices" }] }).plan
+    const moved = changed({ editPages: [{ ...failed.pages[1], path: "/care", request: "" }] }, failed)
+    expect(moved.plan.pendingChanges).toEqual(failed.pendingChanges)
+    expect(moved.free).toBe(false)
+    expect(moved.moves.map((move) => move.toPath)).toEqual(["/care"])
   })
 })
 

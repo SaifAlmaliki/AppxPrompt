@@ -1,11 +1,10 @@
 // Chat changes to a built website: planning them (the plan they leave, which pages move or go, and what each page
 // and component that has to be rewritten is asked to do), which reads nothing, and saving them.
 
-import { isDeepStrictEqual } from "node:util"
-
 import { db } from "@/db"
 import { componentLabel, COMPONENT_NAME } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
+import { rewritePreviousCode } from "@/lib/agent/web/pages-store"
 import { mergeSitePlan, normalizeSitePlan, siteComponentProblem, type SitePlanInput, sitePlanTitle } from "@/lib/agent/web/site-plan"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
@@ -48,6 +47,12 @@ export type SiteChanges = {
   removedFiles: string[]
   /** Pages whose path or kind changed, so their file moves and links to them follow. */
   moves: PageMove[]
+  /**
+   * Nothing needs a build: only the site name, navigation or contact details changed, which the generated files
+   * carry, so saving costs nothing. Not the same as `pendingChanges` reading as before: after a failed round, a move
+   * leaves it looking the same and still needs the build to move the page's row.
+   */
+  free: boolean
 }
 
 /** Treats "Services", "services" and "Services Page" as the same page, in any script. Null when there's nothing to compare. */
@@ -101,6 +106,10 @@ export function rewriteSiteLinks(code: string, moves: Map<string, string>): stri
   })
 }
 
+/**
+ * What a page or component linking to a removed page is asked to do. Only the current code gets it: the code a page
+ * keeps to restore after a failed rebuild keeps such a link, which the quality gate reports once it's restored.
+ */
 function goneNote(page: PlannedPage) {
   return `The ${page.name} page (${page.path}) no longer exists. Remove every link to it.`
 }
@@ -357,6 +366,7 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
     removedPageIds: removed.map((page) => page.id),
     removedFiles,
     moves,
+    free: !rebuilds,
   }
 }
 
@@ -372,11 +382,6 @@ export function siteLinkMoves(pages: PlannedPage[], moves: PageMove[]): Map<stri
     if (!links.has(page.path) && prefixes.some((prefix) => page.path.startsWith(`${prefix}/`))) links.set(page.path, page.path)
   }
   return links
-}
-
-/** Whether the changes leave the round of changes as the plan had it, so no page is rebuilt and nothing is charged. */
-export function isFreeSiteChange(before: SitePlan, changes: SiteChanges): boolean {
-  return isDeepStrictEqual(changes.plan.pendingChanges ?? null, before.pendingChanges ?? null)
 }
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -408,8 +413,10 @@ function savedPlanValues({ design: _design, buildSteps: _buildSteps, backend: _b
  * Saves the changes in one transaction: deletes the removed pages' files, moves each moved page's file (every one
  * read first, so two pages can swap paths), points every page's and component's links at the moved paths, merges
  * the plan, and rewrites each generated file whose stored content isn't what the saved plan gives. The page rows
- * are left to the build, which prepares them. Then the preview's VM gets the same changes, best effort: a VM that
- * isn't running gets the stored files when it next starts.
+ * are left to the build, which prepares them, with one exception: the code a page keeps to restore after a failed
+ * rebuild (`previous_code`) gets the same link rewrite, so a restored page never links to a moved page's old path.
+ * Its links to removed pages aren't touched; the quality gate reports them once it's restored. Then the preview's
+ * VM gets the same changes, best effort: a VM that isn't running gets the stored files when it next starts.
  */
 export async function applySiteChanges(projectId: string, changes: SiteChanges, deps: ApplySiteChangesDeps = defaultDeps()): Promise<SavedSiteChanges> {
   const { plan, removedFiles, moves } = changes
@@ -436,6 +443,7 @@ export async function applySiteChanges(projectId: string, changes: SiteChanges, 
     const put: SiteFile[] = [...next].filter(([path, content]) => stored.get(path) !== content).map(([path, content]) => ({ path, content }))
     const removed = [...stored.keys()].filter((path) => !next.has(path))
     await deleteSiteFiles(projectId, removed, tx)
+    if (links.size > 0) await rewritePreviousCode(projectId, (code) => rewriteSiteLinks(code, links), tx)
     const merged = await mergeSitePlan(projectId, savedPlanValues(plan), tx)
     // As a theme save does: compared against what's stored, and only once the build has written the shell.
     if (merged.buildSteps?.shell) {
@@ -444,11 +452,13 @@ export async function applySiteChanges(projectId: string, changes: SiteChanges, 
       put.push(...generated.filter((file) => current.get(file.path) !== file.content))
     }
     await putSiteFiles(projectId, put, tx)
-    return { plan: merged, put }
+    return { plan: merged, put, removed }
   })
 
+  // Every file the store no longer has, a stale one at a move's target among them, and the removed and moved
+  // pages' files even when the store had none, in case the VM does.
   const written = new Set(saved.put.map((file) => file.path))
-  const gone = unique([...removedFiles, ...moves.map((move) => move.fromFile)]).filter((path) => !written.has(path))
+  const gone = unique([...removedFiles, ...moves.map((move) => move.fromFile), ...saved.removed]).filter((path) => !written.has(path))
   if (gone.length > 0) {
     await deps.runner.remove(projectId, gone).catch((cause) => {
       console.error(`Removing a website's files from its preview failed (${cause instanceof Error ? cause.name : "Error"}).`)
