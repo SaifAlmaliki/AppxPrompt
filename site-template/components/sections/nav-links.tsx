@@ -4,7 +4,7 @@ import { ArrowRightIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import type { NavLink } from "./types";
 
@@ -46,7 +46,8 @@ function NavLinks({
   className,
   listClassName,
   onNavigate,
-}: {
+  ...rest
+}: StampProps & {
   links: NavLink[];
   /** The navigation's accessible name, in the site's language. */
   label: string;
@@ -59,7 +60,7 @@ function NavLinks({
   const pathname = usePathname();
   const styles = LAYOUTS[layout];
   return (
-    <nav aria-label={label} className={className}>
+    <nav {...stampProps(rest)} aria-label={label} className={className}>
       <ul className={cn(styles.list, listClassName)}>
         {links.map((link) => {
           const current = currentness(pathname, link.href);

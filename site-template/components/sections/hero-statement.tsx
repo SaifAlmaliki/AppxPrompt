@@ -2,6 +2,7 @@ import { ArrowRightIcon } from "lucide-react";
 import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
+import { type StampProps, stampProps } from "@/lib/utils";
 
 import type { NavLink } from "./types";
 
@@ -25,9 +26,13 @@ function HeroStatement({
   primary,
   secondary,
   details,
-}: HeroStatementProps) {
+  ...rest
+}: HeroStatementProps & StampProps) {
   return (
-    <section className="container flex flex-col items-start gap-7 py-16 text-start md:items-center md:py-28 md:text-center lg:py-32">
+    <section
+      {...stampProps(rest)}
+      className="container flex flex-col items-start gap-7 py-16 text-start md:items-center md:py-28 md:text-center lg:py-32"
+    >
       <span aria-hidden="true" className="h-1 w-12 rounded-sm bg-accent" />
       {eyebrow ? (
         <p className="eyebrow font-medium text-muted-foreground">{eyebrow}</p>

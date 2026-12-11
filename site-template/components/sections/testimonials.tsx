@@ -1,4 +1,5 @@
 import { SectionHeading } from "@/components/ui/section-heading";
+import { type StampProps, stampProps } from "@/lib/utils";
 
 import type { HeadingLevel } from "./types";
 
@@ -34,10 +35,13 @@ function Testimonials({
   items,
   variant = "feature",
   headingLevel = 2,
-}: TestimonialsProps) {
+  ...props
+}: TestimonialsProps & StampProps) {
+  const stamp = stampProps(props);
   if (variant === "grid")
     return (
       <section
+        {...stamp}
         id={id}
         data-variant="grid"
         className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24"
@@ -64,6 +68,7 @@ function Testimonials({
   const [lead, ...rest] = items;
   return (
     <section
+      {...stamp}
       id={id}
       data-variant="feature"
       className="container flex flex-col gap-12 py-16 md:gap-16 md:py-24"

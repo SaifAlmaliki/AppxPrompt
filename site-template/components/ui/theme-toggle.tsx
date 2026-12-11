@@ -4,7 +4,7 @@ import { MoonIcon, SunIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useSyncExternalStore } from "react";
 
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import { Button } from "./button";
 
@@ -18,7 +18,8 @@ const subscribe = () => () => {};
 function ThemeToggle({
   label,
   className,
-}: {
+  ...rest
+}: StampProps & {
   label: string;
   className?: string;
 }) {
@@ -32,6 +33,7 @@ function ThemeToggle({
 
   return (
     <Button
+      {...stampProps(rest)}
       variant="ghost"
       size="icon"
       aria-label={label}

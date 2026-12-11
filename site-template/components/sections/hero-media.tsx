@@ -4,6 +4,7 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { ImagePlaceholder } from "@/components/ui/image-placeholder";
+import { type StampProps, stampProps } from "@/lib/utils";
 
 import type { NavLink, SectionImage } from "./types";
 
@@ -18,9 +19,15 @@ export type HeroMediaProps = {
  * A wide photo with the copy on a solid panel cut into its lower start corner, so the text never sits on the picture.
  * Below md the panel overlaps the photo's foot.
  */
-function HeroMedia({ title, lede, primary, image }: HeroMediaProps) {
+function HeroMedia({
+  title,
+  lede,
+  primary,
+  image,
+  ...rest
+}: HeroMediaProps & StampProps) {
   return (
-    <section className="container py-6 md:py-10">
+    <section {...stampProps(rest)} className="container py-6 md:py-10">
       <div className="grid md:grid-cols-12 md:items-end">
         <div className="md:col-span-12 md:col-start-1 md:row-start-1">
           {image ? (

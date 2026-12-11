@@ -2,7 +2,7 @@ import Image from "next/image";
 
 import { ImagePlaceholder } from "@/components/ui/image-placeholder";
 import { SectionHeading } from "@/components/ui/section-heading";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import type { HeadingLevel, SectionImage } from "./types";
 
@@ -30,10 +30,13 @@ function Gallery({
   placeholders = [],
   variant = "grid",
   headingLevel = 2,
-}: GalleryProps) {
+  ...rest
+}: GalleryProps & StampProps) {
+  const stamp = stampProps(rest);
   if (variant === "masonry")
     return (
       <section
+        {...stamp}
         id={id}
         data-variant="masonry"
         className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24"
@@ -74,6 +77,7 @@ function Gallery({
 
   return (
     <section
+      {...stamp}
       id={id}
       data-variant="grid"
       className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24"

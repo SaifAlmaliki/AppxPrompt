@@ -1,6 +1,6 @@
 import type * as React from "react";
 
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import { Label } from "./label";
 
@@ -24,7 +24,8 @@ function Field({
   announce = true,
   className,
   children,
-}: {
+  ...rest
+}: StampProps & {
   id: string;
   label: React.ReactNode;
   hint?: React.ReactNode;
@@ -47,7 +48,11 @@ function Field({
   if (required) control.required = true;
 
   return (
-    <div data-slot="field" className={cn("flex flex-col gap-2", className)}>
+    <div
+      {...stampProps(rest)}
+      data-slot="field"
+      className={cn("flex flex-col gap-2", className)}
+    >
       <Label htmlFor={id}>
         {label}
         {required ? (

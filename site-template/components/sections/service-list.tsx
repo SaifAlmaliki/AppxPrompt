@@ -2,7 +2,7 @@ import { ArrowRightIcon } from "lucide-react";
 import Link from "next/link";
 
 import { SectionHeading } from "@/components/ui/section-heading";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import type { HeadingLevel } from "./types";
 
@@ -32,10 +32,12 @@ function ServiceList({
   lede,
   services,
   headingLevel = 2,
-}: ServiceListProps) {
+  ...rest
+}: ServiceListProps & StampProps) {
   const ItemHeading = headingLevel === 2 ? "h3" : "h4";
   return (
     <section
+      {...stampProps(rest)}
       id={id}
       className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24"
     >

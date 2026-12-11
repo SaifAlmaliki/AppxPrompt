@@ -10,7 +10,7 @@ import { useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 const noSubscription = () => () => {};
 
@@ -173,7 +173,8 @@ function SubmitButton({
   label,
   pendingLabel,
   className,
-}: {
+  ...rest
+}: StampProps & {
   state: SubmitState;
   /** Whether the page has hydrated, so the form's own submit handler is in place. */
   ready: boolean;
@@ -184,6 +185,7 @@ function SubmitButton({
   const pending = state === "sending";
   return (
     <Button
+      {...stampProps(rest)}
       type="submit"
       size="lg"
       disabled={!ready || undefined}
@@ -219,14 +221,20 @@ function FormStatus({
   state,
   messages,
   children,
-}: {
+  ...rest
+}: StampProps & {
   state: SubmitState;
   messages: { sending: string; sent: string; failed: string };
   /** More about a success, such as what was booked. */
   children?: React.ReactNode;
 }) {
   return (
-    <div data-slot="form-status" role="status" className="min-h-11">
+    <div
+      {...stampProps(rest)}
+      data-slot="form-status"
+      role="status"
+      className="min-h-11"
+    >
       {state === "sending" ? (
         <p className="sr-only">{messages.sending}</p>
       ) : state === "sent" ? (

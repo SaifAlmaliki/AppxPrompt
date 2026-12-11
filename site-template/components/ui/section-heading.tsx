@@ -1,6 +1,6 @@
 import type * as React from "react";
 
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 function SectionHeading({
   eyebrow,
@@ -9,7 +9,8 @@ function SectionHeading({
   level = 2,
   align = "start",
   className,
-}: {
+  ...rest
+}: StampProps & {
   eyebrow?: React.ReactNode;
   title: React.ReactNode;
   lede?: React.ReactNode;
@@ -20,6 +21,7 @@ function SectionHeading({
   const Heading = `h${level}` as const;
   return (
     <div
+      {...stampProps(rest)}
       data-slot="section-heading"
       className={cn(
         "flex min-w-0 max-w-3xl flex-col gap-4",

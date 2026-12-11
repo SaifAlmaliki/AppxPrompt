@@ -2,7 +2,7 @@ import type { LucideIcon } from "lucide-react";
 
 import { Card, CardTitle } from "@/components/ui/card";
 import { SectionHeading } from "@/components/ui/section-heading";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import type { HeadingLevel } from "./types";
 
@@ -39,7 +39,9 @@ function FeatureGrid({
   items,
   variant = "list",
   headingLevel = 2,
-}: FeatureGridProps) {
+  ...rest
+}: FeatureGridProps & StampProps) {
+  const stamp = stampProps(rest);
   const itemLevel = headingLevel === 2 ? 3 : 4;
   const ItemHeading = itemLevel === 3 ? "h3" : "h4";
   const heading = (
@@ -54,6 +56,7 @@ function FeatureGrid({
   if (variant === "list")
     return (
       <section
+        {...stamp}
         id={id}
         data-variant="list"
         className="container grid gap-10 py-16 md:grid-cols-12 md:gap-8 md:py-24"
@@ -85,6 +88,7 @@ function FeatureGrid({
   if (variant === "numbered")
     return (
       <section
+        {...stamp}
         id={id}
         data-variant="numbered"
         className="container flex flex-col gap-12 py-16 md:gap-16 md:py-24"
@@ -120,6 +124,7 @@ function FeatureGrid({
     index === 0 || (items.length % 2 === 0 && index === items.length - 1);
   return (
     <section
+      {...stamp}
       id={id}
       data-variant="cards"
       className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24"

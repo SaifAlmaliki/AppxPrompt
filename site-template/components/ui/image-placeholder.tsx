@@ -1,6 +1,6 @@
 import { ImageIcon } from "lucide-react";
 
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 const RATIOS = {
   "16/9": "aspect-16/9",
@@ -14,13 +14,15 @@ function ImagePlaceholder({
   ratio,
   label,
   className,
-}: {
+  ...rest
+}: StampProps & {
   ratio: keyof typeof RATIOS;
   label?: string;
   className?: string;
 }) {
   return (
     <div
+      {...stampProps(rest)}
       aria-hidden="true"
       data-slot="image-placeholder"
       className={cn(

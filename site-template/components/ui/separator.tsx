@@ -1,10 +1,11 @@
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 function Separator({
   className,
   orientation = "horizontal",
   decorative = true,
-}: {
+  ...rest
+}: StampProps & {
   className?: string;
   orientation?: "horizontal" | "vertical";
   /** A decorative rule is hidden from assistive tech; a real one is announced as a separator. */
@@ -15,9 +16,11 @@ function Separator({
     orientation === "horizontal" ? "h-px w-full" : "h-full w-px",
     className,
   );
+  const stamp = stampProps(rest);
   if (decorative)
     return (
       <div
+        {...stamp}
         data-slot="separator"
         data-orientation={orientation}
         role="none"
@@ -26,6 +29,7 @@ function Separator({
     );
   return (
     <hr
+      {...stamp}
       data-slot="separator"
       data-orientation={orientation}
       aria-orientation={orientation}

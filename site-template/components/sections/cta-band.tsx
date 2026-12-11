@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { SectionHeading } from "@/components/ui/section-heading";
+import { type StampProps, stampProps } from "@/lib/utils";
 
 import type { HeadingLevel, NavLink } from "./types";
 
@@ -32,14 +33,20 @@ function CtaBand({
   secondary,
   variant = "solid",
   headingLevel = 2,
-}: CtaBandProps) {
+  ...rest
+}: CtaBandProps & StampProps) {
+  const stamp = stampProps(rest);
   const arrow = (
     <ArrowRightIcon aria-hidden="true" className="shrink-0 rtl:-scale-x-100" />
   );
 
   if (variant === "quiet")
     return (
-      <section data-variant="quiet" className="container py-16 md:py-24">
+      <section
+        {...stamp}
+        data-variant="quiet"
+        className="container py-16 md:py-24"
+      >
         <div className="grid gap-8 border-border border-t pt-10 md:grid-cols-12 md:items-end md:pt-14">
           <SectionHeading
             title={title}
@@ -70,7 +77,11 @@ function CtaBand({
 
   if (variant === "split")
     return (
-      <section data-variant="split" className="container py-12 md:py-20">
+      <section
+        {...stamp}
+        data-variant="split"
+        className="container py-12 md:py-20"
+      >
         <div className="grid overflow-hidden rounded-xl border border-border bg-surface shadow-card md:grid-cols-12">
           <div className="min-w-0 p-6 md:col-span-7 md:p-12">
             <SectionHeading title={title} lede={text} level={headingLevel} />
@@ -94,6 +105,7 @@ function CtaBand({
 
   return (
     <section
+      {...stamp}
       data-variant="solid"
       className="bg-primary text-primary-foreground"
     >

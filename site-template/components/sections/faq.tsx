@@ -5,6 +5,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { SectionHeading } from "@/components/ui/section-heading";
+import { type StampProps, stampProps } from "@/lib/utils";
 
 import type { HeadingLevel } from "./types";
 
@@ -16,9 +17,16 @@ export type FaqProps = {
 };
 
 /** Questions that open to their answers, the heading in a side rail from md up. One answer is open at a time. */
-function Faq({ id, title, items, headingLevel = 2 }: FaqProps) {
+function Faq({
+  id,
+  title,
+  items,
+  headingLevel = 2,
+  ...rest
+}: FaqProps & StampProps) {
   return (
     <section
+      {...stampProps(rest)}
       id={id}
       className="container grid gap-8 py-16 md:grid-cols-12 md:gap-8 md:py-24"
     >

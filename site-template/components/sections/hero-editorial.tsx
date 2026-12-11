@@ -3,7 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { ImagePlaceholder } from "@/components/ui/image-placeholder";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import type { NavLink, SectionImage } from "./types";
 
@@ -27,9 +27,13 @@ function HeroEditorial({
   primary,
   image,
   caption,
-}: HeroEditorialProps) {
+  ...rest
+}: HeroEditorialProps & StampProps) {
   return (
-    <section className="container py-10 md:py-16 lg:py-20">
+    <section
+      {...stampProps(rest)}
+      className="container py-10 md:py-16 lg:py-20"
+    >
       <div className="grid gap-6 border-foreground border-t-2 pt-6 md:grid-cols-12 md:gap-x-8 md:gap-y-10 md:pt-8">
         {eyebrow ? (
           <p className="eyebrow min-w-0 font-medium md:col-span-3">{eyebrow}</p>

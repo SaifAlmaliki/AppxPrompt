@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { ImagePlaceholder } from "@/components/ui/image-placeholder";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import type { NavLink, SectionImage } from "./types";
 
@@ -27,9 +27,13 @@ function HeroSplit({
   secondary,
   image,
   imageSide = "end",
-}: HeroSplitProps) {
+  ...rest
+}: HeroSplitProps & StampProps) {
   return (
-    <section className="container grid items-center gap-12 py-12 md:grid-cols-12 md:gap-10 md:py-20 lg:py-28">
+    <section
+      {...stampProps(rest)}
+      className="container grid items-center gap-12 py-12 md:grid-cols-12 md:gap-10 md:py-20 lg:py-28"
+    >
       <div className="flex min-w-0 flex-col items-start gap-6 md:col-span-7">
         {eyebrow ? (
           <p className="eyebrow flex items-center gap-3 font-medium text-muted-foreground">

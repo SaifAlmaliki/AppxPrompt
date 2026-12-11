@@ -2,7 +2,7 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import { MobileNav } from "./mobile-nav";
 import { NavLinks } from "./nav-links";
@@ -65,7 +65,9 @@ function SiteHeader({
   variant = "bar",
   themeToggle = false,
   labels,
-}: SiteHeaderProps) {
+  ...rest
+}: SiteHeaderProps & StampProps) {
+  const stamp = stampProps(rest);
   const shown = links.slice(0, HEADER_NAV_LIMITS[variant]);
   const overflow = links.length > shown.length;
   const barFrom = barNavFrom(shown.length);
@@ -120,6 +122,7 @@ function SiteHeader({
   if (variant === "centered")
     return (
       <header
+        {...stamp}
         data-variant="centered"
         className="border-border border-b bg-background"
       >
@@ -148,7 +151,7 @@ function SiteHeader({
   // A flex row rather than a three-column grid: the name can wrap and the track can wrap, so nothing overflows.
   if (variant === "split")
     return (
-      <header data-variant="split" className="bg-background">
+      <header {...stamp} data-variant="split" className="bg-background">
         <div className="container flex min-h-16 items-center justify-between gap-4 py-3 lg:min-h-20">
           {brand}
           {shown.length > 0 ? (
@@ -171,7 +174,11 @@ function SiteHeader({
     );
 
   return (
-    <header data-variant="bar" className="border-border border-b bg-background">
+    <header
+      {...stamp}
+      data-variant="bar"
+      className="border-border border-b bg-background"
+    >
       <div className="container flex min-h-16 items-center gap-4 py-2 md:min-h-20 md:gap-8">
         {brand}
         {shown.length > 0 ? (

@@ -13,6 +13,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import { type StampProps, stampProps } from "@/lib/utils";
 
 import { NavLinks } from "./nav-links";
 import type { NavLink } from "./types";
@@ -58,7 +59,8 @@ function MobileNav({
   labels,
   from = "md",
   always = false,
-}: {
+  ...rest
+}: StampProps & {
   siteName: string;
   links: NavLink[];
   cta?: NavLink;
@@ -83,6 +85,7 @@ function MobileNav({
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild aria-controls={menuId}>
         <Button
+          {...stampProps(rest)}
           variant="outline"
           className={always ? undefined : BUTTON_HIDDEN[from]}
         >

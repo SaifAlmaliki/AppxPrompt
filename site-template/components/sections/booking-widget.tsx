@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { SectionHeading } from "@/components/ui/section-heading";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import {
   type FieldProblems,
@@ -223,7 +223,8 @@ function BookingWidget({
   onSubmit,
   labels,
   headingLevel = 2,
-}: BookingWidgetProps) {
+  ...rest
+}: BookingWidgetProps & StampProps) {
   const id = useId();
   const mounted = useMounted();
   const calendarRef = useRef<HTMLDivElement>(null);
@@ -347,7 +348,10 @@ function BookingWidget({
     problems[field] ? `${id}-${field}-error` : undefined;
 
   return (
-    <section className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24">
+    <section
+      {...stampProps(rest)}
+      className="container flex flex-col gap-10 py-16 md:gap-14 md:py-24"
+    >
       <SectionHeading title={title} level={headingLevel} />
       <form
         method="post"

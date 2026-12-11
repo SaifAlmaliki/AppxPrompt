@@ -7,7 +7,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { SectionHeading } from "@/components/ui/section-heading";
 import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import {
   FormStatus,
@@ -71,7 +71,8 @@ function ContactSection({
   onSubmit,
   labels,
   headingLevel = 2,
-}: ContactSectionProps) {
+  ...rest
+}: ContactSectionProps & StampProps) {
   const id = useId();
   const { state, submit } = useSubmission(onSubmit);
   const mounted = useMounted();
@@ -101,7 +102,10 @@ function ContactSection({
   };
 
   return (
-    <section className="container grid gap-10 py-16 md:py-24 lg:grid-cols-12 lg:gap-12">
+    <section
+      {...stampProps(rest)}
+      className="container grid gap-10 py-16 md:py-24 lg:grid-cols-12 lg:gap-12"
+    >
       <div className="flex min-w-0 flex-col gap-8 lg:col-span-5">
         <SectionHeading title={title} lede={lede} level={headingLevel} />
         {details && hasDetails ? (

@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { cn } from "@/lib/utils";
+import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import type { NavLink } from "./types";
 
@@ -88,7 +88,9 @@ function SiteFooter({
   contact,
   variant = "columns",
   labels,
-}: SiteFooterProps) {
+  ...rest
+}: SiteFooterProps & StampProps) {
+  const stamp = stampProps(rest);
   const brand = (
     <Link
       href="/"
@@ -123,7 +125,11 @@ function SiteFooter({
 
   if (variant === "minimal")
     return (
-      <footer data-variant="minimal" className="border-border border-t">
+      <footer
+        {...stamp}
+        data-variant="minimal"
+        className="border-border border-t"
+      >
         <div className="container flex flex-col gap-6 py-10 md:flex-row md:items-center md:justify-between md:gap-10">
           <div className="flex min-w-0 flex-col">
             {brand}
@@ -144,6 +150,7 @@ function SiteFooter({
 
   return (
     <footer
+      {...stamp}
       data-variant="columns"
       className="border-border border-t bg-surface"
     >
