@@ -1,7 +1,9 @@
-// The Tailwind classes the website editor can set by hand, sorted into groups of one CSS property each, so setting a
-// group swaps its class rather than adding a second one that fights it. Pure and client-safe.
+// What the website editor can set by hand: Tailwind classes sorted into groups of one CSS property each (so setting a
+// group swaps its class rather than adding a second one that fights it), the props of a section that hold copy, and
+// the image sources it accepts. Pure and client-safe.
 
 import { SITE_COLOR_ALIASES, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
+import { SECTION_LIBRARY, UI_KIT } from "@/lib/generated-site/sections"
 
 export type SiteClassGroup =
   | "px"
@@ -145,4 +147,89 @@ const FIELDS: Record<SiteElementKind, readonly ("text" | "image" | SiteClassGrou
 /** What the editor offers for an element of this kind. */
 export function fieldsForKind(kind: SiteElementKind): ("text" | "image" | SiteClassGroup)[] {
   return [...FIELDS[kind]]
+}
+
+// ---------- Copy props ----------
+
+/** The props of a component that hold copy: `text` its string props, `image` whether it takes an `image={{ src, alt }}`. */
+export type SiteCopyProps = { text: readonly string[]; image: boolean }
+
+/** Strings that identify, link or configure rather than say something, though typed string. */
+const NOT_COPY_STRINGS = new Set(["id", "href", "className", "name", "value", "today", "timeZone"])
+
+/** A library entry's top-level props, from its hand-written `props` summary: `{ a?: string; b: { … } }` or `a: string (note); …`. */
+function topLevelProps(summary: string): { name: string; type: string }[] {
+  let body = summary.trim()
+  if (body.startsWith("{") && body.endsWith("}")) body = body.slice(1, -1)
+  const parts: string[] = []
+  let depth = 0
+  let quoted = false
+  let start = 0
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i]
+    if (char === '"') quoted = !quoted
+    else if (quoted) continue
+    else if ("{[(".includes(char)) depth++
+    else if ("}])".includes(char)) depth--
+    else if (char === ";" && depth === 0) {
+      parts.push(body.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(body.slice(start))
+  return parts.flatMap((part) => {
+    const match = part.trim().match(/^([A-Za-z][\w-]*)\??:\s*([\s\S]*)$/)
+    // A note in parentheses after the type, e.g. `closeLabel: string (the close button's name)`.
+    return match ? [{ name: match[1], type: match[2].replace(/\s+\([\s\S]*\)$/, "").trim() }] : []
+  })
+}
+
+/** Every kit part and section, by name: worked out from lib/generated-site/sections.ts, so it can't fall out of step. */
+export const SITE_COPY_PROPS: Readonly<Record<string, SiteCopyProps>> = Object.fromEntries(
+  [...SECTION_LIBRARY, ...UI_KIT].map((entry) => {
+    const props = topLevelProps(entry.props)
+    return [
+      entry.name,
+      {
+        text: props.filter(({ name, type }) => type === "string" && !NOT_COPY_STRINGS.has(name)).map(({ name }) => name),
+        image: props.some(({ name, type }) => name === "image" && type === "SectionImage"),
+      },
+    ]
+  }),
+)
+
+/** The props taken as copy on a component outside the library, which the agent wrote. */
+export const COPY_PROP_NAMES: readonly string[] = [
+  "title",
+  "eyebrow",
+  "lede",
+  "text",
+  "caption",
+  "note",
+  "label",
+  "tagline",
+  "description",
+  "placeholder",
+  "highlightLabel",
+  "siteName",
+  "aria-label",
+]
+
+const FALLBACK_COPY_PROPS: SiteCopyProps = { text: COPY_PROP_NAMES, image: true }
+
+export function copyPropsOf(component: string): SiteCopyProps {
+  return Object.hasOwn(SITE_COPY_PROPS, component) ? SITE_COPY_PROPS[component] : FALLBACK_COPY_PROPS
+}
+
+// ---------- Image sources ----------
+
+/** An image source the owner may set: an https URL with a host, nothing else (no javascript:, data: or //host). */
+export function isSiteImageSrc(src: unknown): src is string {
+  if (typeof src !== "string" || !/^https:\/\/[^\s/?#]/i.test(src) || /[\s\u0000-\u001f\u007f]/.test(src)) return false
+  try {
+    const url = new URL(src)
+    return url.protocol === "https:" && url.hostname !== ""
+  } catch {
+    return false
+  }
 }

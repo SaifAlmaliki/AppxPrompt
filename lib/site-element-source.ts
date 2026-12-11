@@ -9,7 +9,15 @@
 import { parse } from "@babel/parser"
 
 import { parseSource } from "@/lib/element-source"
-import { classGroupOf, responsiveGroupOf, SITE_CLASS_GROUPS, type SiteClassGroup, siteElementKind } from "@/lib/site-class-tokens"
+import {
+  classGroupOf,
+  copyPropsOf,
+  isSiteImageSrc,
+  responsiveGroupOf,
+  SITE_CLASS_GROUPS,
+  type SiteClassGroup,
+  siteElementKind,
+} from "@/lib/site-class-tokens"
 
 // Babel's node types are large and only a few fields are read.
 type Node = { type: string; start: number; end: number; loc: { start: { line: number } }; [key: string]: any }
@@ -44,11 +52,15 @@ export type SiteElementInfo = {
   props?: SiteComponentProp[]
   /** It takes props from a spread (`{...copy.hero}`), which only the AI can edit. */
   spread?: boolean
+  /** Its other props, which only the AI can edit: worked out when the site runs, written before a spread, or not copy. */
+  chatOnly?: string[]
 }
 
 const CLASS_FUNCTIONS = new Set(["cn", "clsx", "cva", "tw"])
-/** Props of the sections that choose a layout or link rather than hold copy. */
-const NOT_COPY = new Set(["id", "key", "ref", "className", "style", "variant", "size", "imageSide", "from", "href", "ratio", "today", "timeZone", "type", "as", "src", "alt"])
+/** Setting an axis clears its sides too, which would otherwise win over it on that side. */
+const SIDES: Partial<Record<SiteClassGroup, SiteClassGroup[]>> = { px: ["ps", "pe"], py: ["pt", "pb"] }
+
+const isString = (value: unknown): value is string => typeof value === "string"
 
 let parsed: { code: string; elements: Node[] } | null = null
 
@@ -162,9 +174,12 @@ function classSplices(code: string, element: Node, classes: SiteElementEdit["cla
     const at = endOfTagName(element)
     return [{ start: at, end: at, text: ` className="${added.join(" ")}"` }]
   }
-  const kept = current.tokens.filter((token) => !entries.some(([group]) => SITE_CLASS_GROUPS[group].family.test(token)))
-  const text = [...kept, ...added].join(" ")
-  return text === code.slice(current.start, current.end) ? [] : [{ start: current.start, end: current.end, text }]
+  const cleared = entries.flatMap(([group, value]) => [group, ...(value === null ? [] : (SIDES[group] ?? []))])
+  const kept = current.tokens.filter((token) => !cleared.some((group) => SITE_CLASS_GROUPS[group].family.test(token)))
+  const next = [...kept, ...added]
+  // The same classes in another order are the same styles: leave the code as it is.
+  const sorted = (tokens: string[]) => [...tokens].sort().join(" ")
+  return sorted(next) === sorted(current.tokens) ? [] : [{ start: current.start, end: current.end, text: next.join(" ") }]
 }
 
 function inspectClasses(code: string, element: Node): SiteElementInfo["classes"] {
@@ -216,19 +231,24 @@ function literalText(element: Node): string | null {
   return text
 }
 
+/** A JS string literal. JSON leaves U+2028 and U+2029 raw, which are line breaks to the parser and most editors. */
+const stringLiteral = (value: string) => JSON.stringify(value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")
+
 /** Plain JSX text when it reads back the same and a formatter can't change it, otherwise a string. */
 function formatText(text: string) {
   const plain = text !== "" && !/[{}<>&\r\n\t\u2028\u2029]/.test(text) && text === text.trim() && !text.includes("  ")
-  return plain ? text : `{${JSON.stringify(text)}}`
+  return plain ? text : `{${stringLiteral(text)}}`
 }
 
 function formatAttribute(name: string, value: string) {
   const plain = !/["\\{}<>&\r\n\u2028\u2029]/.test(value)
-  return plain ? `${name}="${value}"` : `${name}={${JSON.stringify(value)}}`
+  return plain ? `${name}="${value}"` : `${name}={${stringLiteral(value)}}`
 }
 
-function textSplices(element: Node, text: string | undefined): Splice[] {
-  if (text === undefined || literalText(element) === null) return []
+function textSplices(element: Node, text: unknown): Splice[] {
+  if (!isString(text)) return []
+  const current = literalText(element)
+  if (current === null || current === text) return []
   const children = element.children as Node[]
   const start = children[0]?.start ?? element.openingElement.end
   return [{ start, end: children.at(-1)?.end ?? start, text: formatText(text) }]
@@ -238,14 +258,15 @@ function imageSplices(element: Node, edit: SiteElementEdit): Splice[] {
   if (siteElementKind(tagName(element)) !== "image") return []
   const splices: Splice[] = []
   for (const name of ["src", "alt"] as const) {
-    const value = edit[name]
-    if (value === undefined) continue
+    const value: unknown = edit[name]
+    if (!isString(value) || (name === "src" && !isSiteImageSrc(value))) continue
     const existing = attribute(element, name)
     if (!existing) {
       const at = endOfTagName(element)
       splices.push({ start: at, end: at, text: ` ${formatAttribute(name, value)}` })
-    } else if (literalValue(existing.value) !== undefined) {
-      splices.push({ start: existing.start, end: existing.end, text: formatAttribute(name, value) })
+    } else {
+      const current = literalValue(existing.value)
+      if (current !== undefined && current !== value) splices.push({ start: existing.start, end: existing.end, text: formatAttribute(name, value) })
     }
   }
   return splices
@@ -262,42 +283,54 @@ function propertyName(property: Node) {
 
 type PropSite = SiteComponentProp & { node: Node }
 
-/** The props written as literals after the last spread: a spread may override any prop before it. */
-function componentProps(element: Node): { props: PropSite[]; spread: boolean } {
+/**
+ * A call site's props the owner can edit by hand: literal copy after the last spread, since a spread may override
+ * any prop before it. Copy is what lib/site-class-tokens.ts's copyPropsOf names, so an unknown prop fails closed.
+ * Every other prop is chat-only.
+ */
+function componentProps(element: Node): { props: PropSite[]; chatOnly: string[]; spread: boolean } {
+  const copy = copyPropsOf(tagName(element))
   const attributes = element.openingElement.attributes as Node[]
   const lastSpread = attributes.findLastIndex((attr) => attr.type === "JSXSpreadAttribute")
   const props: PropSite[] = []
-  for (const attr of attributes.slice(lastSpread + 1)) {
-    if (attr.type !== "JSXAttribute" || attr.name.type !== "JSXIdentifier") continue
-    const name = String(attr.name.name)
-    if (name === "image") {
+  const chatOnly = new Set<string>()
+  attributes.forEach((attr, i) => {
+    if (attr.type !== "JSXAttribute") return
+    const name = attr.name.type === "JSXIdentifier" ? String(attr.name.name) : `${attr.name.namespace.name}:${attr.name.name.name}`
+    if (i < lastSpread || attr.name.type !== "JSXIdentifier") return chatOnly.add(name)
+    if (name === "image" && copy.image) {
       const object = attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : null
-      if (object?.type !== "ObjectExpression") continue
+      if (object?.type !== "ObjectExpression") return chatOnly.add(name)
       for (const key of ["src", "alt"] as const) {
         const property = (object.properties as Node[]).findLast((p) => propertyName(p) === key)
         if (property && isStaticString(property.value)) props.push({ name, value: cooked(property.value), kind: `image-${key}`, node: property.value })
+        else if (property) chatOnly.add(name)
       }
-      continue
+      // A spread in the object may override what it says.
+      if ((object.properties as Node[]).some((p) => p.type !== "ObjectProperty")) chatOnly.add(name)
+      return
     }
-    if (NOT_COPY.has(name) || name.startsWith("data-") || /(?:ClassName|Id)$/.test(name)) continue
-    const value = literalValue(attr.value)
-    if (value !== undefined) props.push({ name, value, kind: "text", node: attr })
-  }
-  return { props, spread: lastSpread >= 0 }
+    const value = copy.text.includes(name) ? literalValue(attr.value) : undefined
+    if (value === undefined) chatOnly.add(name)
+    else props.push({ name, value, kind: "text", node: attr })
+  })
+  return { props, chatOnly: [...chatOnly], spread: lastSpread >= 0 }
 }
 
 function propSplices(element: Node, edit: SiteElementEdit): Splice[] {
   if (!isComponentCall(element) || (!edit.props && !edit.image)) return []
   const { props } = componentProps(element)
   const splices: Splice[] = []
-  for (const [name, value] of Object.entries(edit.props ?? {})) {
+  const texts = edit.props && typeof edit.props === "object" ? Object.entries(edit.props) : []
+  for (const [name, value] of texts) {
     const prop = props.findLast((p) => p.kind === "text" && p.name === name)
-    if (prop) splices.push({ start: prop.node.start, end: prop.node.end, text: formatAttribute(name, value) })
+    if (prop && isString(value) && value !== prop.value) splices.push({ start: prop.node.start, end: prop.node.end, text: formatAttribute(name, value) })
   }
   for (const key of ["src", "alt"] as const) {
-    const value = edit.image?.[key]
+    const value: unknown = edit.image?.[key]
     const prop = props.find((p) => p.kind === `image-${key}`)
-    if (value !== undefined && prop) splices.push({ start: prop.node.start, end: prop.node.end, text: JSON.stringify(value) })
+    if (!prop || !isString(value) || value === prop.value || (key === "src" && !isSiteImageSrc(value))) continue
+    splices.push({ start: prop.node.start, end: prop.node.end, text: stringLiteral(value) })
   }
   return splices
 }
@@ -314,10 +347,11 @@ export function inspectSiteElement(code: string, source: string): SiteElementInf
   if (src !== undefined) info.src = src
   if (alt !== undefined) info.alt = alt
   if (isComponentCall(element)) {
-    const { props, spread } = componentProps(element)
+    const { props, chatOnly, spread } = componentProps(element)
     info.componentName = tagName(element)
     info.props = props.map(({ name, value, kind }) => ({ name, value, kind }))
     info.spread = spread
+    info.chatOnly = chatOnly
   }
   return info
 }
@@ -378,10 +412,16 @@ export function applySiteElementEdits(code: string, edits: SiteElementEdit[]): s
  * Where the element `source` stamps in `base` is once `edits` are written in, and its code then. The stamp names a
  * line of `base`, the code the preview runs, while the owner's unsaved edits change the code the agent and the code
  * view see: this is the line and snippet to show them. Edits never add line breaks today, but it doesn't rely on it.
+ * `line` is the parser's, which counts U+2028 and U+2029 as line breaks as the stamps do; `offset`, where the element
+ * starts in the edited code (null when it can't be found), gives a code view its own line count.
  */
-export function siteElementInCurrentCode(base: string, edits: SiteElementEdit[], source: string): { line: number; snippet: string } {
+export function siteElementInCurrentCode(
+  base: string,
+  edits: SiteElementEdit[],
+  source: string,
+): { line: number; offset: number | null; snippet: string } {
   const located = locate(base, source)
-  if (!("element" in located)) return { line: parseSource(source)?.line ?? 1, snippet: "" }
+  if (!("element" in located)) return { line: parseSource(source)?.line ?? 1, offset: null, snippet: "" }
   const { element } = located
   const splices = allSplices(base, edits)
   const code = applySplices(base, splices)
@@ -399,7 +439,7 @@ export function siteElementInCurrentCode(base: string, edits: SiteElementEdit[],
   } catch {
     line = lineAt(code, start)
   }
-  return { line, snippet: code.slice(start, end) }
+  return { line, offset: start, snippet: code.slice(start, end) }
 }
 
 const lineAt = (code: string, offset: number) => code.slice(0, offset).split(/\r\n|[\n\r\u2028\u2029]/).length

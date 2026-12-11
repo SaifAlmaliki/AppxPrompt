@@ -5,7 +5,18 @@ import { describe, expect, it } from "vitest"
 
 import { SITE_COLOR_ALIASES, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
 import { siteGlobalsCss } from "@/lib/generated-site/generate/tokens"
-import { classGroupOf, fieldsForKind, SITE_CLASS_GROUPS, type SiteClassGroup, siteElementKind } from "@/lib/site-class-tokens"
+import { SECTION_LIBRARY, UI_KIT } from "@/lib/generated-site/sections"
+import {
+  COPY_PROP_NAMES,
+  classGroupOf,
+  copyPropsOf,
+  fieldsForKind,
+  isSiteImageSrc,
+  SITE_CLASS_GROUPS,
+  SITE_COPY_PROPS,
+  type SiteClassGroup,
+  siteElementKind,
+} from "@/lib/site-class-tokens"
 
 const GROUPS = Object.keys(SITE_CLASS_GROUPS) as SiteClassGroup[]
 const matching = (token: string) => GROUPS.filter((group) => SITE_CLASS_GROUPS[group].family.test(token))
@@ -97,6 +108,71 @@ describe("site class groups", () => {
     expect(SITE_CLASS_GROUPS.items.values).toEqual(["items-start", "items-center", "items-end", "items-stretch"])
     expect(SITE_CLASS_GROUPS.justify.values).toEqual(["justify-start", "justify-center", "justify-end", "justify-between"])
     for (const group of GROUPS) for (const value of SITE_CLASS_GROUPS[group].values) expect(classGroupOf(value)).toBe(group)
+  })
+})
+
+describe("copy props", () => {
+  // Written out by hand from lib/generated-site/sections.ts, so a change to the library shows here.
+  const EXPECTED: Record<string, string[]> = {
+    SiteHeader: ["siteName"],
+    SiteFooter: ["siteName", "tagline"],
+    HeroSplit: ["eyebrow", "title", "lede"],
+    HeroEditorial: ["eyebrow", "title", "lede", "caption"],
+    HeroStatement: ["eyebrow", "title", "lede"],
+    HeroMedia: ["title", "lede"],
+    CtaBand: ["title", "text"],
+    FeatureGrid: ["eyebrow", "title", "lede"],
+    ServiceList: ["eyebrow", "title", "lede"],
+    Testimonials: ["title"],
+    Pricing: ["eyebrow", "title", "lede", "note", "highlightLabel"],
+    Faq: ["title"],
+    Team: ["eyebrow", "title", "lede"],
+    Gallery: ["title"],
+    BookingWidget: ["title"],
+    ContactSection: ["title", "lede"],
+    DialogContent: ["closeLabel"],
+    SheetContent: ["closeLabel"],
+    ImagePlaceholder: ["label"],
+    ThemeToggle: ["label"],
+  }
+
+  it("takes a library component's top-level props typed exactly string, less ids, links and settings", () => {
+    for (const entry of [...SECTION_LIBRARY, ...UI_KIT]) {
+      expect([entry.name, SITE_COPY_PROPS[entry.name]?.text]).toEqual([entry.name, EXPECTED[entry.name] ?? []])
+    }
+    expect(Object.keys(SITE_COPY_PROPS).sort()).toEqual([...SECTION_LIBRARY, ...UI_KIT].map((entry) => entry.name).sort())
+  })
+
+  it("never takes a prop the library types as anything but string", () => {
+    for (const entry of [...SECTION_LIBRARY, ...UI_KIT]) {
+      for (const name of SITE_COPY_PROPS[entry.name].text) {
+        // `name: string` or `name?: string`, then the end of the prop or a comment in parentheses.
+        expect([entry.name, name, new RegExp(`(?:^|[{;]\\s*)${name}\\??: string(?:$|;| \\(| })`).test(entry.props)]).toEqual([entry.name, name, true])
+      }
+    }
+    for (const name of ["Field", "Checkbox", "AccordionItem", "Skeleton", "SkipLink", "Accordion", "Input", "Label", "ThemeProvider", "Button", "SectionHeading"]) {
+      expect([name, SITE_COPY_PROPS[name].text]).toEqual([name, []])
+    }
+  })
+
+  it("takes an image object only where the library types one", () => {
+    expect(Object.keys(SITE_COPY_PROPS).filter((name) => SITE_COPY_PROPS[name].image).sort()).toEqual(["HeroEditorial", "HeroMedia", "HeroSplit"])
+  })
+
+  it("falls back to a few copy names for other components", () => {
+    expect(copyPropsOf("PromoCard")).toEqual({ text: COPY_PROP_NAMES, image: true })
+    expect(COPY_PROP_NAMES).toEqual(["title", "eyebrow", "lede", "text", "caption", "note", "label", "tagline", "description", "placeholder", "highlightLabel", "siteName", "aria-label"])
+    expect(copyPropsOf("HeroSplit")).toBe(SITE_COPY_PROPS.HeroSplit)
+  })
+})
+
+describe("isSiteImageSrc", () => {
+  it("takes https URLs only", () => {
+    expect(isSiteImageSrc("https://ik.imagekit.io/x/y.jpg")).toBe(true)
+    expect(isSiteImageSrc("HTTPS://ik.imagekit.io/x/y.jpg?w=1&h=2")).toBe(true)
+    for (const bad of ["javascript:alert(1)", "data:image/png;base64,xx", "//evil.example/x.jpg", "http://a/x.jpg", "/a.jpg", "https:evil", "https://", " https://a/x.jpg", "https://a/x y.jpg", "https://a/\u0000.jpg", 3, null, undefined]) {
+      expect([bad, isSiteImageSrc(bad)]).toEqual([bad, false])
+    }
   })
 })
 

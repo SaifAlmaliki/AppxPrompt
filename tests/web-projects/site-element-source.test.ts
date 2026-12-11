@@ -173,7 +173,7 @@ describe("section call sites", () => {
     "  return (",
     "    <>",
     "      <HeroSplit {...copy.hero} />",
-    `      <HeroStatement eyebrow="Care" title={"Hello & welcome"} lede={copy.lede} image={{ src: "https://a/x.jpg", alt: "Room", width: 10, height: 10 }} />`,
+    `      <HeroEditorial eyebrow="Care" title={"Hello & welcome"} lede={copy.lede} image={{ src: "https://a/x.jpg", alt: "Room", width: 10, height: 10 }} />`,
     '      <FeatureGrid {...copy.steps} variant="numbered" />',
     '      <Pricing id="packages" title="Plans" {...copy.pricing} lede="From $40" />',
     "    </>",
@@ -183,9 +183,9 @@ describe("section call sites", () => {
   const at = (line: number, tag: string) => `app/(marketing)/page.tsx:${line}:${tag}`
 
   it("reports a section's literal props, and when they come from a spread", () => {
-    expect(inspectSiteElement(page, at(4, "HeroSplit"))).toMatchObject({ editable: true, componentName: "HeroSplit", props: [], spread: true, classes: { editable: false } })
-    expect(inspectSiteElement(page, at(5, "HeroStatement"))).toMatchObject({
-      componentName: "HeroStatement",
+    expect(inspectSiteElement(page, at(4, "HeroSplit"))).toMatchObject({ editable: true, componentName: "HeroSplit", props: [], chatOnly: [], spread: true, classes: { editable: false } })
+    expect(inspectSiteElement(page, at(5, "HeroEditorial"))).toMatchObject({
+      componentName: "HeroEditorial",
       spread: false,
       props: [
         { name: "eyebrow", value: "Care", kind: "text" },
@@ -193,16 +193,36 @@ describe("section call sites", () => {
         { name: "image", value: "https://a/x.jpg", kind: "image-src" },
         { name: "image", value: "Room", kind: "image-alt" },
       ],
+      chatOnly: ["lede"],
     })
-    expect(inspectSiteElement(page, at(6, "FeatureGrid"))).toMatchObject({ props: [], spread: true })
+    expect(inspectSiteElement(page, at(6, "FeatureGrid"))).toMatchObject({ props: [], chatOnly: ["variant"], spread: true })
     // A prop written before a spread may be overridden by it, so only the ones after it count.
-    expect(inspectSiteElement(page, at(7, "Pricing"))).toMatchObject({ props: [{ name: "lede", value: "From $40", kind: "text" }], spread: true })
+    expect(inspectSiteElement(page, at(7, "Pricing"))).toMatchObject({ props: [{ name: "lede", value: "From $40", kind: "text" }], chatOnly: ["id", "title"], spread: true })
     expect(inspectSiteElement(`<h1>Hi</h1>`, src(1, "h1")).componentName).toBeUndefined()
+    expect(inspectSiteElement(`<h1>Hi</h1>`, src(1, "h1")).chatOnly).toBeUndefined()
+  })
+
+  it("offers only the props typed string in the library, and a few copy names elsewhere", () => {
+    const props = (code: string, tag: string) => {
+      const info = inspectSiteElement(code, src(1, tag))
+      return { props: info.props?.map((prop) => prop.name), chatOnly: info.chatOnly }
+    }
+    expect(props(`<Input name="email" placeholder="you@example.com" />`, "Input")).toEqual({ props: [], chatOnly: ["name", "placeholder"] })
+    expect(props(`<Label htmlFor="email">Email</Label>`, "Label")).toEqual({ props: [], chatOnly: ["htmlFor"] })
+    expect(props(`<ThemeProvider attribute="class" defaultTheme="light">x</ThemeProvider>`, "ThemeProvider")).toEqual({ props: [], chatOnly: ["attribute", "defaultTheme"] })
+    expect(props(`<ImagePlaceholder ratio="4/3" label="Treatment room" />`, "ImagePlaceholder")).toEqual({ props: ["label"], chatOnly: ["ratio"] })
+    expect(props(`<Checkbox id="consent" name="consent" />`, "Checkbox")).toEqual({ props: [], chatOnly: ["id", "name"] })
+    expect(props(`<HeroStatement title="Hi" image={{ src: "https://a/x.jpg", alt: "x" }} />`, "HeroStatement")).toEqual({ props: ["title"], chatOnly: ["image"] })
+    expect(props(`<HeroSplit title="Hi" image={{ src: photo, alt: "Room" }} />`, "HeroSplit")).toEqual({ props: ["title", "image"], chatOnly: ["image"] })
+    expect(props(`<PromoCard title="A" kind="b" aria-label="c" count={3} />`, "PromoCard")).toEqual({ props: ["title", "aria-label"], chatOnly: ["kind", "count"] })
+    expect(apply(`<Input name="email" />`, { source: src(1, "Input"), props: { name: "x" } })).toBe(`<Input name="email" />`)
+    expect(apply(`<HeroStatement title="Hi" lede="a" variant="x" />`, { source: src(1, "HeroStatement"), props: { lede: "b", variant: "y" } }))
+      .toBe(`<HeroStatement title="Hi" lede="b" variant="x" />`)
   })
 
   it("writes literal props and leaves the rest", () => {
     const edited = applySiteElementEdits(page, [
-      { source: at(5, "HeroStatement"), props: { eyebrow: "New", title: `مرحبا "بكم"`, lede: "ignored", nope: "x" }, image: { alt: "Treatment room" } },
+      { source: at(5, "HeroEditorial"), props: { eyebrow: "New", title: `مرحبا "بكم"`, lede: "ignored", nope: "x" }, image: { alt: "Treatment room" } },
       { source: at(4, "HeroSplit"), props: { title: "x" }, classes: { "bg-color": "bg-primary" } },
       { source: at(7, "Pricing"), props: { title: "ignored", lede: "From £40 & up" } },
       { source: at(6, "FeatureGrid"), props: { variant: "list" } },
@@ -210,10 +230,73 @@ describe("section call sites", () => {
     results.push(edited)
     expect(edited.split("\n").slice(3, 7)).toEqual([
       "      <HeroSplit {...copy.hero} />",
-      `      <HeroStatement eyebrow="New" title={"مرحبا \\"بكم\\""} lede={copy.lede} image={{ src: "https://a/x.jpg", alt: "Treatment room", width: 10, height: 10 }} />`,
+      `      <HeroEditorial eyebrow="New" title={"مرحبا \\"بكم\\""} lede={copy.lede} image={{ src: "https://a/x.jpg", alt: "Treatment room", width: 10, height: 10 }} />`,
       '      <FeatureGrid {...copy.steps} variant="numbered" />',
       '      <Pricing id="packages" title="Plans" {...copy.pricing} lede={"From £40 & up"} />',
     ])
+  })
+})
+
+describe("edits that change nothing", () => {
+  it("leave the code byte for byte as it was", () => {
+    const cases: [string, string][] = [
+      [`<h1>\n  Book a\n  visit\n</h1>`, "h1"],
+      [`<h1>{"Hi"}</h1>`, "h1"],
+      [`<h1 className={cn("text-lg   text-primary", x)}>\n\tHi  there\n</h1>`, "h1"],
+      [`<p className="px-4 ps-2 md:px-8  text-center">Tom &amp; Jerry</p>`, "p"],
+      [`<Image src={"https://a/x.jpg"} alt="A &quot;room&quot;" />`, "Image"],
+      [`<img src="data:image/png;base64,xx" alt="Old" />`, "img"],
+      [`<HeroSplit title={"Hello & welcome"} lede="Line" image={{ src: "https://a/x.jpg", alt: "Room" }} />`, "HeroSplit"],
+    ]
+    for (const [code, tag] of cases) {
+      const info = inspectSiteElement(code, src(1, tag))
+      const edit: SiteElementEdit = {
+        source: src(1, tag),
+        classes: info.classes.current,
+        ...(info.text !== null ? { text: info.text } : {}),
+        ...(info.src !== undefined ? { src: info.src } : {}),
+        ...(info.alt !== undefined ? { alt: info.alt } : {}),
+        props: Object.fromEntries((info.props ?? []).filter((prop) => prop.kind === "text").map((prop) => [prop.name, prop.value])),
+        image: {
+          src: info.props?.find((prop) => prop.kind === "image-src")?.value,
+          alt: info.props?.find((prop) => prop.kind === "image-alt")?.value,
+        },
+      }
+      expect([code, apply(code, edit)]).toEqual([code, code])
+    }
+  })
+})
+
+describe("what an edit refuses", () => {
+  it("escapes the line separators JSON leaves raw", () => {
+    expect(apply(`<h1>Hi</h1>`, { source: src(1, "h1"), text: "a\u2028b\u2029c" })).toBe(`<h1>{"a\\u2028b\\u2029c"}</h1>`)
+    expect(apply(`<HeroSplit title="Hi" />`, { source: src(1, "HeroSplit"), props: { title: "a\u2028b" } })).toBe(`<HeroSplit title={"a\\u2028b"} />`)
+    expect(inspectSiteElement(`<h1>{"a\\u2028b"}</h1>`, src(1, "h1")).text).toBe("a\u2028b")
+  })
+
+  it("takes only https image sources", () => {
+    const code = `<Image src="https://a/x.jpg" alt="Old" />`
+    for (const bad of ["javascript:alert(1)", "JavaScript:alert(1)", "data:image/svg+xml,<svg/>", "//evil.example/x.jpg", "http://a/x.jpg", "/a.jpg", "https:evil", " https://a/y.jpg", "https://a/y.jpg\n"]) {
+      expect([bad, apply(code, { source: src(1, "Image"), src: bad })]).toEqual([bad, code])
+    }
+    expect(apply(`<HeroSplit image={{ src: "https://a/x.jpg" }} />`, { source: src(1, "HeroSplit"), image: { src: "javascript:alert(1)" } }))
+      .toBe(`<HeroSplit image={{ src: "https://a/x.jpg" }} />`)
+  })
+
+  it("ignores values that aren't strings", () => {
+    const code = `<HeroSplit title="Hi" image={{ src: "https://a/x.jpg", alt: "a" }} />`
+    const bad = { source: src(1, "HeroSplit"), props: { title: 3 }, image: { src: null, alt: {} } } as unknown as SiteElementEdit
+    expect(apply(code, bad)).toBe(code)
+    const img = `<img src="https://a/x.jpg" alt="a" />`
+    expect(apply(img, { source: src(1, "img"), src: 1, alt: ["x"] } as unknown as SiteElementEdit)).toBe(img)
+    expect(apply(`<h1>Hi</h1>`, { source: src(1, "h1"), text: { toString: () => "x" } } as unknown as SiteElementEdit)).toBe(`<h1>Hi</h1>`)
+  })
+
+  it("clears the sides when it sets an axis, so the edit shows", () => {
+    expect(apply(`<p className="ps-2 px-4 pe-3 pt-1">a</p>`, { source: src(1, "p"), classes: { px: "px-6" } })).toBe(`<p className="pt-1 px-6">a</p>`)
+    expect(apply(`<p className="pt-2 pb-8 py-4 ps-1">a</p>`, { source: src(1, "p"), classes: { py: "py-6" } })).toBe(`<p className="ps-1 py-6">a</p>`)
+    expect(apply(`<p className="ps-2 px-4">a</p>`, { source: src(1, "p"), classes: { px: null } })).toBe(`<p className="ps-2">a</p>`)
+    expect(apply(`<p className="px-4 ps-2">a</p>`, { source: src(1, "p"), classes: { ps: "ps-4" } })).toBe(`<p className="px-4 ps-4">a</p>`)
   })
 })
 
@@ -234,9 +317,13 @@ describe("applySiteElementEdits", () => {
 
   it("says where an element is, and its code, once the edits are made", () => {
     const edits: SiteElementEdit[] = [{ source: src(2, "h1"), text: "Tom & Jerry" }, { source: src(3, "p"), classes: { "text-color": "text-primary" } }]
-    expect(siteElementInCurrentCode(code, edits, src(3, "p"))).toEqual({ line: 3, snippet: `<p className="text-primary">Body</p>` })
-    expect(siteElementInCurrentCode(code, edits, src(2, "h1"))).toEqual({ line: 2, snippet: `<h1 className="text-4xl">{"Tom & Jerry"}</h1>` })
-    expect(siteElementInCurrentCode(code, edits, src(7, "p"))).toEqual({ line: 7, snippet: "" })
+    const grown = `{"Tom & Jerry"}`.length - "Hi".length
+    expect(siteElementInCurrentCode(code, edits, src(3, "p"))).toEqual({ line: 3, offset: code.indexOf("<p") + grown, snippet: `<p className="text-primary">Body</p>` })
+    expect(siteElementInCurrentCode(code, edits, src(2, "h1"))).toEqual({ line: 2, offset: code.indexOf("<h1"), snippet: `<h1 className="text-4xl">{"Tom & Jerry"}</h1>` })
+    expect(siteElementInCurrentCode(code, edits, src(7, "p"))).toEqual({ line: 7, offset: null, snippet: "" })
+    const current = applySiteElementEdits(code, edits)
+    const { offset, snippet } = siteElementInCurrentCode(code, edits, src(3, "p"))
+    expect(current.slice(offset!, offset! + snippet.length)).toBe(snippet)
   })
 })
 
