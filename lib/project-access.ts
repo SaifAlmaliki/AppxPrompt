@@ -9,8 +9,9 @@ import { getRun } from "@/lib/agent/runs"
 import { exportedProjectFiles, filesForRole, projectSlug, type ExportedFile } from "@/lib/generated-app/export-project"
 import { LocalizedError } from "@/lib/i18n/server"
 import { mobilePlanOf } from "@/lib/projects"
+import { UUID_PATTERN } from "@/lib/uuid"
 
-export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export { UUID_PATTERN }
 
 export type ProjectRole = "owner" | "viewer"
 

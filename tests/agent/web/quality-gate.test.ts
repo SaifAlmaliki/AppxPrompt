@@ -200,6 +200,16 @@ describe("the quality gate", () => {
     warn.mockRestore()
   })
 
+  it("retries format when the newer file can't be written back to the VM", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const gate = setup({ format: async () => [f(PAGE, "new page"), f(FORM, "old form")], replaces: () => false })
+    // The other files reach the VM; then it's gone.
+    gate.sync.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    expect(await gate.step("p1", "format", { build: false })).toMatchObject({ ok: false, step: "format", retry: true })
+    expect(gate.sync).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
+  })
+
   it("reports a format with no VM as one to retry, saving nothing", async () => {
     const gate = setup({ format: async () => null })
     expect(await gate.step("p1", "format", { build: false })).toMatchObject({ ok: false, step: "format", retry: true })

@@ -168,7 +168,9 @@ export function createGateStep(deps: GateDeps): (projectId: string, step: GateSt
         // The VM has the formatted older copy, so it gets the newer one back. Lint and types then check that.
         const current = await deps.files(projectId)
         const newer = current.filter((file) => skipped.includes(file.path))
-        if (newer.length > 0) await deps.runner.sync(projectId, newer)
+        if (newer.length > 0 && !(await deps.runner.sync(projectId, newer))) {
+          return retry("The site's VM isn't running, so a file edited while it was formatted couldn't be written back to it.")
+        }
       }
       return { ok: true }
     }

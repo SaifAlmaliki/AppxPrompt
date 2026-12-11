@@ -1,6 +1,8 @@
+import { eq } from "drizzle-orm"
 import { NextResponse } from "next/server"
 import { z } from "zod"
 
+import { db, projects } from "@/db"
 import { activeBuild } from "@/lib/agent/builds"
 import { getRun } from "@/lib/agent/runs"
 import { siteFileCheck, siteParseProblem, STAMPED_PROBLEM } from "@/lib/agent/web/validate-site-file"
@@ -11,6 +13,9 @@ import { errorResponse, type ErrorKey, type ErrorValues } from "@/lib/i18n/serve
 import { isSitePlan, type SitePlan, siteFileOwner } from "@/lib/site-protocol"
 import { getSiteRunner, SITE_FORMAT_LIMITS } from "@/lib/site-sandbox/runner"
 import { requireSiteOwner } from "@/lib/web-projects/guard"
+
+// Formatting runs two Biome passes in the preview's VM, which can take up to a minute. Hobby allows at most 300 seconds.
+export const maxDuration = 300
 
 type Context = { params: Promise<{ projectId: string }> }
 
@@ -77,21 +82,29 @@ async function saveFile(request: Request, { params }: Context) {
   const unparsed = siteParseProblem(code)
   if (unparsed) return error("editRejected", 422, { problem: unparsed })
 
-  if (project.status === "building" || getRun(project.id) || (await activeBuild(project.id))) {
-    return error("agentBusyEdit", 409)
-  }
+  const busy = async (status: string | undefined) =>
+    status === "building" || Boolean(getRun(project.id)) || Boolean(await activeBuild(project.id))
+  if (await busy(project.status)) return error("agentBusyEdit", 409)
+
+  // A planned file that was never written, or one that changed since the edit began, isn't worth formatting.
+  const [stored] = await readSiteFiles(project.id, [path])
+  if (!stored || stored.content !== previous) return error("fileChanged", 409)
 
   const runner = getSiteRunner()
   // Formatting leaves the VM with the edit, so a refused one puts the stored file back there.
   const restoreVm = async () => {
-    const [stored] = await readSiteFiles(project.id, [path]).catch(() => [])
-    if (stored) await runner.sync(project.id, [stored]).catch(() => false)
+    const [current] = await readSiteFiles(project.id, [path]).catch(() => [])
+    if (current) await runner.sync(project.id, [current]).catch(() => false)
   }
 
   let formatted: string
   try {
     const result = await runner.format(project.id, [{ path, content: code }])
-    if (result === null) return error("sitePreviewNeededToSave", 503)
+    if (result === null) {
+      // No VM, or one whose files couldn't all be written: whatever reached it goes back to what's stored.
+      await restoreVm()
+      return error("sitePreviewNeededToSave", 503)
+    }
     formatted = result.find((file) => file.path === path)?.content ?? code
   } catch (cause) {
     await restoreVm()
@@ -108,6 +121,12 @@ async function saveFile(request: Request, { params }: Context) {
     return error("editRejected", 422, { problem: added })
   }
 
+  // A build may have started while Biome ran: its own writes and gate win, and the edit waits for it.
+  const [now] = await db.select({ status: projects.status }).from(projects).where(eq(projects.id, project.id))
+  if (await busy(now?.status)) {
+    await restoreVm()
+    return error("agentBusyEdit", 409)
+  }
   if (!(await replaceSiteFile(project.id, path, previous, formatted))) {
     await restoreVm()
     return error("fileChanged", 409)

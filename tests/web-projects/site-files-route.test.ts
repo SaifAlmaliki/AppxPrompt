@@ -5,6 +5,7 @@ import type { SitePlan } from "@/lib/site-protocol"
 
 const mocks = vi.hoisted(() => ({
   user: null as { id: number } | null,
+  sessionFails: false,
   /** The stored project. The guard's query only finds it for its owner. */
   project: null as Record<string, unknown> | null,
   run: null as object | null,
@@ -15,9 +16,14 @@ const mocks = vi.hoisted(() => ({
   replace: vi.fn(),
 }))
 
-vi.mock("@/lib/session", () => ({ getCurrentUser: async () => mocks.user }))
+vi.mock("@/lib/session", () => ({
+  getCurrentUser: async () => {
+    if (mocks.sessionFails) throw new Error("auth service down")
+    return mocks.user
+  },
+}))
 vi.mock("@/db", () => ({
-  projects: { id: "id", userId: "userId" },
+  projects: { id: "id", userId: "userId", status: "status" },
   db: {
     select: () => ({
       from: () => ({ where: async () => (mocks.project && mocks.project.userId === mocks.user?.id ? [mocks.project] : []) }),
@@ -40,7 +46,7 @@ vi.mock("@/lib/site-sandbox/runner", async (importOriginal) => ({
   getSiteRunner: () => ({ format: mocks.format, sync: mocks.sync }),
 }))
 
-import { GET, PUT } from "@/app/api/projects/[projectId]/site-files/route"
+import { GET, maxDuration, PUT } from "@/app/api/projects/[projectId]/site-files/route"
 
 import { sitePlanFixture } from "../agent/web/fixtures"
 
@@ -76,6 +82,7 @@ beforeEach(() => {
   vi.stubEnv("WEB_PROJECTS", "1")
   vi.stubEnv("SANDBOX_PROVIDER", "vercel")
   mocks.user = { id: 7 }
+  mocks.sessionFails = false
   mocks.project = { id: PROJECT, userId: 7, platform: "web", status: "ready", plan: plan() }
   mocks.run = null
   mocks.build = null
@@ -95,6 +102,10 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs())
 
 describe("PUT site-files", () => {
+  it("gets the same 300 s as the other routes that wait on the VM", () => {
+    expect(maxDuration).toBe(300)
+  })
+
   it("saves the formatted code and syncs it", async () => {
     const code = page("About us")
     const response = await put({ path: ABOUT, code, previous: page("About") })
@@ -135,18 +146,49 @@ describe("PUT site-files", () => {
     expect(mocks.format).not.toHaveBeenCalled()
   })
 
-  it("answers 503 when the preview isn't running, storing nothing", async () => {
+  it("answers 503 when the preview isn't running, storing nothing and putting back whatever reached the VM", async () => {
     mocks.format.mockResolvedValue(null)
     await expectError(await put({ path: ABOUT, code: page("About us"), previous: page("About") }), 503, "sitePreviewNeededToSave")
     expect(mocks.replace).not.toHaveBeenCalled()
-    expect(mocks.sync).not.toHaveBeenCalled()
+    expect(mocks.sync).toHaveBeenCalledWith(PROJECT, [{ path: ABOUT, content: page("About") }])
   })
 
-  it("answers 409 fileChanged when previous isn't what's stored, and puts the stored file back in the VM", async () => {
+  it("answers 409 fileChanged without formatting when previous isn't what's stored", async () => {
     mocks.stored.set(ABOUT, page("Newer"))
     await expectError(await put({ path: ABOUT, code: page("About us"), previous: page("About") }), 409, "fileChanged")
     expect(mocks.stored.get(ABOUT)).toBe(page("Newer"))
+    expect(mocks.format).not.toHaveBeenCalled()
+    expect(mocks.sync).not.toHaveBeenCalled()
+  })
+
+  it("answers 409 fileChanged without formatting for a planned file that was never stored", async () => {
+    await expectError(await put({ path: CARD, code: "export function ServiceCard() {}\n", previous: "" }), 409, "fileChanged")
+    expect(mocks.format).not.toHaveBeenCalled()
+  })
+
+  it("answers 409 fileChanged when the file changed while it was formatted, and puts the stored file back in the VM", async () => {
+    mocks.format.mockImplementation(async (_projectId: string, files: SiteFile[]) => {
+      mocks.stored.set(ABOUT, page("Newer"))
+      return files.map((file) => ({ ...file, content: formatted(file.content) }))
+    })
+    await expectError(await put({ path: ABOUT, code: page("About us"), previous: page("About") }), 409, "fileChanged")
+    expect(mocks.stored.get(ABOUT)).toBe(page("Newer"))
     expect(mocks.sync).toHaveBeenCalledWith(PROJECT, [{ path: ABOUT, content: page("Newer") }])
+  })
+
+  it.each([
+    ["the project started building", () => (mocks.project!.status = "building")],
+    ["a run started", () => (mocks.run = {})],
+    ["a build started", () => (mocks.build = { id: "b1" })],
+  ])("answers 409 agentBusyEdit when %s while it was formatted, storing nothing", async (_label, arrange) => {
+    mocks.format.mockImplementation(async (_projectId: string, files: SiteFile[]) => {
+      arrange()
+      return files.map((file) => ({ ...file, content: formatted(file.content) }))
+    })
+    await expectError(await put({ path: ABOUT, code: page("About us"), previous: page("About") }), 409, "agentBusyEdit")
+    expect(mocks.replace).not.toHaveBeenCalled()
+    expect(mocks.stored.get(ABOUT)).toBe(page("About"))
+    expect(mocks.sync).toHaveBeenCalledWith(PROJECT, [{ path: ABOUT, content: page("About") }])
   })
 
   it.each([
@@ -199,6 +241,14 @@ describe("PUT site-files", () => {
     mocks.user = null
     await expectError(await put(body), 401, "signInRequired")
     expect(mocks.format).not.toHaveBeenCalled()
+  })
+
+  it("answers 500, not 401, when the session can't be looked up", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    mocks.sessionFails = true
+    await expectError(await put({ path: ABOUT, code: page("About us"), previous: page("About") }), 500, "sessionLookupFailed")
+    await expectError(await get(ABOUT), 500, "sessionLookupFailed")
+    logged.mockRestore()
   })
 
   it("answers 409 webNotYet with WEB_PROJECTS off", async () => {
