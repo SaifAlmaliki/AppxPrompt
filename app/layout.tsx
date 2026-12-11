@@ -12,6 +12,7 @@ import { localeDirection } from "@/i18n/config";
 import { formats } from "@/i18n/formats";
 import { requestLocale } from "@/i18n/request";
 import { AuthProvider } from "@/lib/auth-client";
+import { webProjectsEnabled } from "@/lib/web-projects/flags";
 
 const geist = Geist({
   subsets: ["latin"],
@@ -26,9 +27,10 @@ const tajawal = Tajawal({
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("meta.home");
+  const web = webProjectsEnabled();
   return {
-    title: t("title"),
-    description: t("description"),
+    title: t(web ? "titleWeb" : "title"),
+    description: t(web ? "descriptionWeb" : "description"),
     other: {
       google: "notranslate",
     },

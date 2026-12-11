@@ -8,7 +8,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   FileTextIcon,
-  GlobeIcon,
   ImageIcon,
   PaperclipIcon,
   SmartphoneIcon,
@@ -18,16 +17,25 @@ import {
 
 import { useAuth } from "@/lib/auth-client"
 import { isUpgradeReason } from "@/lib/plans"
-import { QUICK_PROMPTS, USE_PROMPT_EVENT } from "@/lib/home-data"
+import {
+  composerView,
+  kindOfPlatform,
+  listenComposerKind,
+  readUsePromptDetail,
+  sendComposerKind,
+  USE_PROMPT_EVENT,
+  type ComposerKind,
+} from "@/lib/home-data"
 import {
   ACCEPTED_ASSET_TYPES,
   isAcceptedAsset,
+  isMobilePlatform,
   MAX_ASSET_SIZE,
   MAX_ASSETS,
-  composerPlatforms,
-  isWebPlatform,
   MAX_PROMPT_LENGTH,
+  MOBILE_PLATFORMS,
   resolveNewProjectPlatform,
+  type MobilePlatform,
   type ProjectPlatform,
 } from "@/lib/projects"
 import { parkPendingPrompt, takePendingPrompt } from "@/lib/pending-prompt"
@@ -54,6 +62,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useUpgradeDialog } from "@/components/billing/upgrade-dialog"
+import { KindSwitch } from "@/components/home/kind-switch"
 import { useSignInDialog } from "@/components/home/sign-in-dialog"
 
 type PromptFile = {
@@ -127,8 +136,9 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
 
   const [prompt, setPrompt] = React.useState("")
   const [files, setFiles] = React.useState<PromptFile[]>([])
-  const platformOptions = composerPlatforms(webProjects)
-  const [platform, setPlatform] = React.useState<ProjectPlatform>(platformOptions[0])
+  const [platform, setPlatform] = React.useState<ProjectPlatform>(MOBILE_PLATFORMS[0])
+  const view = composerView(webProjects, platform)
+  const kind = kindOfPlatform(platform)
   const [error, setError] = React.useState<string | null>(null)
   const [isDragging, setIsDragging] = React.useState(false)
   const [previewFile, setPreviewFile] = React.useState<PromptFile | null>(null)
@@ -194,6 +204,36 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
     })
     setError(null)
   }
+
+  // Choosing Mobile app again brings back the mobile platform picked before.
+  const lastMobilePlatform = React.useRef<MobilePlatform>(MOBILE_PLATFORMS[0])
+
+  function selectPlatform(next: ProjectPlatform) {
+    if (isMobilePlatform(next)) lastMobilePlatform.current = next
+    setPlatform(next)
+  }
+
+  function chooseKind(next: ComposerKind) {
+    selectPlatform(next === "web" ? "web" : lastMobilePlatform.current)
+  }
+
+  // The templates section follows the type chosen here. A change it sent is marked as announced first,
+  // so it isn't sent back.
+  const announcedKind = React.useRef(kind)
+  React.useEffect(() => {
+    if (!webProjects || announcedKind.current === kind) return
+    announcedKind.current = kind
+    sendComposerKind(window, kind, "composer")
+  }, [kind, webProjects])
+
+  const onKindFromTemplates = React.useEffectEvent((next: ComposerKind) => {
+    announcedKind.current = next
+    chooseKind(next)
+  })
+  React.useEffect(() => {
+    if (!webProjects) return
+    return listenComposerKind(window, "composer", (next) => onKindFromTemplates(next))
+  }, [webProjects])
 
   // Latest composer state, so a submit resumed after sign-in sees current values.
   const draftRef = React.useRef({ prompt, platform, files })
@@ -263,7 +303,7 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
     setPrompt(draft.prompt)
     // A website draft parked while websites were on keeps the default once they're off.
     const savedPlatform = resolveNewProjectPlatform(draft.platform, webProjects)
-    if (savedPlatform) setPlatform(savedPlatform)
+    if (savedPlatform) selectPlatform(savedPlatform)
     setResumeAfterAuth(true)
   }, [webProjects])
 
@@ -324,10 +364,12 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
     })
   }
 
-  // Templates elsewhere on the page fill the composer through this event.
+  // Templates elsewhere on the page fill the composer through this event; a website template also switches it to Website.
   const onUsePrompt = React.useEffectEvent((event: Event) => {
-    const text = (event as CustomEvent<unknown>).detail
-    if (typeof text === "string") applySuggestion(text)
+    const detail = readUsePromptDetail((event as CustomEvent<unknown>).detail, { webEnabled: webProjects })
+    if (!detail || isSubmitting) return
+    if (detail.platform) selectPlatform(detail.platform)
+    applySuggestion(detail.prompt)
   })
   React.useEffect(() => {
     const listener = (event: Event) => onUsePrompt(event)
@@ -396,7 +438,7 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
             )}
 
             <label htmlFor="prompt" className="sr-only">
-              {t("label")}
+              {t(view.copy.label)}
             </label>
             <textarea
               id="prompt"
@@ -409,12 +451,29 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
               readOnly={isSubmitting}
               maxLength={MAX_PROMPT_LENGTH}
               rows={3}
-              placeholder={t("placeholder")}
+              placeholder={t(view.copy.placeholder)}
               className="field-sizing-content block max-h-64 min-h-24 w-full resize-none bg-transparent px-3 pt-3 pb-2 text-base leading-relaxed outline-none placeholder:text-muted-foreground/70"
             />
 
-            <div className="flex items-center justify-between gap-2 px-1 pb-0.5">
-              <div className="flex items-center gap-1">
+            {/* With the type switch, a phone gives it its own row so the send button stays in view. */}
+            <div
+              className={
+                view.showKindSwitch
+                  ? "flex flex-wrap items-center gap-2 px-1 pb-0.5"
+                  : "flex items-center justify-between gap-2 px-1 pb-0.5"
+              }
+            >
+              {view.showKindSwitch && (
+                <KindSwitch
+                  value={kind}
+                  onValueChange={chooseKind}
+                  label={t("kind.label")}
+                  labels={{ app: t("kind.app"), web: t("kind.web") }}
+                  disabled={isSubmitting}
+                  className="max-sm:w-full"
+                />
+              )}
+              <div className={cn("flex items-center gap-1", view.showKindSwitch && "me-auto")}>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -438,37 +497,39 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
                   <span className="hidden sm:inline">{t("attach")}</span>
                 </Button>
 
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    disabled={isSubmitting}
-                    render={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="lg"
-                        className="h-9 rounded-full bg-muted/60 px-3.5 text-muted-foreground hover:bg-violet-500/10 hover:text-violet-700"
-                      />
-                    }
-                  >
-                    {isWebPlatform(platform) ? <GlobeIcon /> : <SmartphoneIcon />}
-                    <span className="hidden sm:inline">{tPlatforms(platform)}</span>
-                    <ChevronDownIcon className="size-3.5 opacity-60" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent className="w-44 rounded-2xl">
-                    {platformOptions.map((option) => (
-                      <DropdownMenuItem
-                        key={option}
-                        className="rounded-xl py-2"
-                        onClick={() => setPlatform(option)}
-                      >
-                        {tPlatforms(option)}
-                        {option === platform && (
-                          <CheckIcon className="ms-auto text-violet-600" />
-                        )}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                {view.showPlatformMenu && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      disabled={isSubmitting}
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="lg"
+                          className="h-9 rounded-full bg-muted/60 px-3.5 text-muted-foreground hover:bg-violet-500/10 hover:text-violet-700"
+                        />
+                      }
+                    >
+                      <SmartphoneIcon />
+                      <span className="hidden sm:inline">{tPlatforms(platform)}</span>
+                      <ChevronDownIcon className="size-3.5 opacity-60" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent className="w-44 rounded-2xl">
+                      {view.platformOptions.map((option) => (
+                        <DropdownMenuItem
+                          key={option}
+                          className="rounded-xl py-2"
+                          onClick={() => selectPlatform(option)}
+                        >
+                          {tPlatforms(option)}
+                          {option === platform && (
+                            <CheckIcon className="ms-auto text-violet-600" />
+                          )}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
               </div>
 
               <div className="flex items-center gap-3">
@@ -489,7 +550,7 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
                   type="submit"
                   size="icon-lg"
                   disabled={!canSubmit || isSessionPending}
-                  aria-label={isSubmitting ? t("creatingLabel") : t("generate")}
+                  aria-label={isSubmitting ? t("creatingLabel") : t(view.copy.generate)}
                   className="size-11 rounded-full bg-linear-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/40 transition-transform hover:scale-105 hover:opacity-95 disabled:from-muted disabled:to-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-none"
                 >
                   {isSubmitting ? <Spinner className="size-5" /> : <ArrowUpIcon className="size-5" />}
@@ -507,7 +568,7 @@ export function PromptComposer({ webProjects }: { webProjects: boolean }) {
       )}
 
       <div className="mt-6 flex flex-wrap justify-center gap-2">
-        {QUICK_PROMPTS.map((item) => (
+        {view.quickPrompts.map((item) => (
           <button
             key={item.id}
             type="button"

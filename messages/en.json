@@ -11,7 +11,9 @@
   "meta": {
     "home": {
       "title": "AppxPrompt — Build mobile apps with AI",
-      "description": "Describe your idea and AppxPrompt's AI agent designs and builds your iOS and Android app."
+      "description": "Describe your idea and AppxPrompt's AI agent designs and builds your iOS and Android app.",
+      "titleWeb": "AppxPrompt — Build mobile apps and websites with AI",
+      "descriptionWeb": "Describe your idea and AppxPrompt's AI agent builds your iOS and Android app or a website for your business, and hosts it for you."
     },
     "pricing": {
       "title": "Pricing — AppxPrompt",
@@ -68,6 +70,9 @@
     "tagline": "AI agent for mobile apps",
     "heroTitle": "Turn your idea into a <highlight>mobile app</highlight>",
     "heroSubtitle": "Describe what you want to build. AppxPrompt designs the screens, writes the code, and gets it ready for iOS and Android.",
+    "taglineWeb": "AI agent for apps and websites",
+    "heroTitleWeb": "Turn your idea into an <highlight>app or website</highlight>",
+    "heroSubtitleWeb": "Describe what you want to build. AppxPrompt designs it, writes the code, and gets your iOS and Android app or your business website ready to launch.",
     "support": "If you have questions or need support, reach out to us at <email>support@appxprompt.com</email>.",
     "footer": "© {year} AppxPrompt. All rights reserved.",
     "demo": {
@@ -89,6 +94,14 @@
     "dropFiles": "Drop files to attach",
     "newLine": "<kbd>Shift + Enter</kbd> for new line",
     "generate": "Generate app",
+    "labelWeb": "Describe the website you want to build",
+    "placeholderWeb": "Describe your website… e.g. A site for my physiotherapy clinic with online booking",
+    "generateWeb": "Generate website",
+    "kind": {
+      "label": "What are you building?",
+      "app": "Mobile app",
+      "web": "Website"
+    },
     "creatingLabel": "Creating project",
     "previewFile": "Preview {name}",
     "removeFile": "Remove {name}",
@@ -198,7 +211,119 @@
     "heading": "Start from a template",
     "subheading": "Each one is a detailed prompt. Pick one, change anything you like, and send it.",
     "screensLabel": "Screens",
+    "pagesLabel": "Pages",
     "use": "Use this template",
+    "kind": {
+      "label": "Template type",
+      "app": "Mobile apps",
+      "web": "Websites"
+    },
+    "web": {
+      "physio-clinic": {
+        "name": "Physiotherapy clinic",
+        "category": "Healthcare",
+        "description": "Show your treatments and prices, and let patients book an appointment online.",
+        "pages": [
+          "Home",
+          "Treatments & prices",
+          "About",
+          "Book",
+          "Admin"
+        ],
+        "prompt": "A website for a physiotherapy clinic. Pages: Home, with a hero that says who we help, a clear button to book, our main treatments, and what happens at a first visit; Treatments & prices, each treatment (first assessment, sports injury rehab, back and neck pain, sports massage) with what it involves, how long it takes, and the prices I'll give you; About, the clinic's approach and qualifications, with a section for our physiotherapists that you ask me about before planning it; Book, where a visitor picks a treatment, a date, and an open time, then leaves their name, email, phone, and a note; and Admin, a page only I use to see the bookings that come in. Calm, clinical, reassuring feel: clear, highly legible type and soft, restrained colours that put patients at ease."
+      },
+      "tech-consultancy": {
+        "name": "AI & IoT consultancy",
+        "category": "Professional services",
+        "description": "Win clients with clear services, real case studies, and an easy way to book a call.",
+        "pages": [
+          "Home",
+          "Services",
+          "Case studies",
+          "About",
+          "Book a call"
+        ],
+        "prompt": "A website for a consultancy that designs and builds AI and IoT solutions for businesses. Pages: Home, with a sharp headline about the problems we solve, the industries we work with, and a button to book a call; Services, our offers (AI strategy, custom AI agents, connected devices and sensors, data platforms), each with the outcome a client gets and how an engagement runs; Case studies, the projects I'll describe to you, each with the client's sector, the problem, what we built, and the result; About, our story, how we work, and the expertise you ask me about; and Book a call, a form for name, email, company, the project in a few words, and a preferred time. Editorial feel, like a well-set business publication: a considered serif, ruled lines, and generous margins."
+      },
+      "restaurant": {
+        "name": "Restaurant with online orders",
+        "category": "Food & drink",
+        "description": "Show your menu, take pickup orders online, and help guests find you.",
+        "pages": [
+          "Home",
+          "Menu",
+          "Order",
+          "Visit us",
+          "Admin"
+        ],
+        "prompt": "A website for a neighbourhood restaurant that takes pickup orders online. Pages: Home, with a photo of the dining room, what we cook and why, and buttons to order or see the menu; Menu, starters, mains, desserts, and drinks, with a description of each dish, dietary labels, and the prices I'll give you; Order, where a visitor picks dishes and quantities, chooses a pickup time, and leaves their name and phone number, paying when they collect; Visit us, our address, opening hours, and a map, with the details you ask me for; and Admin, a page only I use to see the orders that come in. Warm, welcoming feel, handmade and earthy, like a favourite local café."
+      },
+      "law-firm": {
+        "name": "Law firm",
+        "category": "Professional services",
+        "description": "Explain your practice areas and let clients request a consultation.",
+        "pages": [
+          "Home",
+          "Practice areas",
+          "Team",
+          "Request a consultation",
+          "Contact"
+        ],
+        "prompt": "A website for a law firm. Pages: Home, with a calm, confident introduction to the firm, the areas we practise in, and a clear way to request a consultation; Practice areas, each area (family, property, employment, business and contracts) with the matters we handle and what a client can expect; Team, our lawyers with their roles and specialisms, which you ask me for before planning it, and no made-up profiles; Request a consultation, a form for name, email, phone, the area of law, and a short description of the matter, with a note that sending it doesn't make us their lawyers; and Contact, our office address, hours, and a message form, with the details I'll give you. Refined, trustworthy, editorial feel: a considered serif, restrained colour, and generous margins."
+      },
+      "salon-spa": {
+        "name": "Salon & spa",
+        "category": "Beauty",
+        "description": "Show your treatments and prices, a lookbook of your work, and online booking.",
+        "pages": [
+          "Home",
+          "Treatments",
+          "Prices",
+          "Book",
+          "Gallery"
+        ],
+        "prompt": "A website for a hair salon and day spa. Pages: Home, with a full-width photo, our signature treatments, and a button to book; Treatments, hair, nails, facials, and massage, each with what it involves and how long it takes; Prices, a clear price list by category, with the prices I'll give you; Book, where a client picks a treatment, a date, and an open time, then leaves their name, email, and phone; and Gallery, a lookbook of our work and the space. Soft luxury feel: an elegant high-contrast serif, wide letterspacing, quiet, slow motion, and a refined, muted palette."
+      },
+      "fitness-studio": {
+        "name": "Fitness studio",
+        "category": "Fitness",
+        "description": "Publish your class timetable, show your memberships, and take class bookings.",
+        "pages": [
+          "Home",
+          "Timetable",
+          "Memberships",
+          "Book a class",
+          "Admin"
+        ],
+        "prompt": "A website for a boutique fitness studio. Pages: Home, with a bold hero, the kinds of classes we run (HIIT, strength, spin, yoga), and a button to book a class; Timetable, the week's classes by day, with time, length, and level; Memberships, drop-in, class packs, and monthly plans side by side, with the prices I'll give you; Book a class, where a visitor picks a class from the timetable and a date, and leaves their name, email, and phone; and Admin, a page only I use to see the class bookings that come in. Bold, high-energy feel: heavy headlines, hard shadows, and a loud accent colour."
+      },
+      "real-estate": {
+        "name": "Real estate agency",
+        "category": "Property",
+        "description": "List homes for sale and to rent, and collect enquiries and valuation requests.",
+        "pages": [
+          "Home",
+          "Listings",
+          "Sell with us",
+          "About",
+          "Contact"
+        ],
+        "prompt": "A website for a local real estate agency. Pages: Home, with a large property photo, a short promise to buyers and sellers, a few featured homes, and a button to book a valuation; Listings, homes for sale and to rent as cards with a photo, price, area, bedrooms, and bathrooms, filters by type and price, and an enquiry form for each home; Sell with us, how we sell a home, our fees as I'll give them, and a free valuation request form with the property's address and the visitor's details; About, the agency's story and the areas we cover, with a section for our agents that you ask me about; and Contact, our office details as I'll give them and a message form. Modern, confident feel with an editorial layout, generous margins, and large photography."
+      },
+      "photographer": {
+        "name": "Photography portfolio",
+        "category": "Creative",
+        "description": "Show your best work and your packages, and take enquiries for shoots.",
+        "pages": [
+          "Home",
+          "Portfolio",
+          "Packages",
+          "About",
+          "Contact"
+        ],
+        "prompt": "A website for a wedding and portrait photographer. Pages: Home, with a full-screen image, a one-line introduction, and a few favourite shots; Portfolio, galleries of weddings, portraits, and events in a clean grid; Packages, the portrait sessions and wedding packages, with what's included and the prices I'll give you; About, my story and how I work on the day; and Contact, an enquiry form with name, email, the date and type of shoot, and a message. Image-led, minimal, refined feel: lots of white space, quiet type, and sharp edges that let the photos lead."
+      }
+    },
     "recipe-planner": {
       "name": "Recipe planner",
       "category": "Food",
@@ -425,6 +550,30 @@
     "social-feed": {
       "label": "Social feed",
       "prompt": "A minimal social app with a photo feed, likes, comments, user profiles, and direct messages."
+    },
+    "saas-landing": {
+      "label": "SaaS landing page",
+      "prompt": "A landing page for a scheduling app with features, pricing plans, FAQs, and a waitlist sign-up. Bold, modern design with plenty of energy."
+    },
+    "tutoring-centre": {
+      "label": "Tutoring centre",
+      "prompt": "A website for a tutoring centre with subjects, tutors, prices, and a form to book a free trial lesson. Friendly, playful design with bright colours."
+    },
+    "event-venue": {
+      "label": "Event venue",
+      "prompt": "A website for a wedding and events venue with spaces, packages, a gallery, and an enquiry form with the event date. Elegant, refined design with a sense of occasion."
+    },
+    "cleaning-service": {
+      "label": "Home cleaning service",
+      "prompt": "A website for a home cleaning company with services, prices by home size, and online booking of a cleaning slot. Fresh, calm design that feels clean and trustworthy."
+    },
+    "dental-clinic": {
+      "label": "Dental clinic",
+      "prompt": "A website for a family dental clinic with treatments, the dentists, opening hours, and online appointment requests. Calm, reassuring design that puts nervous patients at ease."
+    },
+    "coffee-shop": {
+      "label": "Coffee shop",
+      "prompt": "A website for a specialty coffee shop with the menu, the story of our beans, opening hours, and a map. Warm, handmade feel with earthy tones."
     }
   },
   "docs": {

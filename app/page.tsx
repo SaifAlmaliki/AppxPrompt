@@ -14,6 +14,7 @@ import { webProjectsEnabled } from "@/lib/web-projects/flags"
 export default async function Home() {
   const t = await getTranslations("home")
   const tCommon = await getTranslations("common")
+  const webProjects = webProjectsEnabled()
 
   return (
     <SignInDialogProvider>
@@ -28,10 +29,10 @@ export default async function Home() {
                 <SparklesIcon className="size-3" />
                 {t("badge")}
               </span>
-              {t("tagline")}
+              {t(webProjects ? "taglineWeb" : "tagline")}
             </span>
             <h1 className="text-4xl font-semibold tracking-tight text-balance sm:text-6xl sm:leading-[1.05]">
-              {t.rich("heroTitle", {
+              {t.rich(webProjects ? "heroTitleWeb" : "heroTitle", {
                 highlight: (chunks) => (
                   <span className="relative inline-block">
                     <span className="animate-shimmer bg-linear-to-r from-indigo-500 via-fuchsia-500 to-indigo-500 bg-size-[200%_auto] bg-clip-text text-transparent">
@@ -56,11 +57,11 @@ export default async function Home() {
               })}
             </h1>
             <p className="mt-7 max-w-xl text-base text-pretty text-muted-foreground sm:text-lg">
-              {t("heroSubtitle")}
+              {t(webProjects ? "heroSubtitleWeb" : "heroSubtitle")}
             </p>
 
             <div className="mt-10 w-full">
-              <PromptComposer webProjects={webProjectsEnabled()} />
+              <PromptComposer webProjects={webProjects} />
               <p className="mx-auto mt-4 max-w-lg text-sm text-pretty text-muted-foreground">
                 {tCommon.rich("askSupport", {
                   email: (chunks) => (
@@ -90,7 +91,7 @@ export default async function Home() {
               </div>
               <DemoReel />
             </section>
-            <TemplatesSection />
+            <TemplatesSection webProjects={webProjects} />
             <FaqSection />
           </div>
         </main>
