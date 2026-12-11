@@ -28,7 +28,7 @@ const ATTRIBUTE_VALUE = [
 const ATTRIBUTE = new RegExp(String.raw`\s+${NAME}\s*=\s*(?:${ATTRIBUTE_VALUE})`, "gi")
 
 /** A member named after a stamp in tsc's type text (`"data-af-source": string;`) or in JSON (`"data-af-source":"…",`). */
-const MEMBER = new RegExp(String.raw`\s*(?:"${NAME}"|'${NAME}')\??\s*:\s*(?:string|"[^"\n]*"|'[^'\n]*')\s*[;,]?`, "g")
+const MEMBER = new RegExp(String.raw`\s*(?:"${NAME}"|'${NAME}')\??\s*:\s*(?:string\b|"[^"\n]*"|'[^'\n]*')\s*[;,]?`, "g")
 /** An object or type literal without braces in it, which may hold such members. */
 const OBJECT = /\{[^{}\n]*\}/g
 

@@ -101,6 +101,8 @@ describe("the stamp marks", () => {
     expect(unstampText(`type '{ title: string; "data-af-source": "app/x.tsx:3:Card"; "data-af-version"?: string; }'`)).toBe(`type '{ title: string; }'`)
     expect(unstampText(`{"data-af-source":"app/x.tsx:3:p","data-af-version":"0123abcd","className":"p-4"}`)).toBe(`{"className":"p-4"}`)
     expect(unstampText("type '{ title: string; }'")).toBe("type '{ title: string; }'")
+    // Only the type `string` itself, not a name that starts with it.
+    expect(unstampText('const a = { "data-af-source": stringValue }')).toBe('const a = { "data-af-source": stringValue }')
   })
 
   it("unstampText removes every form isStamped finds", () => {
