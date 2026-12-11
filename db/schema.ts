@@ -346,6 +346,8 @@ export const sitePages = pgTable(
     fixRounds: integer("fix_rounds").default(0).notNull(),
     /** What the design review fixed, one per line. */
     reviewNotes: text("review_notes"),
+    /** The code an edited page had before its rebuild, so a failed rebuild can put it back. */
+    previousCode: text("previous_code"),
     updatedAt: timestamp("updated_at")
       .defaultNow()
       .notNull()

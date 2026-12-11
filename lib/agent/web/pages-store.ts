@@ -40,16 +40,28 @@ export function pagesMatchPlan(rows: SitePageRow[], plan: SitePlan): boolean {
   return ordered.length === plan.pages.length && ordered.every((row, i) => samePage(row, plan.pages[i]))
 }
 
+const isEdited = (plan: SitePlan, pageId: string) => Object.hasOwn(plan.pendingChanges?.edits ?? {}, pageId)
+
 /**
- * The rows the plan's pages should have before a build runs. A done page the plan didn't change
- * keeps its row; every other page starts again from writing.
+ * The rows the plan's pages should have before a build runs. A done page keeps its row, even when its name, path,
+ * position or kind changed, since its file moved with it when the changes were saved; a done page the round of
+ * changes edits, and every other page, starts again from writing. `code` is each page's stored code by page id: an
+ * edited done page keeps it in `previousCode`, so a failed rebuild can put it back. A page whose rebuild didn't
+ * finish keeps the code it had before that rebuild.
  */
-export function preparedPageRows(projectId: string, rows: SitePageRow[], plan: SitePlan): NewSitePageRow[] {
+export function preparedPageRows(
+  projectId: string,
+  rows: SitePageRow[],
+  plan: SitePlan,
+  code: ReadonlyMap<string, string> = new Map(),
+): NewSitePageRow[] {
   const byId = new Map(rows.map((row) => [row.pageId, row]))
-  return pageRowsFor(projectId, plan).map((fresh, position) => {
+  return pageRowsFor(projectId, plan).map((fresh) => {
     const kept = byId.get(fresh.pageId)
-    if (!kept || !samePage(kept, plan.pages[position]) || kept.status !== "done") return fresh
-    return { ...fresh, status: kept.status, stage: kept.stage, fixRounds: kept.fixRounds, reviewNotes: kept.reviewNotes }
+    if (!kept) return fresh
+    if (kept.status === "done" && isEdited(plan, fresh.pageId)) return { ...fresh, previousCode: code.get(fresh.pageId) ?? kept.previousCode }
+    if (kept.status !== "done") return { ...fresh, previousCode: kept.previousCode }
+    return { ...fresh, status: kept.status, stage: kept.stage, fixRounds: kept.fixRounds, reviewNotes: kept.reviewNotes, previousCode: kept.previousCode }
   })
 }
 
@@ -61,28 +73,40 @@ export async function listSitePages(projectId: string): Promise<SitePageRow[]> {
   return rowsOf(projectId)
 }
 
-/** Makes the stored pages the plan's, ready for a build: see `preparedPageRows`. */
+/**
+ * Makes the stored pages the plan's, ready for a build: see `preparedPageRows`. The rows of pages the plan no longer
+ * has go. The only place rows are prepared, so saving chat changes leaves them to the build that follows.
+ */
 export async function prepareSitePages(projectId: string, plan: SitePlan): Promise<SitePageRow[]> {
   return db.transaction(async (tx) => {
     const rows = await rowsOf(projectId, tx)
-    if (pagesMatchPlan(rows, plan)) {
+    const pageById = new Map(plan.pages.map((page) => [page.id, page]))
+    const edited = rows.filter((row) => row.status === "done" && pageById.has(row.pageId) && isEdited(plan, row.pageId))
+    if (pagesMatchPlan(rows, plan) && edited.length === 0) {
       await tx
         .update(sitePages)
         .set({ status: "pending", stage: "write", fixRounds: 0 })
         .where(and(eq(sitePages.projectId, projectId), ne(sitePages.status, "done")))
     } else {
+      const fileOf = new Map(edited.map((row) => [row.pageId, pageFilePath(pageById.get(row.pageId)!)]))
+      const stored = new Map((await readSiteFiles(projectId, [...fileOf.values()], tx)).map((file) => [file.path, file.content]))
+      const code = new Map(
+        [...fileOf].flatMap(([pageId, path]) => (stored.has(path) ? [[pageId, stored.get(path)!] as const] : [])),
+      )
       await tx.delete(sitePages).where(eq(sitePages.projectId, projectId))
-      const next = preparedPageRows(projectId, rows, plan)
+      const next = preparedPageRows(projectId, rows, plan, code)
       if (next.length > 0) await tx.insert(sitePages).values(next)
     }
     return rowsOf(projectId, tx)
   })
 }
 
+type SitePageChanges = Partial<Pick<SitePageRow, "status" | "stage" | "fixRounds" | "reviewNotes" | "previousCode">>
+
 export async function setSitePage(
   projectId: string,
   pageId: string,
-  changes: Partial<Pick<SitePageRow, "status" | "stage" | "fixRounds" | "reviewNotes">>,
+  changes: SitePageChanges,
   tx?: Transaction,
 ): Promise<SitePageRow> {
   const [row] = await (tx ?? db)
@@ -98,7 +122,7 @@ export async function setSitePage(
 export async function saveSitePage(
   projectId: string,
   pageId: string,
-  changes: Partial<Pick<SitePageRow, "status" | "stage" | "fixRounds" | "reviewNotes">>,
+  changes: SitePageChanges,
   files: { put?: SiteFile[]; remove?: string[] } = {},
 ): Promise<SitePageRow> {
   return db.transaction(async (tx) => {
@@ -132,14 +156,24 @@ export function toProjectPage(row: SitePageRow, code: string | null): ProjectPag
   }
 }
 
-/** Each page for the credits ledger: its code only once it's done, so an unfinished page counts as not built. */
+/**
+ * Each page for the credits ledger: its code once it's done, so an unfinished page counts as not built. A page
+ * being rebuilt for an edit counts as built by the code it had, so it costs the edit, not a new page, and a failed
+ * one refunds only that. `contentByPath` holds the done pages' files.
+ */
+export function sitePageCosts(
+  rows: Pick<SitePageRow, "pageId" | "path" | "kind" | "status" | "previousCode">[],
+  contentByPath: ReadonlyMap<string, string>,
+): { slug: string; code: string | null }[] {
+  return rows.map((row) => ({
+    slug: row.pageId,
+    code: row.status === "done" ? (contentByPath.get(pageFilePath(row)) ?? null) : (row.previousCode ?? null),
+  }))
+}
+
 export async function sitePageCostRows(projectId: string): Promise<{ slug: string; code: string | null }[]> {
   const rows = await listSitePages(projectId)
   const done = rows.filter((row) => row.status === "done")
   const files = await readSiteFiles(projectId, done.map((row) => pageFilePath(row)))
-  const contentByPath = new Map(files.map((file) => [file.path, file.content]))
-  return rows.map((row) => ({
-    slug: row.pageId,
-    code: row.status === "done" ? (contentByPath.get(pageFilePath(row)) ?? null) : null,
-  }))
+  return sitePageCosts(rows, new Map(files.map((file) => [file.path, file.content])))
 }

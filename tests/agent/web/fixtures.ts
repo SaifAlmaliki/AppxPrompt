@@ -80,6 +80,7 @@ export function rowsFrom(plan: SitePlan, projectId = "p1"): SitePageRow[] {
     stage: "write",
     fixRounds: 0,
     reviewNotes: null,
+    previousCode: null,
     updatedAt: new Date(0),
   }))
 }

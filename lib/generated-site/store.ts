@@ -24,8 +24,8 @@ export class StampedSiteFileError extends Error {
   }
 }
 
-export async function listSiteFiles(projectId: string): Promise<SiteFile[]> {
-  return db
+export async function listSiteFiles(projectId: string, tx?: Transaction): Promise<SiteFile[]> {
+  return (tx ?? db)
     .select({ path: siteFiles.path, content: siteFiles.content })
     .from(siteFiles)
     .where(eq(siteFiles.projectId, projectId))
@@ -33,9 +33,9 @@ export async function listSiteFiles(projectId: string): Promise<SiteFile[]> {
 }
 
 /** The stored files among `paths`. A path with no file is left out. */
-export async function readSiteFiles(projectId: string, paths: string[]): Promise<SiteFile[]> {
+export async function readSiteFiles(projectId: string, paths: string[], tx?: Transaction): Promise<SiteFile[]> {
   if (paths.length === 0) return []
-  return db
+  return (tx ?? db)
     .select({ path: siteFiles.path, content: siteFiles.content })
     .from(siteFiles)
     .where(and(eq(siteFiles.projectId, projectId), inArray(siteFiles.path, paths)))

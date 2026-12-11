@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 
 vi.mock("@/db", async () => ({ ...(await vi.importActual<object>("@/db/schema")), db: {} }))
 
-import { pageRowsFor, pagesMatchPlan, preparedPageRows, toProjectPage } from "@/lib/agent/web/pages-store"
+import { pageRowsFor, pagesMatchPlan, preparedPageRows, sitePageCosts, toProjectPage } from "@/lib/agent/web/pages-store"
 import { mobilePlanOf } from "@/lib/projects"
 import { siteComponentPath, siteComponentStreamId } from "@/lib/site-protocol"
 import { MOBILE_PLAN } from "../../mobile-guard/fixtures"
@@ -33,7 +33,7 @@ describe("site pages", () => {
     expect(pagesMatchPlan(rowsFrom(plan), { ...plan, pages: plan.pages.map((p) => (p.id === "home" ? { ...p, name: "Start" } : p)) })).toBe(false)
   })
 
-  it("keeps done pages that didn't change and sends every other page back to the start", () => {
+  it("keeps done pages, even moved or renamed ones, and sends every other page back to the start", () => {
     const plan = sitePlanFixture()
     const [home, services, admin] = rowsFrom(plan)
     const rows = [
@@ -41,11 +41,65 @@ describe("site pages", () => {
       { ...services, status: "done" as const, stage: "done" as const },
       { ...admin, status: "failed" as const, stage: "check" as const, fixRounds: 2 },
     ]
-    const changed = { ...plan, pages: plan.pages.map((p) => (p.id === "services" ? { ...p, path: "/what-we-do" } : p)) }
-    expect(preparedPageRows("p1", rows, changed).map((r) => [r.pageId, r.path, r.position, r.status, r.stage, r.fixRounds, r.reviewNotes])).toEqual([
-      ["home", "/", 0, "done", "done", 0, "Tightened the hero"],
-      ["services", "/what-we-do", 1, "pending", "write", 0, null],
-      ["admin", "/admin", 2, "pending", "write", 0, null],
+    // The page's file moved with it when the changes were saved, so it isn't rebuilt.
+    const changed = {
+      ...plan,
+      pages: plan.pages.map((p) => (p.id === "services" ? { ...p, path: "/what-we-do", name: "What we do", kind: "app" as const } : p)),
+    }
+    expect(
+      preparedPageRows("p1", rows, changed).map((r) => [r.pageId, r.name, r.path, r.kind, r.position, r.status, r.stage, r.fixRounds, r.reviewNotes]),
+    ).toEqual([
+      ["home", "Home", "/", "marketing", 0, "done", "done", 0, "Tightened the hero"],
+      ["services", "What we do", "/what-we-do", "app", 1, "done", "done", 0, null],
+      ["admin", "Admin", "/admin", "admin", 2, "pending", "write", 0, null],
+    ])
+  })
+
+  it("sends an edited done page back to writing and keeps its code to restore, and a new page starts pending", () => {
+    const plan = sitePlanFixture()
+    const rows = rowsFrom(plan).map((r) => ({ ...r, status: "done" as const, stage: "done" as const, reviewNotes: "Fixed contrast" }))
+    const faq = { ...plan.pages[1], id: "faq", name: "FAQ", path: "/faq" }
+    const changed = {
+      ...plan,
+      pages: [...plan.pages, faq],
+      pendingChanges: { edits: { services: "Add the prices" }, added: ["FAQ"], updated: ["Treatments"], removed: [] },
+    }
+    const code = new Map([["services", "export default function Services() {}"]])
+    expect(preparedPageRows("p1", rows, changed, code).map((r) => [r.pageId, r.status, r.stage, r.reviewNotes, r.previousCode ?? null])).toEqual([
+      ["home", "done", "done", "Fixed contrast", null],
+      ["services", "pending", "write", null, "export default function Services() {}"],
+      ["admin", "done", "done", "Fixed contrast", null],
+      ["faq", "pending", "write", null, null],
+    ])
+  })
+
+  it("keeps the code an edited page had before a rebuild that didn't finish, when it's prepared again", () => {
+    const plan = sitePlanFixture()
+    const rows = rowsFrom(plan).map((r) =>
+      r.pageId === "services" ? { ...r, status: "failed" as const, stage: "check" as const, previousCode: "the old services" } : { ...r, status: "done" as const, stage: "done" as const },
+    )
+    const changed = { ...plan, pendingChanges: { edits: { services: "Add the prices" }, added: [], updated: ["Treatments"], removed: [] } }
+    const code = new Map([["services", "half of the new services"]])
+    const services = preparedPageRows("p1", rows, changed, code).find((r) => r.pageId === "services")!
+    expect([services.status, services.stage, services.previousCode]).toEqual(["pending", "write", "the old services"])
+  })
+
+  it("counts an edited page that has code to restore as built, so it's charged and refunded as an edit", () => {
+    const plan = sitePlanFixture()
+    const [home, services, admin] = rowsFrom(plan)
+    const rows = [
+      { ...home, status: "done" as const },
+      { ...services, status: "failed" as const, previousCode: "the old services" },
+      { ...admin, status: "pending" as const },
+    ]
+    const content = new Map([
+      ["app/(marketing)/page.tsx", "home code"],
+      ["app/(marketing)/services/page.tsx", "half-written services"],
+    ])
+    expect(sitePageCosts(rows, content)).toEqual([
+      { slug: "home", code: "home code" },
+      { slug: "services", code: "the old services" },
+      { slug: "admin", code: null },
     ])
   })
 
