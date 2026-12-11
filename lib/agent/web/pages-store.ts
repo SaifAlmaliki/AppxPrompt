@@ -3,13 +3,42 @@
 
 import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm"
 
-import { db, sitePages } from "@/db"
-import { type SitePendingUpdate, updateSitePendingChanges } from "@/lib/agent/web/site-plan"
+import { db, projects, sitePages } from "@/db"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { deleteSiteFiles, putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
-import { pageFilePath, type PlannedPage, type ProjectPage, type SiteComponent, type SitePendingChanges, type SitePlan } from "@/lib/site-protocol"
+import {
+  isSitePlan,
+  pageFilePath,
+  type PlannedPage,
+  type ProjectPage,
+  type SiteComponent,
+  type SitePendingChanges,
+  type SitePlan,
+} from "@/lib/site-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+/** What a build step does to the plan's round of changes. Returning undefined ends the round. */
+export type SitePendingUpdate = (pending: SitePendingChanges | undefined) => SitePendingChanges | undefined
+
+/**
+ * Changes the saved plan's round of changes with `update`, and sets `extra` top-level values, in `tx`. The plan is
+ * read and locked first, so one entry changes without losing another written meanwhile. Here rather than beside
+ * mergeSitePlan, so the credits ledger, which reads the pages, doesn't load the plan's rules.
+ */
+async function updateSitePendingChanges(projectId: string, update: SitePendingUpdate, tx: Transaction, extra: Partial<SitePlan> = {}): Promise<SitePlan> {
+  const [project] = await tx
+    .select({ plan: projects.plan })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.platform, "web")))
+    .for("update")
+  if (!project || !isSitePlan(project.plan)) throw new Error("Only a website's plan can be merged as a site plan.")
+  const { pendingChanges, ...rest } = project.plan
+  const next = update(pendingChanges ?? undefined)
+  const plan: SitePlan = { ...rest, ...extra, ...(next ? { pendingChanges: next } : {}) }
+  await tx.update(projects).set({ plan }).where(eq(projects.id, projectId))
+  return plan
+}
 
 export type SitePageRow = typeof sitePages.$inferSelect
 type NewSitePageRow = typeof sitePages.$inferInsert

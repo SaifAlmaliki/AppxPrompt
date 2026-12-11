@@ -21,11 +21,12 @@ import {
   saveSiteComponent,
   saveSitePage,
   type SitePageRow,
+  type SitePendingUpdate,
   setSitePage,
   toProjectPage,
 } from "@/lib/agent/web/pages-store"
 import { agentWrittenPaths, filesInOutput, nextGateStep, runGateStep } from "@/lib/agent/web/quality-gate"
-import { mergeSitePlan, type SitePendingUpdate } from "@/lib/agent/web/site-plan"
+import { mergeSitePlan } from "@/lib/agent/web/site-plan"
 import { siteBuildSummary, siteChangesSummary } from "@/lib/agent/web/summary"
 import { siteFileKind } from "@/lib/agent/web/validate-site-file"
 import {
