@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
-import { adminPathFor, siteAdminUrl } from "@/lib/site-sandbox/admin-link"
-import { siteOwnerSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
+import { adminPathFor, siteAdminUrl, siteLiveAdminUrl } from "@/lib/site-sandbox/admin-link"
+import { createSiteOwnerToken, siteOwnerSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 import type { SitePlan } from "@/lib/site-protocol"
 import { safeReturnPath, verifyPreviewToken } from "@/site-template/appx/preview-auth"
 
@@ -107,6 +107,36 @@ describe("siteAdminUrl", () => {
     const expired = await siteOwnerRoute().GET(new Request(stale))
     expect(expired.status).toBe(401)
     expect(expired.headers.get("set-cookie")).toBeNull()
+  })
+})
+
+describe("siteLiveAdminUrl", () => {
+  const LIVE = "https://physio-clinic-x7k2.appxprompt.com"
+  const live = (adminPath = "/admin") => new URL(siteLiveAdminUrl({ projectId: A, userId: 7, adminPath, liveUrl: LIVE, now: NOW }))
+
+  it("goes straight to the live site's owner route, with no preview gate", () => {
+    const url = live("/admin/bookings")
+    expect(url.origin + url.pathname).toBe(`${LIVE}/api/appx/owner`)
+    expect(url.searchParams.get("to")).toBe("/admin/bookings")
+    expect(url.href).toBe(`${LIVE}/api/appx/owner?t=${createSiteOwnerToken(A, 7, "live", NOW)}&to=${encodeURIComponent("/admin/bookings")}`)
+  })
+
+  it("signs the owner link with the live site's owner secret, never the preview's", async () => {
+    const t = live().searchParams.get("t")!
+    const o = siteOwner()
+    expect(await o.verifySiteToken(t, A, siteOwnerSecret(A, "live"), NOW_S, "owner-link")).toBe(true)
+    expect(await o.verifySiteToken(t, A, siteOwnerSecret(A, "preview"), NOW_S, "owner-link")).toBe(false)
+    expect(await o.verifySiteToken(t, A, siteOwnerSecret(A, "live"), NOW_S + 300, "owner-link")).toBe(false)
+  })
+
+  it("signs the owner in on the live site's owner route, and the preview's refuses it", async () => {
+    env = { APPX_PROJECT_ID: A, APPX_OWNER_SECRET: siteOwnerSecret(A, "live") }
+    const response = await siteOwnerRoute().GET(new Request(live()))
+    expect(response.status).toBe(303)
+    expect(response.headers.get("location")).toBe("/admin")
+
+    env = { APPX_PROJECT_ID: A, APPX_OWNER_SECRET: siteOwnerSecret(A, "preview") }
+    expect((await siteOwnerRoute().GET(new Request(live()))).status).toBe(401)
   })
 })
 

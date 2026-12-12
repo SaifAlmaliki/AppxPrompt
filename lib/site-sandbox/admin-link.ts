@@ -16,6 +16,15 @@ export function siteAdminUrl(input: { projectId: string; userId: number; adminPa
   return sitePreviewEnterUrl(previewDomain, createSitePreviewToken(projectId, userId, now), owner)
 }
 
+/**
+ * A link into the published site that signs its owner in to the admin: straight to its `/api/appx/owner`, with a
+ * five-minute owner link signed for the live site. The live site has no preview gate.
+ */
+export function siteLiveAdminUrl(input: { projectId: string; userId: number; adminPath: string; liveUrl: string; now?: number }): string {
+  const { projectId, userId, adminPath, liveUrl, now = Date.now() } = input
+  return `${liveUrl}/api/appx/owner?t=${createSiteOwnerToken(projectId, userId, "live", now)}&to=${encodeURIComponent(adminPath)}`
+}
+
 /** The plan's admin page: "/admin" when it has one, else its first owner page without a `[param]`, else "/admin". */
 export function adminPathFor(plan: Pick<SitePlan, "pages">): string {
   const pages = Array.isArray(plan.pages) ? plan.pages : []

@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server"
 
 import { errorResponse } from "@/lib/i18n/server"
+import { dbSitePublishStore } from "@/lib/publish/site/store"
 import { sandboxAllowedFor } from "@/lib/sandbox/allowed"
 import type { SitePlan } from "@/lib/site-protocol"
-import { adminPathFor, siteAdminUrl } from "@/lib/site-sandbox/admin-link"
+import { adminPathFor, siteAdminUrl, siteLiveAdminUrl } from "@/lib/site-sandbox/admin-link"
 import { dbSiteSandboxStore } from "@/lib/site-sandbox/state"
 import { requireSiteOwner } from "@/lib/web-projects/guard"
 
@@ -23,8 +24,9 @@ async function targetOf(request: Request): Promise<Target | null> {
 }
 
 /**
- * A link that signs the owner in to their website's admin, for the workspace's Open admin. It never starts a VM: the
- * preview has to be running already. The answer holds tokens, so it is never cached.
+ * A link that signs the owner in to their website's admin, for the workspace's Open admin: in the preview, which has
+ * to be running already (it never starts a VM), or on the published site. The answer holds tokens, so it is never
+ * cached.
  */
 export async function POST(request: Request, { params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await params
@@ -35,16 +37,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
 
   const target = await targetOf(request)
   if (!target) return errorResponse("invalidRequest", 400)
-  // Each 409 names its reason, as the site's other routes do, so the workspace can say which.
-  if (target === "live") return errorResponse("siteNotPublished", 409, { reason: "siteNotPublished" })
-
   const now = Date.now()
+  const adminPath = adminPathFor((project.plan ?? {}) as Pick<SitePlan, "pages">)
+  // Each 409 names its reason, as the site's other routes do, so the workspace can say which.
+  if (target === "live") {
+    // A publish running over a live site leaves the last one online, so only a site never live, or taken down, has none.
+    const site = await dbSitePublishStore.get(project.id)
+    if (!site?.liveUrl || site.status === "suspended") return errorResponse("siteNotPublished", 409, { reason: "siteNotPublished" })
+    const url = siteLiveAdminUrl({ projectId: project.id, userId: user.id, adminPath, liveUrl: site.liveUrl, now })
+    return NextResponse.json({ url }, { headers: { "cache-control": "no-store" } })
+  }
+
   const sandbox = await dbSiteSandboxStore.get(project.id)
   if (!sandbox?.domain || !sandbox.deadlineAt || sandbox.deadlineAt.getTime() <= now) {
     return errorResponse("sitePreviewNotRunning", 409, { reason: "sitePreviewNotRunning" })
   }
 
-  const adminPath = adminPathFor((project.plan ?? {}) as Pick<SitePlan, "pages">)
   const url = siteAdminUrl({ projectId: project.id, userId: user.id, adminPath, previewDomain: sandbox.domain, now })
   return NextResponse.json({ url }, { headers: { "cache-control": "no-store" } })
 }

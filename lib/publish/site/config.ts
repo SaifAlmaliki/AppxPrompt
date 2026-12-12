@@ -62,6 +62,11 @@ export function appOriginReady(env: Env = process.env): boolean {
   return url.protocol === "https:" && !LOOPBACK_HOST.test(url.hostname)
 }
 
+/** Whether a publish may start: what `start` checks and the publish panel shows, so the two can't disagree. */
+export function sitePublishOpen(env: Env = process.env, now = Date.now()): boolean {
+  return sitePublishingAvailable(env, now) && appOriginReady(env)
+}
+
 export function siteProjectName(projectId: string): string {
   return `site-${projectId}`
 }

@@ -18,7 +18,7 @@ import { isWebPlatform } from "@/lib/projects"
 import { PublishBlockedError } from "@/lib/publish/builds"
 import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
 import { isPublishedPath, publishedBinaryFiles, publishFiles } from "@/lib/publish/site/bundle"
-import { appOriginReady, siteHost, siteProjectName, sitePublishingAvailable, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
+import { siteHost, siteProjectName, sitePublishOpen, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
 import { envRequirements, publishedSiteCredentials, scrubSecrets, siteEnvVars, type SiteEnvContext } from "@/lib/publish/site/env"
 import { normalizeSiteName, randomSuffix, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
 import { reconcileSiteDomains } from "@/lib/publish/site/reconcile"
@@ -67,7 +67,7 @@ export type SitePublishDeps = {
   store: SitePublishStore
   /** The sites team, or null when this server has none (`sitesConfig()`). */
   sites(): SiteSites | null
-  /** `sitePublishingAvailable() && appOriginReady()`. */
+  /** `sitePublishOpen()`: `sitePublishingAvailable() && appOriginReady()`. */
   publishingAvailable(): boolean
   /** The project as saved now: each stage reads its plan and owner again. */
   loadProject(projectId: string): Promise<Project | null>
@@ -664,7 +664,7 @@ export function productionSiteDeps(): SitePublishDeps {
       if (sites?.key !== key) sites = { key, value: { config, vercel: createVercelSites(config) } }
       return sites.value
     },
-    publishingAvailable: () => sitePublishingAvailable() && appOriginReady(),
+    publishingAvailable: () => sitePublishOpen(),
     async loadProject(projectId) {
       const [project] = await db.select().from(projects).where(eq(projects.id, projectId))
       return project && isWebPlatform(project.platform) ? project : null

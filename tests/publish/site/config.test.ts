@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { appOriginReady, siteHost, siteProjectName, sitePublishingAvailable, sitesConfig } from "@/lib/publish/site/config"
+import { appOriginReady, siteHost, siteProjectName, sitePublishingAvailable, sitePublishOpen, sitesConfig } from "@/lib/publish/site/config"
 
 const BASE = { SITES_VERCEL_TOKEN: "t", SITES_VERCEL_TEAM_ID: "team", SITES_HOLDING_PROJECT: "prj_h" }
 const NOW = Date.parse("2026-12-12T00:00:00Z")
@@ -108,6 +108,18 @@ describe("appOriginReady", () => {
     expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "https://127.0.0.1" })).toBe(false)
     expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "https://app.localhost" })).toBe(false)
     expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "not a url" })).toBe(false)
+  })
+})
+
+describe("sitePublishOpen", () => {
+  const ready = { ...BASE, CLOUDHIKE_ENCRYPTION_KEY: "key", NEXT_PUBLIC_APP_URL: "https://appxprompt.com" }
+
+  it("needs publishing available and AppxPrompt's public address", () => {
+    vi.stubEnv("NODE_ENV", "production")
+    expect(sitePublishOpen(ready, NOW)).toBe(true)
+    expect(sitePublishOpen({ ...ready, NEXT_PUBLIC_APP_URL: "http://localhost:3000" }, NOW)).toBe(false)
+    expect(sitePublishOpen({ ...ready, CLOUDHIKE_ENCRYPTION_KEY: "" }, NOW)).toBe(false)
+    expect(sitePublishOpen({ ...ready, SESSION_COOKIE_LEGACY_UNTIL: "2026-12-20T00:00:00Z" }, NOW)).toBe(false)
   })
 })
 

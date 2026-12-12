@@ -36,6 +36,9 @@ const SITE_OWNER_ROUTES = [
   "app/api/projects/[projectId]/site-files/route.ts",
   "app/api/projects/[projectId]/site-theme/route.ts",
   "app/api/projects/[projectId]/site-admin-link/route.ts",
+  "app/api/projects/[projectId]/publish/site/route.ts",
+  "app/api/projects/[projectId]/publish/site/name/route.ts",
+  "app/api/projects/[projectId]/publish/site/badge/route.ts",
 ]
 
 describe("mobileOnly", () => {

@@ -2101,7 +2101,8 @@
     "sitePublishStartFailed": "Publishing couldn't start. Try again.",
     "sitePublishNeverReached": "Publishing stopped before it finished. Try again.",
     "sitePublishCancelled": "Publishing was cancelled. Try again.",
-    "siteBadgeLocked": "Removing the badge is part of Pro."
+    "siteBadgeLocked": "Removing the badge is part of Pro.",
+    "siteCheckFailed": "Couldn't check on your site. Try again."
   },
   "status": {
     "readingMessage": "Reading your message…",
