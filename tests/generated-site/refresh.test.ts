@@ -74,6 +74,20 @@ describe("refreshGeneratedSiteFiles", () => {
     expect(mocks.sync).toHaveBeenCalledWith(PROJECT, files)
   })
 
+  it("repairs files left from an older plan, as it compares against what's stored", async () => {
+    mocks.project = { platform: "web", plan: plan() }
+    await refreshGeneratedSiteFiles(PROJECT)
+    // A plan saved after that read: the stored files are the older plan's.
+    const newer = plan({ design: { direction: "calm-clinical", themeId: "sea-glass", mode: "light" } })
+    mocks.project = { platform: "web", plan: newer }
+    mocks.put.mockClear()
+    const files = await refreshGeneratedSiteFiles(PROJECT)
+    expect(files.length).toBeGreaterThan(0)
+    for (const file of generatedSiteFiles(newer)) expect(mocks.stored.get(file.path), file.path).toBe(file.content)
+    const older = new Map(generatedSiteFiles(plan()).map((file) => [file.path, file.content]))
+    expect(files.every((file) => older.get(file.path) !== file.content)).toBe(true)
+  })
+
   it("writes nothing when the stored files are already the plan's", async () => {
     for (const file of generatedSiteFiles(plan({ backend: BACKEND }))) mocks.stored.set(file.path, file.content)
     expect(await refreshGeneratedSiteFiles(PROJECT)).toEqual([])

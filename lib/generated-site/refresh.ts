@@ -35,6 +35,8 @@ export async function changedGeneratedSiteFiles(projectId: string, plan: SitePla
 export async function refreshGeneratedSiteFiles(projectId: string): Promise<SiteFile[]> {
   const [project] = await db.select({ platform: projects.platform, plan: projects.plan }).from(projects).where(eq(projects.id, projectId))
   if (!project || !isWebPlatform(project.platform) || !isSitePlan(project.plan)) return []
+  // Not one transaction: a plan saved between this read and the write below can leave a file from the older plan.
+  // The next save that compares against the stored files, such as a theme switch or a change, repairs it.
   const files = await changedGeneratedSiteFiles(projectId, project.plan)
   if (files.length === 0) return []
   await putSiteFiles(projectId, files)
