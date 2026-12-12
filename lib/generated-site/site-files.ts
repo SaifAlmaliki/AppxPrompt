@@ -9,6 +9,7 @@ import { siteFontsFile } from "@/lib/generated-site/generate/fonts"
 import { SITE_HTTP_FILE, siteEnvFile, siteHostsFile } from "@/lib/generated-site/generate/server"
 import { siteConfigFile, siteShellFiles } from "@/lib/generated-site/generate/shell"
 import { siteGlobalsCss } from "@/lib/generated-site/generate/tokens"
+import { siteOwnerFiles } from "@/lib/generated-site/owner-files"
 import { siteServerFiles } from "@/lib/generated-site/server-files"
 import type { SitePlan } from "@/lib/site-protocol"
 
@@ -27,13 +28,15 @@ const FIXED_PATHS = [
   "lib/types.ts",
   "server/data.ts",
   "server/http.ts",
+  "server/owner.ts",
 ] as const
 
 const ROUTE_GROUP_FILES = ["(marketing)", "(app)", "(admin)"].flatMap((group) =>
   ["layout", "loading", "error", "not-found"].map((name) => `app/${group}/${name}.tsx`),
 )
 
-const UNFORMATTED_FOLDERS = ["lib/backend/", "lib/schemas/"] as const
+/** app/api/appx/ holds the site's own routes: the owner route and the admin's data routes. */
+const UNFORMATTED_FOLDERS = ["lib/backend/", "lib/schemas/", "app/api/appx/"] as const
 
 /** Generated as Biome formats it, in every locale, so Biome may run on it without changing it. */
 const FORMATTED_FOLDERS = ["components/appx/"] as const
@@ -73,6 +76,7 @@ export function generatedSiteFiles(plan: SitePlan): SiteFile[] {
     { path: "lib/env.ts", content: siteEnvFile() },
     { path: "server/http.ts", content: SITE_HTTP_FILE },
     ...siteServerFiles({ ...normalized, collections }),
+    ...siteOwnerFiles(normalized),
     { path: "lib/site-hosts.json", content: siteHostsFile(plan.backend) },
     ...siteShellFiles(normalized),
   ].sort(byPath)

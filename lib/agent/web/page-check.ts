@@ -133,10 +133,12 @@ function logSize(result: { exitCode: number; stdout: string }): number {
  */
 export function createPageChecker(
   runner: Pick<SiteRunner, "request" | "exec">,
-  secrets: (projectId: string) => string[],
+  secrets: (projectId: string) => Promise<string[]>,
 ): (projectId: string, path: string, files: string[]) => Promise<PageCheck> {
   return async (projectId, path, files) => {
     const sizeOf = async () => logSize(await runner.exec(projectId, "wc", ["-c", DEV_LOG], EXEC_TIMEOUT_MS))
+    // Loaded before the request, so nothing it prints is ever cleaned without them.
+    const redacted = await secrets(projectId)
     try {
       const before = await sizeOf()
       const response = await runner.request(projectId, path)
@@ -146,7 +148,7 @@ export function createPageChecker(
       const tail = await runner.exec(projectId, "tail", ["-c", `+${from}`, DEV_LOG], EXEC_TIMEOUT_MS)
       // Redacted before pageCheckProblem shortens them, so no part of a secret is left at a cut. The body can quote
       // an error message.
-      const redact = (text: string) => cleanSiteOutput(text, projectId, secrets(projectId), Number.POSITIVE_INFINITY)
+      const redact = (text: string) => cleanSiteOutput(text, projectId, redacted, Number.POSITIVE_INFINITY)
       const devOutput = redact(tail.exitCode === 0 ? tail.stdout : "")
       const problem = pageCheckProblem({ status: response.status, body: redact(response.body) }, devOutput, files)
       return problem === null ? { ok: true } : { ok: false, problem }

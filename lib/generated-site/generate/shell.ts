@@ -5,6 +5,7 @@
 import { SITE_UI_COPY } from "@/lib/generated-site/copy"
 import { DIRECTION_SHELL, normalizeSiteDesign, resolveSiteTheme, type SiteTheme } from "@/lib/generated-site/directions"
 import type { SiteFile } from "@/lib/generated-site/files"
+import { SITE_BACKEND_COPY } from "@/lib/generated-site/generate/backend"
 import {
   type PlannedPage,
   SITE_PAGE_PATH,
@@ -252,17 +253,28 @@ export default function ${name}({ children }: Readonly<{ children: ReactNode }>)
 `
 }
 
-const ADMIN_LAYOUT = `import type { Metadata } from "next";
+function adminLayout(shell: Shell): string {
+  const copy = SITE_BACKEND_COPY[shell.locale]
+  return `import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { siteConfig } from "@/lib/site-config";
+import { isOwnerSession } from "@/server/owner";
+
+// This gate is presentation only: a page under app/(admin)/ still renders for whoever asks, so admin pages never
+// read data themselves. Their data comes from the routes under app/api/appx/, and each of those checks
+// requireOwner, which is what keeps it private.
+
+const OWNER_ONLY_TITLE = ${literal(copy.ownerOnlyTitle)};
+const OWNER_ONLY_BODY = ${literal(copy.ownerOnlyBody)};
 
 export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function AdminLayout({ children }: Readonly<{ children: ReactNode }>) {
+export default async function AdminLayout({ children }: Readonly<{ children: ReactNode }>) {
+  const owner = await isOwnerSession();
   return (
     <>
       <header className="border-border border-b bg-surface">
@@ -273,11 +285,21 @@ export default function AdminLayout({ children }: Readonly<{ children: ReactNode
           <span className="text-muted-foreground text-sm">{siteConfig.ui.admin}</span>
         </div>
       </header>
-      ${MAIN}
+      <main id="main" tabIndex={-1} className="flex-1 outline-none">
+        {owner ? (
+          children
+        ) : (
+          <section className="mx-auto flex max-w-md flex-col gap-3 px-4 py-16 text-center">
+            <h1 className="font-display text-foreground text-title">{OWNER_ONLY_TITLE}</h1>
+            <p className="text-muted-foreground">{OWNER_ONLY_BODY}</p>
+          </section>
+        )}
+      </main>
     </>
   );
 }
 `
+}
 
 const LOADING_BODY: Record<"marketing" | "app" | "admin", string> = {
   marketing: `<div className="flex flex-col gap-4">
@@ -581,7 +603,7 @@ export function siteShellFiles(plan: SitePlan): SiteFile[] {
     { path: "app/not-found.tsx", content: rootNotFound(shell) },
     { path: "app/(marketing)/layout.tsx", content: siteLayout(shell, "MarketingLayout") },
     { path: "app/(app)/layout.tsx", content: siteLayout(shell, "AppLayout") },
-    { path: "app/(admin)/layout.tsx", content: ADMIN_LAYOUT },
+    { path: "app/(admin)/layout.tsx", content: adminLayout(shell) },
     ...groups.flatMap(({ kind, group }) => [
       { path: `app/${group}/loading.tsx`, content: loadingFile(kind) },
       { path: `app/${group}/error.tsx`, content: ERROR_FILE },

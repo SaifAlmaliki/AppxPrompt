@@ -108,12 +108,14 @@ export type GateDeps = {
   /** Saves a formatted file only while it's still `previous`; false when it changed since. */
   replace(projectId: string, path: string, previous: string, content: string): Promise<boolean>
   /** Values to redact from what the step prints. */
-  secrets(projectId: string): string[]
+  secrets(projectId: string): Promise<string[]>
 }
 
 export function createGateStep(deps: GateDeps): (projectId: string, step: GateStep, opts: GateOptions) => Promise<GateResult> {
   return async (projectId, step, opts) => {
-    const clean = (text: string, max = 4000) => cleanSiteOutput(text, projectId, deps.secrets(projectId), max)
+    // Loaded before anything runs, so no output is ever cleaned without them.
+    const secrets = await deps.secrets(projectId)
+    const clean = (text: string, max = 4000) => cleanSiteOutput(text, projectId, secrets, max)
     const printed = (result: SiteExecResult) => [result.stdout, result.stderr].filter((text) => text.trim() !== "").join("\n")
     const exec = (cmd: SiteExecCommand, args: string[], timeoutMs: number) => deps.runner.exec(projectId, cmd, args, timeoutMs)
 

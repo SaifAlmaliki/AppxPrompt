@@ -33,6 +33,34 @@ export function createSitePreviewToken(
   return `${payload}.${sign(sitePreviewSecret(projectId), payload)}`
 }
 
+export const SITE_OWNER_TOKEN_TTL_SECONDS = 300
+
+/** Which copy of the site an owner secret is for. The preview VM runs model-written code, so it never gets "live"'s. */
+export type SiteOwnerTarget = "preview" | "live"
+
+const OWNER_TARGETS: readonly SiteOwnerTarget[] = ["preview", "live"]
+
+/** The secret a project's site proves its owner with (its `APPX_OWNER_SECRET`), one for the preview and one live. */
+export function siteOwnerSecret(projectId: string, target: SiteOwnerTarget) {
+  if (!OWNER_TARGETS.includes(target)) throw new TypeError("An owner secret is for the preview or the live site")
+  return sign(key(), `site-owner:${target}:${projectId}`)
+}
+
+/**
+ * A short-lived link token the site's `/api/appx/owner` route turns into an owner session; verified there by the
+ * generated server/owner.ts with the purpose "owner-link".
+ */
+export function createSiteOwnerToken(
+  projectId: string,
+  userId: number,
+  target: SiteOwnerTarget,
+  now = Date.now(),
+  ttl = SITE_OWNER_TOKEN_TTL_SECONDS,
+) {
+  const payload = `${projectId}.${userId}.${Math.floor(now / 1000) + ttl}`
+  return `${payload}.${sign(siteOwnerSecret(projectId, target), `owner-link:${payload}`)}`
+}
+
 export function sitePreviewEnterUrl(domain: string, token: string, to = "/") {
   return `${domain}/appx-enter?t=${token}&to=${encodeURIComponent(to)}`
 }

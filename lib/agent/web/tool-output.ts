@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util"
 
 import { unstampText } from "@/lib/generated-site/stamp-marks"
 import { redactKeys } from "@/lib/services/key-patterns"
+import { siteRuntimeSecrets } from "@/lib/site-sandbox/secrets"
 import { siteInternalSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 
 /** Shorter values could match ordinary text. */
@@ -50,7 +51,13 @@ export function filesInOutput(output: string, paths: string[]): string[] {
   return paths.filter((path) => new RegExp(`${PATH_PREFIX}${escapeRegExp(path)}${PATH_END}`, "m").test(output))
 }
 
-/** The secrets the project's VM holds in its env, which its code could print: the internal and preview secrets. */
-export function siteOutputSecrets(projectId: string): string[] {
-  return [siteInternalSecret(projectId), sitePreviewSecret(projectId)]
+/**
+ * The secrets the project's VM holds in its env, which its code could print: the internal and preview secrets, and
+ * what siteRuntimeSecrets sends it (the preview's owner secret, and the server key when there is one). The server
+ * key matches no key pattern, so it's only redacted because it's listed here. A failed load throws, so nothing is
+ * shown unredacted.
+ */
+export async function siteOutputSecrets(projectId: string): Promise<string[]> {
+  const runtime = await siteRuntimeSecrets(projectId, "preview")
+  return [siteInternalSecret(projectId), sitePreviewSecret(projectId), ...Object.values(runtime)]
 }

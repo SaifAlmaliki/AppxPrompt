@@ -67,6 +67,7 @@ function load(sitePlan: SitePlan, path: string, siteUrl = SITE_URL) {
       "server-only": {},
       "@t3-oss/env-nextjs": { createEnv: () => ({ SITE_URL: siteUrl }) },
       zod: zodModule,
+      "@/server/owner": { isOwnerSession: async () => true },
     },
     { record: (name: string, props: Record<string, unknown>) => (recorded[name] = props) },
   )
@@ -278,8 +279,10 @@ describe("route-group layouts", () => {
     expect(recorded.footer).not.toHaveProperty("tagline")
   })
 
-  it("gives the admin area a slim bar and keeps it out of search engines", () => {
-    const { html, exports, recorded } = render(plan, "app/(admin)/layout.tsx", { children: "ADMIN" })
+  it("gives the admin area a slim bar and keeps it out of search engines", async () => {
+    const { exports, recorded } = load(plan, "app/(admin)/layout.tsx")
+    // An async server component: it checks the owner first (owner-files.test.ts covers anyone else).
+    const html = renderToStaticMarkup(await exports.default({ children: "ADMIN" }))
     expect(recorded.header).toBeUndefined()
     expect(html).toContain("Harbour Physio")
     expect(html).toContain(SITE_UI_COPY.en.admin)

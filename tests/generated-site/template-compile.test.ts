@@ -244,6 +244,9 @@ describe("generated files in the site template", () => {
         "lib/backend/index.ts",
         "server/http.ts",
         "server/data.ts",
+        "server/owner.ts",
+        "app/api/appx/owner/route.ts",
+        "app/(admin)/layout.tsx",
         "app/sitemap.ts",
         "app/layout.tsx",
         "app/not-found.tsx",
@@ -272,6 +275,8 @@ describe("generated files in the site template", () => {
     expect(await biome(dir, ["lint", "--vcs-enabled=false", "lib/backend"])).toBe("")
     // So is server/: its generated files are left out of the formatter too.
     expect(await biome(dir, ["lint", "--vcs-enabled=false", "server"])).toBe("")
+    // And the site's own routes, and the admin layout's owner gate.
+    expect(await biome(dir, ["lint", "--vcs-enabled=false", "app/api/appx", "app/(admin)/layout.tsx"])).toBe("")
   })
 
   // The sample site's pages are the first that compose the library's sections, so they check the sections' props too.

@@ -73,6 +73,7 @@ import type { z } from "zod";
 export const FAIL_STATUS = {
   bad_request: 400,
   sign_in: 401,
+  owner_required: 401,
   forbidden: 403,
   not_found: 404,
   conflict: 409,

@@ -20,6 +20,11 @@ export type SiteBackendCopy = {
   keyReused: string
   uploadsNotReady: string
   signInRequired: string
+  linkExpired: string
+  ownerOnlyTitle: string
+  ownerOnlyBody: string
+  ownerRequired: string
+  forbidden: string
 }
 
 /**
@@ -37,6 +42,11 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
     keyReused: "This request was already sent with different details. Start again.",
     uploadsNotReady: "File uploads aren't ready on this site yet.",
     signInRequired: "Sign in to continue.",
+    linkExpired: "This admin link has expired. Open the admin again from AppxPrompt.",
+    ownerOnlyTitle: "This page is for the site's owner",
+    ownerOnlyBody: "Open it from your AppxPrompt workspace with Open admin.",
+    ownerRequired: "Open the admin from AppxPrompt to continue.",
+    forbidden: "This request didn't come from this site.",
   },
   ar: {
     needsBackend: "تحتاج هذه الميزة إلى خلفية الموقع. اربطها في AppxPrompt.",
@@ -48,6 +58,11 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
     keyReused: "أُرسل هذا الطلب من قبل بتفاصيل مختلفة. ابدأ من جديد.",
     uploadsNotReady: "رفع الملفات غير متاح على هذا الموقع بعد.",
     signInRequired: "سجّل الدخول للمتابعة.",
+    linkExpired: "انتهت صلاحية رابط الإدارة. افتح لوحة الإدارة مرة أخرى من AppxPrompt.",
+    ownerOnlyTitle: "هذه الصفحة لمالك الموقع",
+    ownerOnlyBody: "افتحها من مساحة عملك في AppxPrompt عبر «فتح لوحة الإدارة».",
+    ownerRequired: "افتح لوحة الإدارة من AppxPrompt للمتابعة.",
+    forbidden: "لم يصدر هذا الطلب من هذا الموقع.",
   },
 }
 

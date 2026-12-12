@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -15,6 +16,7 @@ import {
   type GateResult,
   nextGateStep,
 } from "@/lib/agent/web/quality-gate"
+import { siteOutputSecrets } from "@/lib/agent/web/tool-output"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import type { GateStep } from "@/lib/site-protocol"
@@ -25,8 +27,18 @@ import {
   SiteFormatError,
   SiteNotRunningError,
 } from "@/lib/site-sandbox/runner"
+import { siteOwnerSecret } from "@/lib/site-sandbox/token"
 
 import { sitePlanFixture } from "./fixtures"
+
+const store = vi.hoisted(() => ({
+  loadProjectEnvironment: vi.fn(async (_projectId: string): Promise<{ env: Record<string, string>; secretNames: string[] }> => ({
+    env: {},
+    secretNames: [],
+  })),
+}))
+
+vi.mock("@/lib/services/store", () => store)
 
 const f = (path: string, content = ""): SiteFile => ({ path, content })
 const PAGE = "app/(marketing)/page.tsx"
@@ -41,6 +53,8 @@ function setup(
     handler?: Handler
     sync?: boolean
     secrets?: string[]
+    /** Replaces `secrets` with a loader, such as the real siteOutputSecrets. */
+    secretsOf?: (projectId: string) => Promise<string[]>
     /** What runner.format answers. Defaults to the files as given. */
     format?: (files: SiteFile[]) => Promise<SiteFile[] | null>
     /** Whether replacing the file finds it as the gate read it. Defaults to true. */
@@ -58,7 +72,12 @@ function setup(
   const sync = vi.fn(async (_projectId: string, _files: SiteFile[]) => opts.sync ?? true)
   const format = vi.fn(async (_projectId: string, given: SiteFile[]) => (opts.format ? opts.format(given) : given))
   const save = vi.fn(async (_projectId: string, path: string, _previous: string, _content: string) => opts.replaces?.(path) ?? true)
-  const step = createGateStep({ runner: { exec, sync, format }, files: async () => files, replace: save, secrets: () => opts.secrets ?? [] })
+  const step = createGateStep({
+    runner: { exec, sync, format },
+    files: async () => files,
+    replace: save,
+    secrets: opts.secretsOf ?? (async () => opts.secrets ?? []),
+  })
   async function runAll(build: boolean): Promise<GateResult> {
     let current = nextGateStep(null, { build })
     while (current) {
@@ -282,6 +301,29 @@ describe("the quality gate", () => {
     if (result.ok) return
     expect(result.output).not.toMatch(/\u001b|very-secret/)
     expect(gate.commands().some((command) => command.includes("tsc"))).toBe(false)
+  })
+
+  it("redacts the VM's owner secret and server key from what a step prints", async () => {
+    vi.stubEnv("CLOUDHIKE_ENCRYPTION_KEY", "test-key")
+    const serverKey = randomBytes(32).toString("base64url")
+    store.loadProjectEnvironment.mockResolvedValue({ env: { APPXPROMPT_SERVER_KEY: serverKey }, secretNames: [] })
+    try {
+      const owner = siteOwnerSecret("p1", "preview")
+      const gate = setup({
+        secretsOf: siteOutputSecrets,
+        handler: (cmd) =>
+          cmd === "node_modules/.bin/tsc" ? { exitCode: 2, stdout: `${PAGE}(1,1): error ${owner}`, stderr: `key ${serverKey}` } : undefined,
+      })
+      const result = await gate.step("p1", "types", { build: false })
+      expect(result).toEqual({ ok: false, step: "types", output: expect.stringContaining("[redacted]") })
+      if (result.ok) return
+      expect(result.output).not.toContain(owner)
+      expect(result.output).not.toContain(serverKey)
+      expect(result.output.match(/\[redacted\]/g)).toHaveLength(2)
+    } finally {
+      store.loadProjectEnvironment.mockReset()
+      vi.unstubAllEnvs()
+    }
   })
 
   it("treats a timeout as a failure of that step", async () => {

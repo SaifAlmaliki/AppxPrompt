@@ -25,6 +25,7 @@ import {
   SiteNotRunningError,
   type SiteRunner,
 } from "@/lib/site-sandbox/runner"
+import { siteRuntimeSecrets } from "@/lib/site-sandbox/secrets"
 import type { SiteSandboxState, SiteSandboxStore, SiteSessionCharge } from "@/lib/site-sandbox/state"
 import { createSitePreviewToken, siteInternalSecret, sitePreviewEnterUrl, sitePreviewSecret } from "@/lib/site-sandbox/token"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
@@ -869,8 +870,8 @@ export async function createProductionSiteRunner(): Promise<SiteRunner> {
       const [row] = await db.select({ plan: users.plan }).from(users).where(eq(users.id, userId))
       return row?.plan ?? "free"
     },
-    // Phase 5 wires siteRuntimeSecrets(projectId) in here.
-    credentials: async () => ({}),
+    // The preview's owner secret, never the live site's: this VM runs the agent's code.
+    credentials: (id) => siteRuntimeSecrets(id, "preview"),
     allowedHosts: async () => siteAllowedHosts(),
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),

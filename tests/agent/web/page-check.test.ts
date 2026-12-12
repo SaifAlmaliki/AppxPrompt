@@ -1,10 +1,25 @@
-import { describe, expect, it, vi } from "vitest"
+import { randomBytes } from "node:crypto"
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createPageChecker, DEV_ERROR_LINE, pageCheckProblem, pageRelevantFiles } from "@/lib/agent/web/page-check"
-import { cleanSiteOutput, cleanToolOutput } from "@/lib/agent/web/tool-output"
+import { cleanSiteOutput, cleanToolOutput, siteOutputSecrets } from "@/lib/agent/web/tool-output"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { type SiteExecResult, SiteNotRunningError, type SiteResponse } from "@/lib/site-sandbox/runner"
+import { siteInternalSecret, siteOwnerSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 import { DEV_LOG_PATH } from "@/site-template/appx/launch-config.mjs"
+
+// A server key as newServerKey makes them: 43 characters of base64url, which no key pattern matches.
+const SERVER_KEY = randomBytes(32).toString("base64url")
+
+const store = vi.hoisted(() => ({
+  loadProjectEnvironment: vi.fn(async (_projectId: string): Promise<{ env: Record<string, string>; secretNames: string[] }> => ({
+    env: {},
+    secretNames: [],
+  })),
+}))
+
+vi.mock("@/lib/services/store", () => store)
 
 const PAGE = "app/(marketing)/page.tsx"
 const ok = (stdout: string): SiteExecResult => ({ exitCode: 0, stdout, stderr: "" })
@@ -166,7 +181,7 @@ describe("createPageChecker", () => {
 
   it("reads only the dev output written after the request", async () => {
     const runner = fakeRunner({ sizes: ["120", "180"], tail: "" })
-    const check = createPageChecker(runner, () => [])
+    const check = createPageChecker(runner, async () => [])
     expect(await check("p1", "/", [PAGE])).toEqual({ ok: true })
     expect(runner.exec.mock.calls.map((call) => [call[1], call[2]])).toEqual([
       ["wc", ["-c", DEV_LOG_PATH]],
@@ -180,14 +195,14 @@ describe("createPageChecker", () => {
 
   it("reads the whole log when it was emptied during the request", async () => {
     const runner = fakeRunner({ sizes: ["4000000", "90"], tail: "" })
-    await createPageChecker(runner, () => [])("p1", "/", [PAGE])
+    await createPageChecker(runner, async () => [])("p1", "/", [PAGE])
     expect(runner.exec.mock.calls[2][2]).toEqual(["-c", "+1", DEV_LOG_PATH])
   })
 
   it("returns the dev error with secrets removed", async () => {
     const secret = "internal-secret-123456"
     const runner = fakeRunner({ sizes: ["0", "50"], tail: `\u001b[31m ⨯ ./app/(marketing)/page.tsx\u001b[0m\nError: ${secret}` })
-    const result = await createPageChecker(runner, () => [secret])("p1", "/", [PAGE])
+    const result = await createPageChecker(runner, async () => [secret])("p1", "/", [PAGE])
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.problem).toContain("./app/(marketing)/page.tsx")
@@ -198,7 +213,7 @@ describe("createPageChecker", () => {
   it("quotes a dev error without the VM's stamps, still naming the page's file and line", async () => {
     const stamp = ` data-af-source="${PAGE}:3:main" data-af-version="0123abcd"`
     const tail = ` ⨯ ./${PAGE}:3:61\nError: boom\n> 3 |     <main${stamp} className={x}>\n    |                                                             ^`
-    const result = await createPageChecker(fakeRunner({ sizes: ["0", "50"], tail }), () => [])("p1", "/", [PAGE])
+    const result = await createPageChecker(fakeRunner({ sizes: ["0", "50"], tail }), async () => [])("p1", "/", [PAGE])
     expect(result).toEqual({ ok: false, problem: expect.stringContaining(`./${PAGE}:3:61`) })
     if (result.ok) return
     expect(result.problem).toContain("> 3 |     <main className={x}>")
@@ -207,19 +222,19 @@ describe("createPageChecker", () => {
 
   it("doesn't count a stamp as naming a file", async () => {
     const tail = `Error: boom\n  2 | <div data-af-source="${PAGE}:2:div" data-af-version="0123abcd">`
-    expect(await createPageChecker(fakeRunner({ sizes: ["0", "50"], tail }), () => [])("p1", "/", [PAGE])).toEqual({ ok: true })
+    expect(await createPageChecker(fakeRunner({ sizes: ["0", "50"], tail }), async () => [])("p1", "/", [PAGE])).toEqual({ ok: true })
   })
 
   it("quotes a failed boundary's message without the VM's stamps", async () => {
     const body = `<!--$!--><template data-dgst="1" data-msg="bad &lt;main data-af-source=&quot;${PAGE}:3:main&quot; data-af-version=&quot;0123abcd&quot;&gt;"></template>`
-    const result = await createPageChecker(fakeRunner({ sizes: ["0", "0"], tail: "", response: response(200, body) }), () => [])("p1", "/", [PAGE])
+    const result = await createPageChecker(fakeRunner({ sizes: ["0", "0"], tail: "", response: response(200, body) }), async () => [])("p1", "/", [PAGE])
     expect(result).toEqual({ ok: false, problem: expect.stringContaining("bad <main>") })
   })
 
   it("redacts secrets from a failed boundary's message", async () => {
     const secret = "internal-secret-123456"
     const body = `<!--$!--><template data-dgst="1" data-msg="env leaked ${secret}"></template>`
-    const result = await createPageChecker(fakeRunner({ sizes: ["0", "0"], tail: "", response: response(200, body) }), () => [secret])(
+    const result = await createPageChecker(fakeRunner({ sizes: ["0", "0"], tail: "", response: response(200, body) }), async () => [secret])(
       "p1",
       "/",
       [PAGE],
@@ -228,7 +243,7 @@ describe("createPageChecker", () => {
   })
 
   it("fails a 500 even with a quiet log", async () => {
-    const result = await createPageChecker(fakeRunner({ sizes: ["5", "5"], tail: "", response: response(500, "") }), () => [])(
+    const result = await createPageChecker(fakeRunner({ sizes: ["5", "5"], tail: "", response: response(500, "") }), async () => [])(
       "p1",
       "/services",
       [PAGE],
@@ -237,7 +252,7 @@ describe("createPageChecker", () => {
   })
 
   it("reports a VM that isn't running as one to retry", async () => {
-    const result = await createPageChecker(fakeRunner({ sizes: ["5", "5"], tail: "", response: new SiteNotRunningError() }), () => [])(
+    const result = await createPageChecker(fakeRunner({ sizes: ["5", "5"], tail: "", response: new SiteNotRunningError() }), async () => [])(
       "p1",
       "/",
       [PAGE],
@@ -248,6 +263,49 @@ describe("createPageChecker", () => {
   it("treats a missing log as empty", async () => {
     const exec = vi.fn(async (): Promise<SiteExecResult> => ({ exitCode: 1, stdout: "", stderr: "No such file" }))
     const request = vi.fn(async () => response(200))
-    expect(await createPageChecker({ exec, request }, () => [])("p1", "/", [PAGE])).toEqual({ ok: true })
+    expect(await createPageChecker({ exec, request }, async () => [])("p1", "/", [PAGE])).toEqual({ ok: true })
+  })
+})
+
+describe("siteOutputSecrets", () => {
+  beforeEach(() => {
+    vi.stubEnv("CLOUDHIKE_ENCRYPTION_KEY", "test-key")
+    store.loadProjectEnvironment.mockResolvedValue({ env: { APPXPROMPT_SERVER_KEY: SERVER_KEY, OPENAI_API_KEY: "sk-x" }, secretNames: [] })
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    store.loadProjectEnvironment.mockReset()
+  })
+
+  it("lists every secret the VM holds: internal, preview, the preview's owner secret and the server key", async () => {
+    expect(await siteOutputSecrets("p1")).toEqual([siteInternalSecret("p1"), sitePreviewSecret("p1"), siteOwnerSecret("p1", "preview"), SERVER_KEY])
+    expect(cleanToolOutput(SERVER_KEY)).toBe(SERVER_KEY) // no key pattern catches it, so it has to be listed
+  })
+
+  it("leaves out a server key the project doesn't have", async () => {
+    store.loadProjectEnvironment.mockResolvedValue({ env: {}, secretNames: [] })
+    expect(await siteOutputSecrets("p1")).toEqual([siteInternalSecret("p1"), sitePreviewSecret("p1"), siteOwnerSecret("p1", "preview")])
+  })
+
+  it("throws rather than clean without them", async () => {
+    store.loadProjectEnvironment.mockRejectedValue(new Error("db down"))
+    await expect(siteOutputSecrets("p1")).rejects.toThrow("db down")
+  })
+
+  it("redacts the owner secret and the server key from the dev log and the page", async () => {
+    const owner = siteOwnerSecret("p1", "preview")
+    const tail = ` ⨯ ./${PAGE}\nError: APPX_OWNER_SECRET=${owner} APPXPROMPT_SERVER_KEY=${SERVER_KEY}`
+    const body = `<!--$!--><template data-dgst="1" data-msg="leaked ${SERVER_KEY}"></template>`
+    const runner = {
+      exec: vi.fn(async (_id: string, cmd: string): Promise<SiteExecResult> => (cmd === "wc" ? ok(`0 ${DEV_LOG_PATH}`) : ok(tail))),
+      request: vi.fn(async () => response(200, body)),
+    }
+    const result = await createPageChecker(runner, siteOutputSecrets)("p1", "/", [PAGE])
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.problem).toContain("APPX_OWNER_SECRET=[redacted]")
+    expect(result.problem).not.toContain(owner)
+    expect(result.problem).not.toContain(SERVER_KEY)
   })
 })

@@ -120,9 +120,10 @@ describe("generatedSiteFiles", () => {
     // Written as Biome formats it (template-compile.test.ts checks), so it needs no override in the template.
     expect(GENERATED_SITE_FORMAT_IGNORES).not.toContain("components/appx/**")
     expect(GENERATED_SITE_FORMAT_IGNORES.filter((g) => /^app\/\((marketing|app|admin)\)\//.test(g))).toHaveLength(12)
+    expect(GENERATED_SITE_FORMAT_IGNORES).toContain("app/api/appx/**")
+    const folders = ["lib/backend/", "lib/schemas/", "components/appx/", "app/api/appx/"]
     for (const f of files)
-      if (!f.path.startsWith("lib/backend/") && !f.path.startsWith("lib/schemas/") && !f.path.startsWith("components/appx/"))
-        expect(GENERATED_SITE_FORMAT_IGNORES, f.path).toContain(f.path)
+      if (!folders.some((folder) => f.path.startsWith(folder))) expect(GENERATED_SITE_FORMAT_IGNORES, f.path).toContain(f.path)
   })
 
   it("puts each route-group boundary in place", () => {
