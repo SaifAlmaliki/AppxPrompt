@@ -2158,6 +2158,7 @@
     "changesSummary": "All done! {what}{missed} Have a look in the preview, and tell me if you'd like anything else changed.",
     "buildStopped": "The build stopped before it finished. Say \"try again\" and I'll pick up where it left off.",
     "buildStartFailed": "Couldn't start the build. Please try again.",
+    "siteBackendLocal": "Everything visitors add is saved in this browser for now. Click Connect Backend at the top when you'd like it saved for real.",
     "siteReady": "{siteName} is ready! {count, plural, one {I built {names}. Open it in the preview and try it at phone, tablet and desktop widths.} other {I built all # pages: {names}. Open each one in the preview and try it at phone, tablet and desktop widths.}}",
     "siteFailedSome": "I built {built, number, integer} of {total, number, integer} pages. {names} didn't come out right.{refundNote} Say \"try again\" and I'll retry {count, plural, one {it} other {them}}, keeping the finished pages.",
     "siteFailedNone": "I couldn't build the pages this time.{refundNote} Say \"try again\" and I'll have another go.",

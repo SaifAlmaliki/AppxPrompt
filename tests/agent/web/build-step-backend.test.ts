@@ -186,7 +186,56 @@ describe("a finished website build's backend", () => {
     expect(h.deps.backend.setUp).not.toHaveBeenCalled()
     expect(h.events).not.toContainEqual(settingUp)
     expect(h.state.status).toBe("ready")
-    expect(h.message()).toContain(en("backendLocal"))
+    expect(h.message()).toBe(
+      `${en("siteReady", { siteName: "Harbour Physio", count: 2, names: "Home and Treatments" })} ${en("siteBackendLocal")}`,
+    )
+    // A website's data is in the visitor's browser, not on a device as an app's is.
+    expect(h.message()).not.toContain(en("backendLocal"))
+  })
+
+  it("says a website's local data is in the browser, in Arabic too", async () => {
+    const h = harness({ linked: false, chatLanguage: "ar" })
+    await h.step()
+    expect(h.message()).toContain(ar("siteBackendLocal"))
+    expect(h.message()).not.toContain(ar("backendLocal"))
+  })
+
+  describe("a brochure site with no collections", () => {
+    const brochure = { collections: [] }
+    const ready = en("siteReady", { siteName: "Harbour Physio", count: 2, names: "Home and Treatments" })
+
+    it("gets no backend sentence without CloudHike", async () => {
+      const h = harness({ linked: false, plan: brochure })
+      expect(await h.step()).toBe(false)
+      expect(h.message()).toBe(ready)
+    })
+
+    it("gets no backend sentence with a backend in its plan", async () => {
+      const h = harness({ linked: false, plan: { ...brochure, backend: BACKEND } })
+      await h.step()
+      expect(h.message()).toBe(ready)
+    })
+
+    it("gets no backend sentence after its setup, whether it worked or not", async () => {
+      for (const result of [{ ok: true }, { ok: false, message: "CloudHike is busy." }]) {
+        const h = harness({ linked: true, plan: brochure })
+        h.deps.backend.setUp.mockResolvedValueOnce(result as never)
+        expect(await h.step()).toBe(true)
+        expect(await h.step()).toBe(false)
+        expect(h.state.status).toBe("ready")
+        expect(h.message()).toBe(ready)
+      }
+    })
+
+    it("gets no backend sentence after a round of changes", async () => {
+      const h = harness({
+        linked: true,
+        plan: { ...brochure, pendingChanges: { edits: {}, built: { services: "Add prices" }, added: [], updated: ["Treatments"], removed: [] } },
+      })
+      await h.step()
+      await h.step()
+      expect(h.message()).not.toContain(en("backendSynced"))
+    })
   })
 
   it("says the data is in CloudHike when the plan has a backend the account no longer links", async () => {

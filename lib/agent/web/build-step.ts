@@ -1073,6 +1073,9 @@ async function finishBackend(c: Step, clean: boolean): Promise<SiteBackendNote |
   return result.ok ? { ok: true } : { ok: false, message: result.message }
 }
 
+/** The backend sentence a summary says: none for a site with no data, such as a brochure site. */
+const backendSaid = (c: Step, note: SiteBackendNote | null) => (c.plan.collections.length > 0 ? note : null)
+
 async function finishStep(c: Step) {
   const { deps, project, plan, build } = c
   /** A round of changes, as it stands once finish has handed back what failed. */
@@ -1158,7 +1161,7 @@ async function finishStep(c: Step) {
       gateFailed: gateFailure !== null,
       unavailable: status === "failed" && build.vmUnavailable,
       refunded,
-      backend,
+      backend: backendSaid(c, backend),
     },
     chatLocale(project),
   )
@@ -1223,7 +1226,7 @@ async function finishChanges(
       unavailable: status === "failed" && build.vmUnavailable,
       refunded,
       // As on mobile, a round of changes only mentions the backend it just set up.
-      backend: backend === "local" || backend === "cloud" ? null : backend,
+      backend: backend === "local" || backend === "cloud" ? null : backendSaid(c, backend),
     },
     chatLocale(project),
   )

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 
 import { siteBuildSummary, type SiteBuildOutcome, siteChangesSummary, type SiteChangesOutcome } from "@/lib/agent/web/summary"
 import { isolate } from "@/lib/i18n/activity"
+import ar from "@/messages/ar.json"
+import en from "@/messages/en.json"
 
 const outcome = (extra: Partial<SiteBuildOutcome> = {}): SiteBuildOutcome => ({
   siteName: "Harbour Physio",
@@ -57,6 +59,21 @@ describe("siteBuildSummary in English", () => {
     expect(siteBuildSummary(outcome({ done: ["Home"], failed: ["Treatments"], unavailable: true }), "en")).toBe(
       "I couldn't start your site to check its pages today. Try again later.",
     )
+  })
+
+  it("says a website's local data is in this browser, and leaves mobile's sentence as it was", () => {
+    const ready = siteBuildSummary(outcome(), "en")
+    expect(siteBuildSummary(outcome({ backend: "local" }), "en")).toBe(
+      `${ready} Everything visitors add is saved in this browser for now. Click Connect Backend at the top when you'd like it saved for real.`,
+    )
+    expect(en.agentMessages.backendLocal).toBe(
+      "Everything you add is saved on the device for now. Click Connect Backend at the top when you'd like it in the cloud.",
+    )
+  })
+
+  it("adds the backend sentence only to a site that's ready", () => {
+    expect(siteBuildSummary(outcome({ backend: { ok: true } }), "en")).toMatch(/ Everything people add is saved to your CloudHike backend and syncs live\.$/)
+    expect(siteBuildSummary(outcome({ done: ["Home"], failed: ["Treatments"], backend: "local" }), "en")).not.toContain("browser")
   })
 
   it("adds no direction marks", () => {
@@ -129,6 +146,15 @@ describe("siteBuildSummary in Arabic", () => {
     )
     expect(siteBuildSummary(outcome({ done: ["Home"], failed: ["Treatments", "Admin"] }), "ar")).toContain("بنيتُ 1 من 3 صفحات.")
     expect(siteBuildSummary(outcome({ done: ["Home"], failed: ["Treatments", "Admin"] }), "ar")).toContain("وسأعيد بناءهما")
+  })
+
+  it("says a website's local data is in this browser, with no bare #", () => {
+    expect(ar.agentMessages.siteBackendLocal).not.toMatch(/#/)
+    expect(ar.agentMessages.siteBackendLocal).toContain("المتصفح")
+    expect(ar.agentMessages.siteBackendLocal).toContain(`«${ar.workspace.header.backend.connect}»`)
+    expect(siteBuildSummary(outcome({ backend: "local" }), "ar")).toBe(`${siteBuildSummary(outcome(), "ar")} ${ar.agentMessages.siteBackendLocal}`)
+    // Mobile's sentence stays as it was.
+    expect(ar.agentMessages.backendLocal).toBe("يُحفظ كل ما تضيفه على الجهاز حاليًا. انقر على «ربط الواجهة الخلفية» في الأعلى عندما تريد نقله إلى السحابة.")
   })
 
   it("words none, the gate and an unavailable site", () => {

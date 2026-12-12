@@ -10,7 +10,8 @@ export type SiteBackendNote = "local" | "cloud" | { ok: true } | { ok: false; me
 
 function backendNote(note: SiteBackendNote | null | undefined, t: Translator<"agentMessages">): string {
   if (!note) return ""
-  if (note === "local") return ` ${t("backendLocal")}`
+  // A website's local data is in the visitor's browser, not on a device as an app's is.
+  if (note === "local") return ` ${t("siteBackendLocal")}`
   if (note === "cloud") return ` ${t("backendCloud")}`
   return ` ${note.ok ? t("backendSynced") : t("backendFailed", { message: note.message })}`
 }

@@ -401,7 +401,7 @@ describe("finishing", () => {
     expect(h.state.status).toBe("ready")
     expect(h.deps.saveMessage).toHaveBeenCalledWith(
       "p1",
-      "Harbour Physio is ready! I built all 2 pages: Home and Treatments. Open each one in the preview and try it at phone, tablet and desktop widths. Everything you add is saved on the device for now. Click Connect Backend at the top when you'd like it in the cloud.",
+      "Harbour Physio is ready! I built all 2 pages: Home and Treatments. Open each one in the preview and try it at phone, tablet and desktop widths. Everything visitors add is saved in this browser for now. Click Connect Backend at the top when you'd like it saved for real.",
       true,
     )
     expect(h.deps.refund).not.toHaveBeenCalled()
