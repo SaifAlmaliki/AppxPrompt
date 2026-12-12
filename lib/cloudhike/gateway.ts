@@ -22,8 +22,11 @@ import {
   columnsFromRequest,
   columnsFromStored,
   createTableSql,
+  duplicateValuesSql,
   quote,
   rowToDocument,
+  uniqueIndexName,
+  uniqueIndexSql,
   type AppColumn,
   type AppTable,
 } from "@/lib/cloudhike/app-schema"
@@ -41,7 +44,7 @@ type AppConnection = {
   sql: postgres.Sql | null
   s3: S3Client | null
   /** The collections this process last brought the database up to date with. */
-  prepared: { signature: string; done: Promise<void> } | null
+  prepared: { signature: string; done: Promise<unknown> } | null
 }
 
 // Kept across dev hot reloads, so each one doesn't leave pools connected.
@@ -156,8 +159,18 @@ const INSERT_BATCH = 200
 /** Only one process changes an app's tables at a time. */
 const PREPARE_LOCK = 7206114
 const FOREIGN_KEY_VIOLATION = "23503"
+const UNIQUE_VIOLATION = "23505"
 
 export class RecordLimitError extends Error {}
+
+/** A unique field's value is already held by another record. Carries the field, never the value. */
+export class RecordConflictError extends Error {
+  field: string
+  constructor(message: string, field: string) {
+    super(message)
+    this.field = field
+  }
+}
 
 type Row = Record<string, unknown>
 
@@ -267,6 +280,28 @@ async function addForeignKeys(tx: postgres.TransactionSql, tables: Map<string, A
   }
 }
 
+/**
+ * A unique index for each unique field that doesn't have one yet. A column whose
+ * existing rows already repeat a value is left without one, rather than failing, and
+ * is returned as "<collection>.<field>". Only names reach the SQL, never a stored value.
+ * Never drops an index, so a field that stops being unique keeps its own.
+ */
+export async function addUniqueIndexes(tx: Pick<postgres.TransactionSql, "unsafe">, tables: Map<string, AppTable>) {
+  const skipped: string[] = []
+  for (const table of tables.values()) {
+    for (const column of table.columns) {
+      if (!column.unique) continue
+      // The name is hex, so it can sit in the SQL as it is.
+      const exists = await tx.unsafe(`select 1 from pg_class where relname = '${uniqueIndexName(table, column)}'`)
+      if (exists.length > 0) continue
+      const repeated = await tx.unsafe(duplicateValuesSql(table, column))
+      if (repeated.length > 0) skipped.push(`${table.collection}.${column.field}`)
+      else await tx.unsafe(uniqueIndexSql(table, column))
+    }
+  }
+  return skipped
+}
+
 /** Samples can point to each other in any order, and to a record that's private, so isn't there: those links are emptied. */
 async function insertSamples(tx: postgres.TransactionSql, tables: Map<string, AppTable>) {
   await tx`set constraints all deferred`
@@ -294,12 +329,16 @@ async function insertSamples(tx: postgres.TransactionSql, tables: Map<string, Ap
  * Brings the app's database up to date with its collections: a table for each and
  * a column for each field, the links between them, and the sample records of shared
  * ones. Safe to run again, and all of it happens or none of it does.
+ *
+ * Unique indexes come before the samples, so a sample that repeats a value is left
+ * out rather than keeping the index from being added.
  */
-export async function prepareAppDatabase(env: AppEnvironment, collections: DataCollection[]) {
+export async function prepareAppDatabase(env: AppEnvironment, collections: DataCollection[]): Promise<{ skippedUnique: string[] }> {
   const url = env.DIRECT_URL || env.DATABASE_URL
   if (!url) throw new Error("The project has no database.")
   const tables = appTables(collections)
   const client = connect(url)
+  let skippedUnique: string[] = []
   try {
     await client.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(${PREPARE_LOCK})`
@@ -308,11 +347,14 @@ export async function prepareAppDatabase(env: AppEnvironment, collections: DataC
       await updateTables(tx, tables)
       await moveLegacyRecords(tx, tables)
       await addForeignKeys(tx, tables)
+      skippedUnique = await addUniqueIndexes(tx, tables)
       await insertSamples(tx, tables)
     })
   } finally {
     await client.end({ timeout: 5 }).catch(() => {})
   }
+  if (skippedUnique.length > 0) console.warn("These fields already repeat values, so they aren't unique yet:", skippedUnique.join(", "))
+  return { skippedUnique }
 }
 
 /** A link to a record that isn't there, in words the app can show. */
@@ -320,6 +362,32 @@ function linkError(error: unknown, table: AppTable) {
   return (error as { code?: string })?.code === FOREIGN_KEY_VIOLATION
     ? new RecordInputError(`This ${table.collection} record points to something that no longer exists.`)
     : error
+}
+
+/**
+ * The field whose value is already taken, from a unique violation's `Key (<column>)=…`.
+ * Only the column part is read, never the value. Indexes over several columns aren't the app's.
+ */
+export function uniqueViolation(error: unknown, table: AppTable): { field: string } | null {
+  if (!error || typeof error !== "object") return null
+  const { code, detail } = error as { code?: unknown; detail?: unknown }
+  if (code !== UNIQUE_VIOLATION || typeof detail !== "string") return null
+  const key = /^Key \((.+?)\)=/.exec(detail)?.[1]
+  if (!key) return null
+  const quoted = /^"((?:[^"]|"")+)"$/.exec(key)
+  if (!quoted && /[",\s]/.test(key)) return null
+  const column = quoted ? quoted[1].replaceAll('""', '"') : key
+  const match = table.columns.find((c) => c.column === column)
+  return match ? { field: match.field } : null
+}
+
+/** A write that failed on the database, in words the app can show when they're the app's own. */
+function writeError(error: unknown, table: AppTable) {
+  const conflict = uniqueViolation(error, table)
+  if (conflict) {
+    return new RecordConflictError(`This ${table.collection} record already has that ${conflict.field}, such as a time that was just taken.`, conflict.field)
+  }
+  return linkError(error, table)
 }
 
 export async function listRecords(client: postgres.Sql, table: AppTable, owner: Owner) {
@@ -350,7 +418,7 @@ export async function insertRecord(client: postgres.Sql, table: AppTable, id: st
       returning *`
     return rowToDocument(table, row)
   } catch (error) {
-    throw linkError(error, table)
+    throw writeError(error, table)
   }
 }
 
@@ -364,7 +432,7 @@ export async function updateRecord(client: postgres.Sql, table: AppTable, id: st
       returning *`
     return row ? rowToDocument(table, row) : null
   } catch (error) {
-    throw linkError(error, table)
+    throw writeError(error, table)
   }
 }
 

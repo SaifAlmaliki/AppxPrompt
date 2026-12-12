@@ -2,6 +2,8 @@
 // a table with a typed column per field. Everything here is worked out from the
 // plan, and tables and columns are only ever added, so nobody's data can be lost.
 
+import { createHash } from "node:crypto"
+
 import type { DataCollection, DataFieldType } from "@/lib/agent-protocol"
 
 export type AppColumn = {
@@ -10,6 +12,8 @@ export type AppColumn = {
   type: DataFieldType
   /** The table this column points to, when it holds the id of another record. */
   references: string | null
+  /** No two records may hold the same value. Only text and numbers can be. */
+  unique: boolean
 }
 
 export type AppTable = {
@@ -67,12 +71,18 @@ export function appTables(collections: DataCollection[]) {
     usedTables.add(name)
 
     const columns = new Map<string, AppColumn>()
-    for (const { name: field, type, references } of collection.fields) {
+    for (const { name: field, type, references, unique } of collection.fields) {
       if (!IDENTIFIER.test(field) || SYSTEM_FIELDS.has(field)) continue
       const column = columnName(field)
       if (column.length > MAX_IDENTIFIER_LENGTH || columns.has(column)) continue
       const linked = type === "string" && references && names.has(references)
-      columns.set(column, { field, column, type, references: linked ? tableOf(references) : null })
+      columns.set(column, {
+        field,
+        column,
+        type,
+        references: linked ? tableOf(references) : null,
+        unique: unique === true && (type === "string" || type === "number"),
+      })
     }
     tables.set(collection.name, {
       collection: collection.name,
@@ -183,6 +193,21 @@ export function addForeignKeySql({ name }: AppTable, { column, references }: App
   return `alter table ${quote(name)} add constraint ${quote(constraint)}
     foreign key (${quote(column)}) references ${quote(references!)} (id)
     on delete set null deferrable not valid`
+}
+
+export function uniqueIndexName(table: AppTable, column: AppColumn) {
+  return `appxprompt_uq_${createHash("sha256").update(`${table.name}.${column.column}`).digest("hex").slice(0, 16)}`
+}
+
+/** Postgres counts empty values as different, so clearing the field frees its value. */
+export function uniqueIndexSql(table: AppTable, column: AppColumn) {
+  return `create unique index if not exists ${quote(uniqueIndexName(table, column))} on ${quote(table.name)} (${quote(column.column)})`
+}
+
+/** A row when some value of the column is already held twice, so a unique index can't be added. */
+export function duplicateValuesSql(table: AppTable, column: AppColumn) {
+  const name = quote(column.column)
+  return `select 1 from ${quote(table.name)} where ${name} is not null group by ${name} having count(*) > 1 limit 1`
 }
 
 export const CREATE_VALUES_TABLE = `

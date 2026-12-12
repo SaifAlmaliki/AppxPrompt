@@ -50,8 +50,8 @@ export type DataCollection = {
   name: string
   /** PascalCase singular, e.g. "Habit". */
   typeName: string
-  /** `references` names the collection whose record id a string field holds. */
-  fields: { name: string; type: DataFieldType; references?: string | null }[]
+  /** `references` names the collection whose record id a string field holds. `unique` keeps two records from sharing a value. */
+  fields: { name: string; type: DataFieldType; references?: string | null; unique?: boolean }[]
   items: ({ id: string } & Record<string, unknown>)[]
   /** On a cloud backend, whether everyone sees these records. Otherwise each person only sees their own. */
   shared?: boolean

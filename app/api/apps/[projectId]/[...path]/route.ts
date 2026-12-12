@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server"
 
 import { RecordInputError } from "@/lib/cloudhike/app-schema"
 import {
+  RecordConflictError,
   RecordLimitError,
   cleanFields,
   deleteFile,
@@ -201,6 +202,8 @@ async function respond(request: NextRequest, context: { params: Promise<{ projec
     return await handle(request, context)
   } catch (error) {
     if (error instanceof RecordLimitError) return fail(error.message, 413)
+    // The field's name only, never the value that was sent.
+    if (error instanceof RecordConflictError) return json({ message: error.message, code: "unique", field: error.field }, 409)
     if (error instanceof RecordInputError) return fail(error.message, 400)
     console.error("A generated app's request failed", error)
     // The database may be asleep or paused. The app keeps what it has and tries again.
