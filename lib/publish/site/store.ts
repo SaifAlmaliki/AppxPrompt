@@ -145,7 +145,8 @@ async function holdName(tx: Transaction, name: string, userId: number | null, at
 
 /**
  * The claim itself, with `name` locked. With `from`, it changes the row only while its name is still `from`, the name
- * the caller locked.
+ * the caller locked. Without it, only a row with no name yet (or this one) takes it, so an old name is never dropped
+ * without a hold.
  */
 async function claimLocked(tx: Transaction, projectId: string, name: string, userId: number, at: Date, from?: { name: string | null }) {
   const [released] = await tx.select().from(releasedSiteNames).where(eq(releasedSiteNames.name, name))
@@ -157,7 +158,7 @@ async function claimLocked(tx: Transaction, projectId: string, name: string, use
     .onConflictDoUpdate({
       target: sitePublishes.projectId,
       set: { name, updatedAt: new Date() },
-      setWhere: from ? and(free, nameIs(from.name)) : free,
+      setWhere: from ? and(free, nameIs(from.name)) : and(free, or(isNull(sitePublishes.name), eq(sitePublishes.name, name))),
     })
     .returning({ projectId: sitePublishes.projectId })
   if (rows.length === 0) return false

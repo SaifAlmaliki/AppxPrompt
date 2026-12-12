@@ -140,10 +140,11 @@ describe("site names", () => {
     expect(await store.claimName(A, "x-site", OWNER, T0)).toBe(true)
   })
 
-  it("frees the old name when a project takes a new one", async () => {
+  it("won't replace a site's name, which only a rename may change", async () => {
     await store.claimName(A, "first", OWNER, T0)
-    expect(await store.claimName(A, "second", OWNER, T0)).toBe(true)
-    expect(await store.claimName(B, "first", OWNER, T0)).toBe(true)
+    expect(await store.claimName(A, "second", OWNER, T0)).toBe(false)
+    expect(store.rows.get(A)).toMatchObject({ name: "first" })
+    expect(await store.claimName(B, "first", OTHER, T0)).toBe(false)
   })
 
   it("refuses rows that are deploying or suspended", async () => {

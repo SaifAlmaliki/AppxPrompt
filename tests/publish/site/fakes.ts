@@ -94,6 +94,8 @@ export function memorySitePublishStore(): SitePublishStore & {
       if (row) rows.set(projectId, { ...row, checkedAt: at })
     },
     async claimName(projectId, name, userId, at) {
+      const current = rows.get(projectId)?.name ?? null
+      if (current !== null && current !== name) return false
       return claim(projectId, name, userId, at)
     },
     async renameSite(projectId, newName, userId, at) {
