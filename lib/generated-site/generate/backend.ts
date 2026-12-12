@@ -25,6 +25,8 @@ export type SiteBackendCopy = {
   ownerOnlyBody: string
   ownerRequired: string
   forbidden: string
+  notFound: string
+  badRecord: string
 }
 
 /**
@@ -47,6 +49,8 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
     ownerOnlyBody: "Open it from your AppxPrompt workspace with Open admin.",
     ownerRequired: "Open the admin from AppxPrompt to continue.",
     forbidden: "This request didn't come from this site.",
+    notFound: "That isn't here any more. Reload and try again.",
+    badRecord: "Send the record's fields as a JSON object.",
   },
   ar: {
     needsBackend: "تحتاج هذه الميزة إلى خلفية الموقع. اربطها في AppxPrompt.",
@@ -63,6 +67,8 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
     ownerOnlyBody: "افتحها من مساحة عملك في AppxPrompt عبر «فتح لوحة الإدارة».",
     ownerRequired: "افتح لوحة الإدارة من AppxPrompt للمتابعة.",
     forbidden: "لم يصدر هذا الطلب من هذا الموقع.",
+    notFound: "لم يعد هذا موجودًا. أعد التحميل وحاول مرة أخرى.",
+    badRecord: "أرسل حقول السجل بصيغة كائن JSON.",
   },
 }
 

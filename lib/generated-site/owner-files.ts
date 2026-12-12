@@ -1,8 +1,9 @@
 // Writes a generated site's owner check: server/owner.ts, which tells the site's owner from everyone else, and
 // app/api/appx/owner/route.ts, which turns AppxPrompt's signed Open admin link into an owner session cookie.
+// Also the admin's data: owner-only routes under app/api/appx/admin/, and lib/backend/admin.ts, which reads them.
 
 import type { SiteFile } from "@/lib/generated-site/files"
-import { SITE_BACKEND_COPY } from "@/lib/generated-site/generate/backend"
+import { BACKEND_TIMEOUT_MS, SITE_BACKEND_COPY } from "@/lib/generated-site/generate/backend"
 import { adminPathFor } from "@/lib/site-sandbox/admin-link"
 import type { SitePlan } from "@/lib/site-protocol"
 
@@ -221,10 +222,317 @@ export async function GET(request: Request): Promise<Response> {
 `
 }
 
-/** server/owner.ts and the owner route, app/api/appx/owner/route.ts. */
+// What both admin data routes start with: the plan's collections, and how they check and answer a request.
+function adminRouteHead(plan: SitePlan, params: string): string {
+  const copy = SITE_BACKEND_COPY[plan.locale === "ar" ? "ar" : "en"]
+  const collections = Array.isArray(plan.collections) ? plan.collections.map((collection) => collection.name) : []
+  return `import { data } from "@/server/data";
+import { fail, HttpError, jsonError, ok } from "@/server/http";
+import { requireOwner } from "@/server/owner";
+
+// The admin's data: every record of the site, for its owner only. requireOwner is what keeps it private (the admin
+// layout only decides what to draw), so every handler calls it before anything else.
+
+/** The plan's collections. Any other name has no admin data. */
+const ADMIN_COLLECTIONS: readonly string[] = ${JSON.stringify(collections)};
+
+const COPY = ${JSON.stringify({ notFound: copy.notFound, badRecord: copy.badRecord, unreachable: copy.unreachable }, null, 2)};
+
+const PRIVATE = { "cache-control": "no-store" };
+
+// server/data.ts's errors, which jsonError answers by name.
+const DATA_ERRORS = ["BackendNotConnected", "RecordConflictError", "RecordInputError", "SignInRequired"];
+
+type Params = Promise<${params}>;
+
+// An array's own entries only, so a name such as "__proto__" or "constructor" is never one.
+const isAdminCollection = (name: unknown): name is string => typeof name === "string" && ADMIN_COLLECTIONS.includes(name);
+
+function privately(response: Response): Response {
+  response.headers.set("cache-control", "no-store");
+  return response;
+}
+
+const notFound = () => fail("not_found", COPY.notFound, { headers: PRIVATE });
+
+// What the request sent, when it's a JSON object, or null.
+async function recordBody(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await request.json();
+    return typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const badRecord = () => fail("bad_request", COPY.badRecord, { headers: PRIVATE });
+
+// The answer for what a handler threw. Anything jsonError doesn't know is logged by its name and the collection
+// only, never with the record or the request.
+function failed(error: unknown, collection: string): Response {
+  if (error instanceof HttpError || (error instanceof Error && DATA_ERRORS.includes(error.name))) return privately(jsonError(error));
+  console.error("The admin's request for the " + collection + " collection failed: " + (error instanceof Error ? error.name : typeof error));
+  return fail("unavailable", COPY.unreachable, { headers: PRIVATE });
+}
+`
+}
+
+function adminListRouteFile(plan: SitePlan): string {
+  return `${adminRouteHead(plan, "{ collection: string }")}
+export async function GET(request: Request, { params }: { params: Params }): Promise<Response> {
+  const denied = await requireOwner(request);
+  if (denied) return denied;
+  const { collection } = await params;
+  if (!isAdminCollection(collection)) return notFound();
+  try {
+    const items = await data.asApp().collection(collection).list();
+    return privately(ok({ items }));
+  } catch (error) {
+    return failed(error, collection);
+  }
+}
+
+export async function POST(request: Request, { params }: { params: Params }): Promise<Response> {
+  const denied = await requireOwner(request);
+  if (denied) return denied;
+  const { collection } = await params;
+  if (!isAdminCollection(collection)) return notFound();
+  const values = await recordBody(request);
+  if (!values) return badRecord();
+  try {
+    const record = await data.asApp().collection(collection).insert(values);
+    return privately(ok(record, 201));
+  } catch (error) {
+    return failed(error, collection);
+  }
+}
+`
+}
+
+function adminRecordRouteFile(plan: SitePlan): string {
+  return `${adminRouteHead(plan, "{ collection: string; id: string }")}
+// An id the data API's address can't hold, as server/data.ts tells it, so no record has it.
+const isNoId = (id: unknown) => typeof id !== "string" || id === "" || id === "." || id === "..";
+
+export async function PATCH(request: Request, { params }: { params: Params }): Promise<Response> {
+  const denied = await requireOwner(request);
+  if (denied) return denied;
+  const { collection, id } = await params;
+  if (!isAdminCollection(collection) || isNoId(id)) return notFound();
+  const changes = await recordBody(request);
+  if (!changes) return badRecord();
+  try {
+    const record = await data.asApp().collection(collection).update(id, changes);
+    return record ? privately(ok(record)) : notFound();
+  } catch (error) {
+    return failed(error, collection);
+  }
+}
+
+export async function DELETE(request: Request, { params }: { params: Params }): Promise<Response> {
+  const denied = await requireOwner(request);
+  if (denied) return denied;
+  const { collection, id } = await params;
+  if (!isAdminCollection(collection) || isNoId(id)) return notFound();
+  try {
+    await data.asApp().collection(collection).remove(id);
+    return privately(ok({ ok: true }));
+  } catch (error) {
+    return failed(error, collection);
+  }
+}
+`
+}
+
+function adminHookFile(plan: SitePlan): string {
+  const copy = SITE_BACKEND_COPY[plan.locale === "ar" ? "ar" : "en"]
+  return `"use client";
+
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+
+import { backendConfig } from "./config";
+import { describeList } from "./list-state";
+import { getBackend } from "./provider";
+import { BackendError } from "./types";
+import type { Collection, Document, NewDocument } from "./types";
+
+// What the site's admin pages read and change: every record of a collection, not only the visitor's own. On
+// CloudHike that goes through the site's owner-only routes, app/api/appx/admin, with the owner's cookie. On the
+// local backend it's all of this browser's data. Admin pages read records only through this.
+//
+// The server, and the browser while it hydrates, draw an empty list that's loading: an admin page is never
+// indexed, so it never shows sample records before the owner's own.
+
+const COPY = ${JSON.stringify({ ownerRequired: copy.ownerRequired, unreachable: copy.unreachable }, null, 2)};
+
+const ADMIN_API = "/api/appx/admin/";
+const TIMEOUT_MS = ${BACKEND_TIMEOUT_MS};
+
+type AdminList<T extends Document> = Omit<Collection<T>, "get">;
+type Failure = { error?: { code?: unknown; message?: unknown; field?: unknown } } | null;
+
+function failure(status: number, body: Failure): BackendError {
+  const error = typeof body === "object" && body !== null ? body.error : undefined;
+  const code = typeof error?.code === "string" ? error.code : undefined;
+  if (status === 401 && code === "owner_required") return new BackendError(status, COPY.ownerRequired, code);
+  const message = typeof error?.message === "string" && error.message ? error.message : COPY.unreachable;
+  return new BackendError(status, message, code, typeof error?.field === "string" ? error.field : undefined);
+}
+
+async function request<R>(path: string, init: { method?: string; body?: unknown } = {}): Promise<R> {
+  let response: Response;
+  try {
+    response = await fetch(ADMIN_API + path, {
+      method: init.method ?? "GET",
+      headers: init.body === undefined ? undefined : { "content-type": "application/json" },
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      // The owner's cookie goes to this site's own address, and nowhere else.
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    throw new BackendError(0, COPY.unreachable);
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw failure(response.status, body as Failure);
+  return body as R;
+}
+
+// An id the route's address can't hold, so no record has it.
+const isNoId = (id: string) => typeof id !== "string" || id === "" || id === "." || id === "..";
+
+function adminRoutes<T extends Document>(name: string): AdminList<T> {
+  const path = encodeURIComponent(name);
+  const one = (id: string) => path + "/" + encodeURIComponent(id);
+  const listeners = new Set<(items: T[]) => void>();
+  let items: T[] = [];
+  let latest = "[]";
+
+  // Only a real change makes a new list, so pages don't draw again for nothing.
+  function show(next: T[]) {
+    const text = JSON.stringify(next);
+    if (text === latest) return;
+    latest = text;
+    items = next;
+    for (const listener of listeners) listener(next);
+  }
+
+  return {
+    peek: () => items,
+    async list() {
+      const body = await request<{ items?: unknown } | null>(path);
+      show(Array.isArray(body?.items) ? (body.items as T[]) : []);
+      return items;
+    },
+    async insert(values: NewDocument<T>) {
+      const item = await request<T>(path, { method: "POST", body: values });
+      show([item, ...items.filter((existing) => existing.id !== item.id)]);
+      return item;
+    },
+    async update(id, changes) {
+      if (isNoId(id)) return null;
+      const updated = await request<T>(one(id), { method: "PATCH", body: changes }).catch((error) => {
+        if (error instanceof BackendError && error.status === 404) return null;
+        throw error;
+      });
+      if (updated) show(items.map((item) => (item.id === id ? updated : item)));
+      return updated;
+    },
+    async remove(id) {
+      if (isNoId(id)) return;
+      await request(one(id), { method: "DELETE" });
+      show(items.filter((item) => item.id !== id));
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+const remote = new Map<string, AdminList<Document>>();
+
+function adminList<T extends Document>(name: string): AdminList<T> {
+  if (backendConfig.provider !== "cloudhike") return getBackend().collection<T>(name);
+  if (!remote.has(name)) remote.set(name, adminRoutes<Document>(name));
+  return remote.get(name) as unknown as AdminList<T>;
+}
+
+function toError(reason: unknown): Error {
+  return reason instanceof Error ? reason : new Error(String(reason));
+}
+
+type ListStatus = { loading: boolean; error: Error | null };
+
+const NO_RECORDS: never[] = [];
+const LOADING: ListStatus = { loading: true, error: null };
+const statuses = new Map<string, ListStatus>();
+const statusListeners = new Set<() => void>();
+
+function setStatus(name: string, status: ListStatus) {
+  const previous = statuses.get(name);
+  if (previous && previous.loading === status.loading && previous.error === status.error) return;
+  statuses.set(name, status);
+  for (const listener of statusListeners) listener();
+}
+
+function subscribeStatus(listener: () => void) {
+  statusListeners.add(listener);
+  return () => {
+    statusListeners.delete(listener);
+  };
+}
+
+const serverItems = () => NO_RECORDS;
+const serverStatus = () => LOADING;
+
+/** Every record of a collection, for the site's owner, with functions to change them. The same shape as useCollection. */
+export function useAdminCollection<T extends Document = Document>(name: string) {
+  const subscribe = useCallback((listener: () => void) => adminList<T>(name).subscribe(listener), [name]);
+  const items = useSyncExternalStore<T[]>(subscribe, () => adminList<T>(name).peek(), serverItems);
+  const { loading, error } = useSyncExternalStore(subscribeStatus, () => statuses.get(name) ?? LOADING, serverStatus);
+
+  const reload = useCallback(
+    () =>
+      adminList<T>(name)
+        .list()
+        .then(
+          () => setStatus(name, { loading: false, error: null }),
+          (reason: unknown) => setStatus(name, { loading: false, error: toError(reason) })
+        ),
+    [name]
+  );
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const add = useCallback((values: NewDocument<T>) => adminList<T>(name).insert(values), [name]);
+  const update = useCallback(
+    (id: string, changes: Partial<NewDocument<T>>) => adminList<T>(name).update(id, changes),
+    [name]
+  );
+  const remove = useCallback((id: string) => adminList<T>(name).remove(id), [name]);
+
+  const { empty } = describeList({ items, loading, error });
+  return { items, loading, error, empty, add, update, remove, reload };
+}
+`
+}
+
+/**
+ * server/owner.ts and the owner route, app/api/appx/owner/route.ts, with the admin's owner-only data routes under
+ * app/api/appx/admin/ and lib/backend/admin.ts, the hook admin pages read them with.
+ */
 export function siteOwnerFiles(plan: SitePlan): SiteFile[] {
   return [
     { path: "server/owner.ts", content: ownerFile(plan) },
     { path: "app/api/appx/owner/route.ts", content: ownerRouteFile(plan) },
+    { path: "app/api/appx/admin/[collection]/route.ts", content: adminListRouteFile(plan) },
+    { path: "app/api/appx/admin/[collection]/[id]/route.ts", content: adminRecordRouteFile(plan) },
+    { path: "lib/backend/admin.ts", content: adminHookFile(plan) },
   ]
 }

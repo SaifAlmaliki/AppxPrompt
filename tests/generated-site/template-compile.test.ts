@@ -188,6 +188,37 @@ export default function BookingsPage() {
 `,
 }
 
+// An admin page written against useAdminCollection, the way admin pages read records.
+const ADMIN_PAGE: SiteFile = {
+  path: "app/(admin)/admin/page.tsx",
+  content: `"use client";
+
+import { BackendError } from "@/lib/backend";
+import { useAdminCollection } from "@/lib/backend/admin";
+import type { Booking } from "@/lib/types";
+
+export default function AdminPage() {
+  const { items, loading, error, empty, add, update, remove, reload } = useAdminCollection<Booking>("bookings");
+  const first: Booking | undefined = items[0];
+  const change = async () => {
+    try {
+      const added: Booking = await add({ serviceId: "s1", date: "2026-12-14", time: "09:00", name: "Ana", email: "a@b.c" });
+      const changed: Booking | null = await update(added.id, { time: "10:00" });
+      await remove(changed?.id ?? added.id);
+    } catch (reason) {
+      if (reason instanceof BackendError && reason.code === "conflict") await reload();
+    }
+  };
+  return (
+    <section>
+      <p>{[first?.time, loading, error?.message, empty].join(" ")}</p>
+      <button type="button" onClick={change}>Change</button>
+    </section>
+  );
+}
+`,
+}
+
 // A route written against server/data.ts and server/http.ts, for the plan with a CloudHike backend and a unique key.
 const SERVER_ROUTE: SiteFile = {
   path: "app/api/bookings/route.ts",
@@ -246,6 +277,9 @@ describe("generated files in the site template", () => {
         "server/data.ts",
         "server/owner.ts",
         "app/api/appx/owner/route.ts",
+        "app/api/appx/admin/[collection]/route.ts",
+        "app/api/appx/admin/[collection]/[id]/route.ts",
+        "lib/backend/admin.ts",
         "app/(admin)/layout.tsx",
         "app/sitemap.ts",
         "app/layout.tsx",
@@ -264,7 +298,7 @@ describe("generated files in the site template", () => {
       })),
     )
     const route = PLANS[name].backend ? [SERVER_ROUTE] : []
-    expect(await typeCheck(templateCopy([...kept, ...fonts, BACKEND_PAGE, ...route]))).toBe("")
+    expect(await typeCheck(templateCopy([...kept, ...fonts, BACKEND_PAGE, ADMIN_PAGE, ...route]))).toBe("")
   })
 
   it.each(Object.keys(PLANS))("passes the template's Biome as generated for %s", { timeout: 60_000 }, async (name) => {

@@ -426,7 +426,13 @@ describe("the owner files", () => {
       expect(GENERATED_SITE_PATHS(f.path), f.path).toBe(true)
       expect(generatedSiteFiles(plan).map((g) => g.path)).toContain(f.path)
     }
-    expect(siteOwnerFiles(plan).map((f) => f.path).sort()).toEqual(["app/api/appx/owner/route.ts", "server/owner.ts"])
+    expect(siteOwnerFiles(plan).map((f) => f.path).sort()).toEqual([
+      "app/api/appx/admin/[collection]/[id]/route.ts",
+      "app/api/appx/admin/[collection]/route.ts",
+      "app/api/appx/owner/route.ts",
+      "lib/backend/admin.ts",
+      "server/owner.ts",
+    ])
     for (const path of ["server/owner.ts", "app/api/appx/admin/bookings/route.ts", "lib/backend/admin.ts"])
       expect(GENERATED_SITE_PATHS(path), path).toBe(true)
     expect(GENERATED_SITE_PATHS("app/api/bookings/route.ts")).toBe(false)
