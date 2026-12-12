@@ -224,9 +224,16 @@ async function respondToSite(
   { confirmed, plan, changes }: { confirmed: boolean; plan: SitePlan | null; changes: SiteChanges | null }
 ) {
   if (!changes && (!confirmed || !plan)) return
-  // A publish may have begun its snapshot while the planner worked.
+  // A publish may have begun its snapshot while the planner worked. Nothing is made or charged, and the chat's last
+  // word says so, after the planner's own reply, so it's still there after a reload.
   if (await publishSnapshotRunning(project)) {
-    run.emit({ type: "error", message: t("sitePublishRunning") })
+    const content = translatorFor(chatLocale(project), "agentMessages")("sitePublishChangesNotMade")
+    const [reply] = await db
+      .insert(messages)
+      .values({ projectId: project.id, role: "assistant", content })
+      .returning({ id: messages.id, role: messages.role, content: messages.content, plan: messages.sitePlan })
+    run.emit({ type: "site-message", message: reply })
+    run.emit({ type: "error", message: t("sitePublishChangesNotMade") })
     return
   }
   const before = isSitePlan(project.plan) ? project.plan : null

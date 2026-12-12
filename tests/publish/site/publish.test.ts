@@ -17,7 +17,9 @@ import {
   siteNeedsBackend,
   STAGE_LEASE_MS,
   toSiteSummary,
+  VM_POLL_MS,
   VM_WAIT_MS,
+  type SiteGateResult,
   type SitePublishDeps,
 } from "@/lib/publish/site/publish"
 import { PUBLISH_STALE_MS, publishDay } from "@/lib/publish/site/store"
@@ -65,7 +67,7 @@ function setup(over: Partial<SitePublishDeps> = {}) {
   const clock = fakeClock(START)
   const jobs = fakeJobs(clock)
   const files: SiteFile[] = [HOME]
-  const gateResults: GateResult[] = []
+  const gateResults: SiteGateResult[] = []
   const openResults: ("running" | "starting" | "unavailable")[] = []
   const suffixes: string[] = []
   const deps: SitePublishDeps = {
@@ -313,6 +315,36 @@ describe("start and advance", () => {
     await c.settle()
     expect(c.deps.gate).toHaveBeenCalledTimes(3)
     expect(c.vercel.calls.createDeployment).toHaveLength(1)
+  })
+
+  it("opens the VM again when the files couldn't be written into it, then carries on", async () => {
+    const c = setup()
+    c.gateResults.push({ ok: false, vmLost: true })
+    const seen: (string | null)[] = []
+    const advance = c.publisher.advance
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.jobs.drain(async (projectId, attemptId) => {
+      await advance(projectId, attemptId)
+      const token = parseStageToken((await c.store.get(ID))!.gateStep)
+      seen.push(token && `${token.stage}:${token.tries}${token.claimed ? "@" : "~"}`)
+    })
+    expect(seen).toEqual(["build:0~", "open:1~", "build:1~", "upload:0~", null])
+    expect(c.jobs.delivered.map((job) => job.delayMs)).toEqual([0, 0, VM_POLL_MS, 0, 0])
+    expect(c.deps.openVm).toHaveBeenCalledTimes(2)
+    expect(c.deps.gate).toHaveBeenCalledTimes(2)
+    expect(c.vercel.calls.createDeployment).toHaveLength(1)
+  })
+
+  it("stops opening the VM again after three tries", async () => {
+    const c = setup({ gate: vi.fn(async () => ({ ok: false as const, vmLost: true as const })) })
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    expect(c.deps.openVm).toHaveBeenCalledTimes(MAX_STAGE_RETRIES + 1)
+    expect(c.deps.gate).toHaveBeenCalledTimes(MAX_STAGE_RETRIES + 1)
+    const row = (await c.store.get(ID))!
+    expect(row.status).toBe("failed")
+    expect(failureText(row.error, t)).toBe(text("sitePublishCheckUnavailable"))
+    expect(c.vercel.calls.ensureProject).toEqual([])
   })
 
   it("stops retrying the gate after three tries", async () => {
@@ -688,6 +720,33 @@ describe("refresh", () => {
     c.vercel.addDeployment("dpl_orphan", { projectId: "prj_1", name: `site-${ID}`, files: [], meta: { appxAttempt: ATTEMPT, appxProject: ID } })
     expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", deploymentId: "dpl_orphan", step: "building" })
     expect(c.vercel.calls.createDeployment).toEqual([])
+  })
+
+  it("takes the row's creation as the publish's start when startedAt is missing", async () => {
+    const c = setup()
+    stuck(c, "checking", `build:0:0@${minutesAgo(c, 1)}`, 0)
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, startedAt: null, createdAt: new Date(minutesAgo(c, PUBLISH_STALE_MS / 60_000 + 1)) })
+    const row = (await c.publisher.refresh(ID))!
+    expect(row.status).toBe("failed")
+    expect(failureText(row.error, t)).toBe(text("sitePublishCheckUnavailable"))
+
+    // A row made a minute ago is still within the bound, and its fresh claim is left alone.
+    const d = setup()
+    stuck(d, "checking", `build:0:0@${minutesAgo(d, 1)}`, 0)
+    d.store.rows.set(ID, { ...d.store.rows.get(ID)!, startedAt: null, createdAt: new Date(minutesAgo(d, 1)) })
+    expect(await d.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "checking" })
+  })
+
+  it("bounds going live by the row's creation when startedAt is missing", async () => {
+    const c = setup()
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, startedAt: null, createdAt: new Date(minutesAgo(c, PUBLISH_STALE_MS / 60_000 + 1)) })
+    c.vercel.state("dpl_1", "ready")
+    c.vercel.failNext("listDomains", new VercelError("GET", "/v9/projects/prj_1/domains", 503, null, null))
+    const row = (await c.publisher.refresh(ID))!
+    expect(row.status).toBe("failed")
+    expect(failureText(row.error, t)).toBe(text("sitePublishNeverReached"))
   })
 
   it("fails an upload stuck past the stale time that never reached Vercel", async () => {

@@ -21,7 +21,11 @@ const mocks = vi.hoisted(() => ({
   files: new Map<string, string>(),
   backend: null as unknown,
   webOn: true,
+  /** Whether a publish is taking its snapshot of the site. */
+  snapshot: vi.fn(async () => false),
 }))
+
+vi.mock("@/lib/publish/site/snapshot", () => ({ publishSnapshotRunning: mocks.snapshot }))
 
 type Step = { text: string } | { call: string; args: unknown }
 
@@ -276,6 +280,8 @@ beforeEach(() => {
   vi.mocked(getBackendStatus).mockClear()
   mocks.backend = DISCONNECTED
   mocks.webOn = true
+  mocks.snapshot.mockReset()
+  mocks.snapshot.mockResolvedValue(false)
 })
 
 const names = (tools: { name: string }[]) => tools.map((t) => t.name)
@@ -285,6 +291,55 @@ describe("webPlannerTools", () => {
     expect(names(webPlannerTools() as never)).toEqual(["propose_plan", "confirm_plan", "update_app", "set_theme", "setup_backend", "request_backend"])
   })
 
+})
+
+describe("the tools that write, while a publish takes its snapshot", () => {
+  const PUBLISHING = /^Nothing changed: the site is being published right now.*send this request again once the site is live\.$/
+  const otherTheme = DESIGN_DIRECTIONS["calm-clinical"].themes.find((theme) => theme.id !== "linen")!
+
+  beforeEach(() => mocks.snapshot.mockResolvedValue(true))
+
+  const nothingWritten = () => {
+    expect(mocks.saved).toEqual([])
+    expect(putSiteFiles).not.toHaveBeenCalled()
+    expect(mergeSitePlan).not.toHaveBeenCalled()
+  }
+
+  it("propose_plan saves no plan", async () => {
+    const { ctx, emit } = context()
+    expect(await callTool("propose_plan", planInput(), ctx)).toMatch(PUBLISHING)
+    expect(mocks.snapshot).toHaveBeenCalledWith(PROJECT)
+    nothingWritten()
+    expect(ctx.proposedPlan).toBeNull()
+    expect(emit).not.toHaveBeenCalled()
+  })
+
+  it("set_theme switches nothing", async () => {
+    const plan = proposed({ buildSteps: { foundation: true, shell: true } })
+    mocks.stored = plan
+    const { ctx, emit } = context({ plan, status: "ready", builtPages: 3 })
+    expect(await callTool("set_theme", { direction: null, themeId: otherTheme.id }, ctx)).toMatch(PUBLISHING)
+    nothingWritten()
+    expect(ctx.plan).toBe(plan)
+    expect(emit).not.toHaveBeenCalled()
+  })
+
+  it("setup_backend sets nothing up", async () => {
+    const { ctx } = context({ plan: proposed(), status: "ready", builtPages: 3, backend: CONNECTED })
+    expect(await callTool("setup_backend", {}, ctx)).toMatch(PUBLISHING)
+    expect(setUpBackend).not.toHaveBeenCalled()
+    nothingWritten()
+  })
+
+  it("request_backend marks nothing and opens no dialog", async () => {
+    const plan = proposed()
+    mocks.stored = plan
+    const { ctx, emit } = context({ plan, status: "ready", builtPages: 3 })
+    expect(await callTool("request_backend", { reason: "Bookings." }, ctx)).toMatch(PUBLISHING)
+    nothingWritten()
+    expect(ctx.backendRequested).toBe(false)
+    expect(emit).not.toHaveBeenCalled()
+  })
 })
 
 describe("setup_backend and request_backend work for websites", () => {

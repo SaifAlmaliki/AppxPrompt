@@ -384,6 +384,7 @@ describe("agent route while a publish takes its snapshot", () => {
   it("saves no chat changes when a publish began its snapshot during the planner's turn", async () => {
     const plan = { ...sitePlanFixture(), buildSteps: { foundation: true, shell: true } }
     s.rows.projects = [webProject({ status: "ready", plan })]
+    s.insertReturning.messages = [{ id: "m3", role: "assistant", content: "Your site is being published right now, so these changes weren't made. Send them again once it's live.", plan: null }]
     const next = { ...plan, navigation: { ...plan.navigation, footer: [] } }
     vi.mocked(runWebPlannerTurn).mockImplementationOnce(async () => {
       s.snapshot.mockResolvedValue(true)
@@ -393,9 +394,28 @@ describe("agent route while a publish takes its snapshot", () => {
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as AgentEvent)
+    const notMade = "Your site is being published right now, so these changes weren't made. Send them again once it's live."
     expect(applySiteChanges).not.toHaveBeenCalled()
     expect(startBuild).not.toHaveBeenCalled()
-    expect(sent).toContainEqual({ type: "error", message: "This site is already being published. Wait for it to finish." })
+    expect(inserts("credit_transactions")).toEqual([])
+    // Saved as the chat's last word, so it's still there after a reload, and said now too.
+    expect(inserts("messages").at(-1)).toEqual({ projectId: PROJECT_ID, role: "assistant", content: notMade })
+    expect(sent).toContainEqual({ type: "site-message", message: { id: "m3", role: "assistant", content: notMade, plan: null } })
+    expect(sent).toContainEqual({ type: "error", message: notMade })
+  })
+
+  it("words the saved refusal in the chat's language", async () => {
+    const plan = { ...sitePlanFixture(), buildSteps: { foundation: true, shell: true } }
+    s.rows.projects = [webProject({ status: "ready", plan, chatLanguage: "ar" })]
+    const next = { ...plan, navigation: { ...plan.navigation, footer: [] } }
+    vi.mocked(runWebPlannerTurn).mockImplementationOnce(async () => {
+      s.snapshot.mockResolvedValue(true)
+      return { confirmed: false, plan: next, changes: { plan: next, removedPageIds: [], removedFiles: [], moves: [], free: true } }
+    })
+    await (await agent({ action: "message", content: "احذف روابط التذييل" })).text()
+    expect((inserts("messages").at(-1) as { content: string }).content).toBe(
+      "يجري نشر موقعك الآن، لذا لم تُجرَ هذه التعديلات. أرسلها مرة أخرى بعد أن يصبح منشورًا."
+    )
   })
 
   it("leaves a mobile project alone, never looking for a publish", async () => {

@@ -6,9 +6,9 @@
 // the end, wires this server's. Server only.
 
 import { randomUUID } from "node:crypto"
-import { and, count, eq } from "drizzle-orm"
+import { and, count, desc, eq } from "drizzle-orm"
 
-import { db, projects, sitePages, users, type Project, type SitePublish } from "@/db"
+import { db, messages, projects, sitePages, users, type Project, type SitePublish } from "@/db"
 import type { GateResult } from "@/lib/agent/web/quality-gate"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { siteTemplateFiles } from "@/lib/generated-site/template-files"
@@ -60,6 +60,9 @@ const ENV_PATH = "lib/env.ts"
 
 export type SiteSites = { vercel: VercelSites; config: SitesConfig }
 
+/** The gate's answer, or `vmLost` when the stored files couldn't be written into the VM: the VM is opened again. */
+export type SiteGateResult = GateResult | { ok: false; vmLost: true }
+
 export type SitePublishDeps = {
   store: SitePublishStore
   /** The sites team, or null when this server has none (`sitesConfig()`). */
@@ -79,12 +82,13 @@ export type SitePublishDeps = {
   /** `getSiteRunner().openForBuild`. Never waits for a start. */
   openVm(projectId: string, userId: number): Promise<"running" | "starting" | "unavailable">
   /** The stored files written into the running VM, then the gate's `build` step on them. */
-  gate(projectId: string, plan: SitePlan): Promise<GateResult>
+  gate(projectId: string, plan: SitePlan): Promise<SiteGateResult>
   /** `siteRuntimeSecrets(projectId, "live")`. */
   runtimeSecrets(projectId: string): Promise<Record<string, string>>
   /** `publishedSiteCredentials`. */
   credentials(projectId: string): Promise<Record<string, string>>
   ownerPlan(projectId: string): Promise<PlanId | null>
+  /** A build is active, or a planner turn is pending or running. */
   agentBusy(projectId: string): Promise<boolean>
   /**
    * Has `advance(projectId, attemptId)` called by a Jobs delivery, after `delayMs`. A failure should carry the HTTP
@@ -131,10 +135,18 @@ export function stageTokenText(token: StageToken): string {
 
 const queued = (stage: StageName, at: number, tries = 0, kicks = 0) => stageTokenText({ stage, tries, kicks, claimed: false, at })
 
+/**
+ * When the running publish began: `startedAt`, which beginAttempt always writes, else the row's creation. Not
+ * `updatedAt`, which every write and look moves on, so a bound measured from it might never be reached.
+ */
+export function publishStartedAt(row: Pick<SitePublish, "startedAt" | "createdAt">): number {
+  return (row.startedAt ?? row.createdAt).getTime()
+}
+
 /** The stage `advance` runs for the row, or null when none does (building, going live). */
-export function readStage(row: Pick<SitePublish, "step" | "gateStep" | "startedAt">): StageToken | null {
+export function readStage(row: Pick<SitePublish, "step" | "gateStep" | "startedAt" | "createdAt">): StageToken | null {
   const token = parseStageToken(row.gateStep)
-  const fromStart = (stage: StageName): StageToken => ({ stage, tries: 0, kicks: 0, claimed: false, at: row.startedAt?.getTime() ?? 0 })
+  const fromStart = (stage: StageName): StageToken => ({ stage, tries: 0, kicks: 0, claimed: false, at: publishStartedAt(row) })
   if (row.step === "checking") return token && (token.stage === "open" || token.stage === "build") ? token : fromStart("open")
   if (row.step === "uploading") return token?.stage === "upload" ? token : fromStart("upload")
   return null
@@ -262,16 +274,23 @@ export function createSitePublisher(deps: SitePublishDeps) {
     if (vm === "unavailable") return stopAfter(failRun(run, "sitePublishCheckUnavailable"))
     const now = deps.now()
     if (vm === "starting") {
-      if (now - (run.row.startedAt?.getTime() ?? 0) > VM_WAIT_MS) return stopAfter(failRun(run, "sitePublishCheckUnavailable"))
+      if (now - publishStartedAt(run.row) > VM_WAIT_MS) return stopAfter(failRun(run, "sitePublishCheckUnavailable"))
       return (await move(run, { gateStep: queued("open", now, run.token.tries, run.token.kicks) })) ? VM_POLL_MS : null
     }
-    return (await move(run, { gateStep: queued("build", now) })) ? 0 : null
+    // The tries go along, so a VM that keeps being lost between opening and building (below) fails in the end.
+    return (await move(run, { gateStep: queued("build", now, run.token.tries) })) ? 0 : null
   }
 
   async function buildStage(run: Run): Promise<Next> {
     const result = await deps.gate(run.projectId, run.plan)
     const now = deps.now()
     if (result.ok) return (await move(run, { step: "uploading", gateStep: queued("upload", now) })) ? 0 : null
+    if ("vmLost" in result) {
+      // The VM stopped after it opened: the open stage starts it again (openForBuild), and building follows.
+      if (run.token.tries >= MAX_STAGE_RETRIES) return stopAfter(failRun(run, "sitePublishCheckUnavailable"))
+      const tries = run.token.tries + 1
+      return (await move(run, { gateStep: queued("open", now, tries, run.token.kicks) })) ? VM_POLL_MS : null
+    }
     if (result.retry) {
       if (run.token.tries >= MAX_STAGE_RETRIES) return stopAfter(failRun(run, "sitePublishCheckUnavailable"))
       const tries = run.token.tries + 1
@@ -392,7 +411,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
   async function watch(row: SitePublish, sites: SiteSites, now: number): Promise<SitePublish | null> {
     const token = readStage(row)
     if (!token) return row
-    const stale = row.startedAt !== null && now - row.startedAt.getTime() > PUBLISH_STALE_MS
+    const stale = now - publishStartedAt(row) > PUBLISH_STALE_MS
     if (!stale && now - token.at < STAGE_LEASE_MS) return row
     if (stale || token.kicks >= MAX_WATCHDOG_KICKS) return giveUp(row, token, sites.vercel, now)
     const kicked = stageTokenText({ ...token, kicks: token.kicks + 1, claimed: false, at: now })
@@ -422,8 +441,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
       // Vercel's side is tried again on every look, until the publish has run for PUBLISH_STALE_MS; anything else
       // only a few times.
       if (isTransient(error)) {
-        const stale = going.startedAt !== null && now - going.startedAt.getTime() > PUBLISH_STALE_MS
-        if (!stale) return going
+        if (now - publishStartedAt(going) <= PUBLISH_STALE_MS) return going
         return (await fail(row.projectId, attemptId, "sitePublishNeverReached")) ?? deps.store.get(row.projectId)
       }
       if (failures + 1 >= MAX_LIVE_FAILURES) return (await fail(row.projectId, attemptId, "sitePublishNeverReached")) ?? deps.store.get(row.projectId)
@@ -627,7 +645,12 @@ export const SITE_PUBLISH_MAX_DURATION_S = 300
 /** A stage is claimed before it runs, so a retried delivery of it is harmless. */
 const SITE_PUBLISH_RETRIES = 2
 
-const VM_NOT_RUNNING = "The site's VM isn't running, so its files couldn't be written to it."
+/**
+ * How long a person's chat message left unanswered counts as a planner turn pending or running. Well past the
+ * planner's hard stop (PLANNER_HARD_STOP_MS, 4.5 min), so a running turn always counts, and short enough that a
+ * message whose turn died doesn't keep the site from publishing for long.
+ */
+export const PLANNER_PENDING_MS = 10 * 60_000
 
 /** The publisher's dependencies on this server. The heavy ones load on first use, as createProductionSiteRunner's do. */
 export function productionSiteDeps(): SitePublishDeps {
@@ -672,11 +695,12 @@ export function productionSiteDeps(): SitePublishDeps {
         import("@/lib/generated-site/store"),
         import("@/lib/agent/web/quality-gate"),
       ])
-      // The gate's build step builds whatever the VM has, so it gets the stored files first.
+      // The gate's build step builds whatever the VM has, so it gets the stored files first. When it can't take them,
+      // it isn't running, and the publish opens it again.
       const synced = await getSiteRunner()
         .sync(projectId, await listSiteFiles(projectId))
         .catch(() => false)
-      if (!synced) return { ok: false, step: "build", output: VM_NOT_RUNNING, retry: true }
+      if (!synced) return { ok: false, vmLost: true }
       return runGateStep(projectId, "build", { build: true, plan })
     },
     async runtimeSecrets(projectId) {
@@ -690,7 +714,16 @@ export function productionSiteDeps(): SitePublishDeps {
     },
     async agentBusy(projectId) {
       const { activeBuild } = await import("@/lib/agent/builds")
-      return Boolean(await activeBuild(projectId))
+      if (await activeBuild(projectId)) return true
+      // Read from the database, so it holds across instances: the chat's latest message being the person's means a
+      // planner turn is pending or running, as the agent route's "start" reads it, until PLANNER_PENDING_MS.
+      const [last] = await db
+        .select({ role: messages.role, createdAt: messages.createdAt })
+        .from(messages)
+        .where(and(eq(messages.projectId, projectId), eq(messages.archived, false)))
+        .orderBy(desc(messages.createdAt))
+        .limit(1)
+      return last?.role === "user" && Date.now() - last.createdAt.getTime() < PLANNER_PENDING_MS
     },
     async enqueue(projectId, attemptId, delayMs = 0) {
       // A JobsError carries the status Jobs answered, so a 429 or 5xx counts as passing.

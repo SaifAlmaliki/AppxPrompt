@@ -27,6 +27,7 @@ import { saveSiteDesign } from "@/lib/generated-site/theme"
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { buildCost, PLANS } from "@/lib/plans"
 import { isWebPlatform } from "@/lib/projects"
+import { publishSnapshotRunning } from "@/lib/publish/site/snapshot"
 import { isSitePlan, pageFilePath, siteComponentPath, type SitePlan } from "@/lib/site-protocol"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
@@ -56,6 +57,13 @@ export type WebPlannerContext = WebPlannerState & {
 
 /** Model-facing: the answer of a tool websites don't have yet. */
 const WEB_NOT_YET = "This isn't available for websites yet. Tell the person it arrives in a coming update."
+
+/** Model-facing: the answer of a tool that would change the site while a publish is checking or uploading it. */
+const PUBLISHING_NOW =
+  "Nothing changed: the site is being published right now, and changes wait until that's done. Ask the person to send this request again once the site is live."
+
+/** Whether a publish is taking its snapshot of the site, which nothing may change until it's done (P6-R8). */
+const publishing = (ctx: WebPlannerContext) => publishSnapshotRunning(ctx.project)
 
 const UPGRADE_NOTE = "The person now sees a popup about upgrading to Pro, so mention it in one short sentence and don't repeat what it says."
 
@@ -105,6 +113,8 @@ const proposePlan = tool<typeof sitePlanSchema, WebPlannerContext>({
     if (ctx.plan?.backendNeeded || ctx.backendRequested) plan.backendNeeded = true
     // The saved plan's backend is the site's connection to CloudHike, which a new proposal never drops.
     if (ctx.plan?.backend) plan.backend = ctx.plan.backend
+
+    if (await publishing(ctx)) return PUBLISHING_NOW
 
     // A name the owner chose is theirs. Otherwise each plan names the project after its site.
     const named = ctx.project.titleByOwner ? null : sitePlanTitle(plan)
@@ -173,6 +183,8 @@ const setTheme = tool<typeof themeSchema, WebPlannerContext>({
       return `Theme not saved: the ${name} direction's themes are ${themes.map((theme) => theme.id).join(", ")}. Use one of these ids, or name its direction too.`
     }
 
+    if (await publishing(ctx)) return PUBLISHING_NOW
+
     // Once the build has written the generated files, the ones the new design changes are rewritten for the preview,
     // as the owner's theme switcher does.
     const saved = await saveSiteDesign(ctx.projectId, { direction, themeId })
@@ -233,6 +245,7 @@ const setupBackend = tool<z.ZodObject<Record<string, never>>, WebPlannerContext>
     if (!ctx.backend.accountConnected || ctx.backend.state === "disconnected") {
       return "CloudHike isn't connected. Call request_backend, which opens the Connect Backend dialog for them."
     }
+    if (await publishing(ctx)) return PUBLISHING_NOW
 
     const result = await setUpBackend(ctx.project, { emit: (event) => ctx.run.emit(event) })
     ctx.backend = await getBackendStatus(ctx.projectId, ctx.project.userId)
@@ -260,6 +273,8 @@ const requestBackend = tool<typeof requestBackendSchema, WebPlannerContext>({
     if (ctx.backend.accountConnected && ctx.backend.state !== "disconnected") {
       return "The backend is already connected. If the site is built, call setup_backend."
     }
+    // Connecting sets the backend up, which rewrites the site's files.
+    if (await publishing(ctx)) return PUBLISHING_NOW
     ctx.backendRequested = true
     if (ctx.plan) {
       ctx.plan = await mergeSitePlan(ctx.projectId, { backendNeeded: true })

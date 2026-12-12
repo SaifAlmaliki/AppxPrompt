@@ -44,8 +44,10 @@ vi.mock("@/db", async (importOriginal) => {
   return { ...real, db: { select: () => chain() } }
 })
 
+import { PLANNER_HARD_STOP_MS } from "@/lib/agent/turn-budget"
 import {
   deleteSiteHosting,
+  PLANNER_PENDING_MS,
   productionSiteDeps,
   productionSitePublisher,
   SITE_PUBLISH_MAX_DURATION_S,
@@ -134,9 +136,11 @@ describe("productionSiteDeps", () => {
     expect(order).toEqual(["sync", "gate"])
   })
 
-  it("asks for the build again later when the VM can't take the files", async () => {
+  it("says the VM was lost when it can't take the files, so the publish opens it again", async () => {
     mocks.sync.mockResolvedValue(false)
-    expect(await productionSiteDeps().gate(ID, SITE_PLAN)).toMatchObject({ ok: false, step: "build", retry: true })
+    expect(await productionSiteDeps().gate(ID, SITE_PLAN)).toEqual({ ok: false, vmLost: true })
+    mocks.sync.mockRejectedValue(new Error("gone"))
+    expect(await productionSiteDeps().gate(ID, SITE_PLAN)).toEqual({ ok: false, vmLost: true })
     expect(mocks.runGateStep).not.toHaveBeenCalled()
   })
 
@@ -146,14 +150,42 @@ describe("productionSiteDeps", () => {
     expect(mocks.openForBuild).toHaveBeenCalledWith({ projectId: ID, userId: 7 })
   })
 
-  it("sends the live owner secret, and calls the agent busy only while a build is active", async () => {
+  it("sends the live owner secret", async () => {
     mocks.siteRuntimeSecrets.mockResolvedValue({ APPX_OWNER_SECRET: "s" })
     expect(await productionSiteDeps().runtimeSecrets(ID)).toEqual({ APPX_OWNER_SECRET: "s" })
     expect(mocks.siteRuntimeSecrets).toHaveBeenCalledWith(ID, "live")
-    mocks.activeBuild.mockResolvedValue(null)
-    expect(await productionSiteDeps().agentBusy(ID)).toBe(false)
-    mocks.activeBuild.mockResolvedValue({ id: "b1" })
-    expect(await productionSiteDeps().agentBusy(ID)).toBe(true)
+  })
+
+  describe("agentBusy", () => {
+    const ago = (ms: number) => new Date(Date.now() - ms)
+
+    it("is true while a build is active, without reading the chat", async () => {
+      mocks.activeBuild.mockResolvedValue({ id: "b1" })
+      expect(await productionSiteDeps().agentBusy(ID)).toBe(true)
+      expect(mocks.selects).toEqual([])
+    })
+
+    it("is true while the chat's latest message is the person's and recent: a planner turn is pending or running", async () => {
+      mocks.activeBuild.mockResolvedValue(null)
+      mocks.selects.push([{ role: "user", createdAt: ago(60_000) }])
+      expect(await productionSiteDeps().agentBusy(ID)).toBe(true)
+      mocks.selects.push([{ role: "user", createdAt: ago(PLANNER_PENDING_MS - 5_000) }])
+      expect(await productionSiteDeps().agentBusy(ID)).toBe(true)
+    })
+
+    it("is false once the agent answered, for an empty chat, and for a person's message older than the bound", async () => {
+      mocks.activeBuild.mockResolvedValue(null)
+      mocks.selects.push([{ role: "assistant", createdAt: ago(1_000) }])
+      expect(await productionSiteDeps().agentBusy(ID)).toBe(false)
+      mocks.selects.push([])
+      expect(await productionSiteDeps().agentBusy(ID)).toBe(false)
+      mocks.selects.push([{ role: "user", createdAt: ago(PLANNER_PENDING_MS + 1_000) }])
+      expect(await productionSiteDeps().agentBusy(ID)).toBe(false)
+    })
+
+    it("bounds a pending turn by more than the planner's hard stop", () => {
+      expect(PLANNER_PENDING_MS).toBeGreaterThan(PLANNER_HARD_STOP_MS)
+    })
   })
 
   it("refreshes the generated files and reads the stored ones", async () => {
