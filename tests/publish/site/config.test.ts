@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { siteHost, siteProjectName, sitePublishingAvailable, sitesConfig } from "@/lib/publish/site/config"
+import { appOriginReady, siteHost, siteProjectName, sitePublishingAvailable, sitesConfig } from "@/lib/publish/site/config"
 
 const BASE = { SITES_VERCEL_TOKEN: "t", SITES_VERCEL_TEAM_ID: "team", SITES_HOLDING_PROJECT: "prj_h" }
 const NOW = Date.parse("2026-12-12T00:00:00Z")
@@ -50,6 +50,20 @@ describe("sitePublishingAvailable", () => {
     const env = { ...ready, SESSION_COOKIE_LEGACY_UNTIL: "2026-12-20T00:00:00Z" }
     expect(sitePublishingAvailable(env, NOW)).toBe(false)
     expect(sitePublishingAvailable(env, Date.parse("2026-12-20T00:00:01Z"))).toBe(true)
+  })
+})
+
+describe("appOriginReady", () => {
+  it("needs AppxPrompt's public https address", () => {
+    expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "https://appxprompt.com" })).toBe(true)
+    expect(appOriginReady({ NEXT_PUBLIC_APP_URL: " https://app.example.com/ " })).toBe(true)
+    expect(appOriginReady({})).toBe(false)
+    expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "" })).toBe(false)
+    expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "http://appxprompt.com" })).toBe(false)
+    expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "https://localhost:3000" })).toBe(false)
+    expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "https://127.0.0.1" })).toBe(false)
+    expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "https://app.localhost" })).toBe(false)
+    expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "not a url" })).toBe(false)
   })
 })
 

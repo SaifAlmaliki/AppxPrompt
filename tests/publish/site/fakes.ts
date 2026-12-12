@@ -1,7 +1,185 @@
-// An in-memory SitePublishStore with the same guards as the database one.
+// An in-memory SitePublishStore with the same guards as the database one, a recording Vercel, a Jobs queue and a clock.
+
+import { createHash } from "node:crypto"
 
 import type { ReleasedSiteName, SitePublish } from "@/db/schema"
 import { attemptPatch, canBeginAttempt, nameIsHeld, outcomeValues, type SitePublishStore } from "@/lib/publish/site/store"
+import type { DeploymentState, SiteDeploymentFile, SiteEnvVar, VercelSites } from "@/lib/publish/site/vercel"
+
+type VercelMethod = keyof VercelSites
+
+type FakeDeployment = { projectId: string; name: string; files: SiteDeploymentFile[]; meta: Record<string, string>; state: DeploymentState; errorMessage: string | null }
+
+/** A Vercel sites team in memory. Every call is recorded; `failNext` makes a method's next calls throw. */
+export function fakeVercel() {
+  const calls = {
+    ensureProject: [] as string[],
+    upsertEnv: [] as { projectId: string; vars: SiteEnvVar[] }[],
+    uploadFile: [] as string[],
+    createDeployment: [] as { projectId: string; name: string; files: SiteDeploymentFile[]; meta: Record<string, string> }[],
+    getDeployment: [] as string[],
+    findDeploymentByMeta: [] as [string, string, string][],
+    buildLogTail: [] as string[],
+    listDomains: [] as string[],
+    addDomain: [] as [string, string][],
+    removeDomain: [] as [string, string][],
+    deleteProject: [] as string[],
+  }
+  /** Project ids by name. */
+  const projects = new Map<string, string>()
+  /** Each project's domains, by project id. */
+  const domains = new Map<string, string[]>()
+  const deployments = new Map<string, FakeDeployment>()
+  /** Uploaded file contents, by sha. */
+  const uploads = new Map<string, Buffer>()
+  const failures = new Map<VercelMethod, unknown[]>()
+  let logTail = ""
+  let projectCount = 0
+  let deploymentCount = 0
+
+  const maybeFail = (method: VercelMethod) => {
+    const queued = failures.get(method)
+    if (queued && queued.length > 0) throw queued.shift()
+  }
+
+  const vercel: VercelSites = {
+    async ensureProject(name) {
+      calls.ensureProject.push(name)
+      maybeFail("ensureProject")
+      let id = projects.get(name)
+      if (!id) {
+        id = `prj_${++projectCount}`
+        projects.set(name, id)
+        domains.set(id, [`${name}.vercel.app`])
+      }
+      return { id }
+    },
+    async upsertEnv(projectId, vars) {
+      calls.upsertEnv.push({ projectId, vars })
+      maybeFail("upsertEnv")
+    },
+    async uploadFile(data) {
+      const sha = createHash("sha1").update(data).digest("hex")
+      calls.uploadFile.push(sha)
+      maybeFail("uploadFile")
+      uploads.set(sha, Buffer.from(data))
+      return { sha, size: data.byteLength }
+    },
+    async createDeployment(input) {
+      calls.createDeployment.push(input)
+      maybeFail("createDeployment")
+      const id = `dpl_${++deploymentCount}`
+      deployments.set(id, { ...input, state: "building", errorMessage: null })
+      return { id }
+    },
+    async getDeployment(id) {
+      calls.getDeployment.push(id)
+      maybeFail("getDeployment")
+      const deployment = deployments.get(id)
+      if (!deployment) throw new Error(`no deployment ${id}`)
+      return { state: deployment.state, errorMessage: deployment.errorMessage }
+    },
+    async findDeploymentByMeta(projectId, key, value) {
+      calls.findDeploymentByMeta.push([projectId, key, value])
+      maybeFail("findDeploymentByMeta")
+      for (const [id, deployment] of deployments) if (deployment.projectId === projectId && deployment.meta[key] === value) return id
+      return null
+    },
+    async buildLogTail(id) {
+      calls.buildLogTail.push(id)
+      maybeFail("buildLogTail")
+      return logTail
+    },
+    async listDomains(projectId) {
+      calls.listDomains.push(projectId)
+      maybeFail("listDomains")
+      return [...(domains.get(projectId) ?? [])]
+    },
+    async addDomain(projectId, domain) {
+      calls.addDomain.push([projectId, domain])
+      maybeFail("addDomain")
+      const list = domains.get(projectId) ?? []
+      if (!list.includes(domain)) domains.set(projectId, [...list, domain])
+    },
+    async removeDomain(projectId, domain) {
+      calls.removeDomain.push([projectId, domain])
+      maybeFail("removeDomain")
+      domains.set(projectId, (domains.get(projectId) ?? []).filter((name) => name !== domain))
+    },
+    async deleteProject(idOrName) {
+      calls.deleteProject.push(idOrName)
+      maybeFail("deleteProject")
+      for (const [name, id] of projects) if (name === idOrName || id === idOrName) projects.delete(name)
+    },
+  }
+
+  return {
+    vercel,
+    calls,
+    projects,
+    domains,
+    deployments,
+    uploads,
+    /** Moves a deployment to `state`. */
+    state(id: string, state: DeploymentState, errorMessage: string | null = null) {
+      const deployment = deployments.get(id)
+      if (!deployment) throw new Error(`no deployment ${id}`)
+      deployments.set(id, { ...deployment, state, errorMessage })
+    },
+    /** An existing deployment, as if a request died after creating it. */
+    addDeployment(id: string, deployment: Omit<FakeDeployment, "state" | "errorMessage"> & { state?: DeploymentState }) {
+      deployments.set(id, { state: "building", errorMessage: null, ...deployment })
+    },
+    setLogTail(text: string) {
+      logTail = text
+    },
+    failNext(method: VercelMethod, ...errors: unknown[]) {
+      failures.set(method, [...(failures.get(method) ?? []), ...errors])
+    },
+    /** What a deployment's file at `path` was uploaded as. */
+    deployedText(deploymentIndex: number, path: string): string | undefined {
+      const file = calls.createDeployment[deploymentIndex]?.files.find((entry) => entry.file === path)
+      return file ? uploads.get(file.sha)?.toString("utf8") : undefined
+    },
+    vercelCalls(): number {
+      return Object.values(calls).reduce((sum, list) => sum + list.length, 0)
+    },
+  }
+}
+
+export function fakeClock(start: number) {
+  let now = start
+  return {
+    now: () => now,
+    advance(ms: number) {
+      now += ms
+    },
+  }
+}
+
+export type QueuedJob = { projectId: string; attemptId: string; delayMs: number }
+
+/** CloudHike Jobs in memory: `drain` delivers each queued job in turn, moving the clock on by its delay first. */
+export function fakeJobs(clock: { advance(ms: number): void }) {
+  const queue: QueuedJob[] = []
+  const delivered: QueuedJob[] = []
+  return {
+    queue,
+    delivered,
+    async enqueue(projectId: string, attemptId: string, delayMs = 0) {
+      queue.push({ projectId, attemptId, delayMs })
+    },
+    async drain(advance: (projectId: string, attemptId: string) => Promise<void>, max = 500) {
+      for (let i = 0; queue.length > 0; i++) {
+        if (i >= max) throw new Error("The Jobs queue never emptied")
+        const job = queue.shift()!
+        delivered.push(job)
+        clock.advance(job.delayMs)
+        await advance(job.projectId, job.attemptId)
+      }
+    },
+  }
+}
 
 export function blankSitePublish(projectId: string, now = new Date()): SitePublish {
   return {

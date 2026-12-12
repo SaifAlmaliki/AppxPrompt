@@ -29,6 +29,24 @@ export function sitePublishingAvailable(env: Env = process.env, now = Date.now()
   return sitesConfig(env) !== null && Boolean(env.CLOUDHIKE_ENCRYPTION_KEY) && !legacySessionAccepted(now, env)
 }
 
+const LOOPBACK_HOST = /^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|\[::1?\]|0\.0\.0\.0)$/i
+
+/**
+ * Whether NEXT_PUBLIC_APP_URL is AppxPrompt's public https address. A published site bakes it in (its hosts and its
+ * backend config), so a local or plain-http one can't go out.
+ */
+export function appOriginReady(env: Env = process.env): boolean {
+  const raw = env.NEXT_PUBLIC_APP_URL?.trim()
+  if (!raw) return false
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return false
+  }
+  return url.protocol === "https:" && !LOOPBACK_HOST.test(url.hostname)
+}
+
 export function siteProjectName(projectId: string): string {
   return `site-${projectId}`
 }

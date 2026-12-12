@@ -124,6 +124,7 @@ describe("errors messages", () => {
       service: "s",
       services: "s",
       state: "paused",
+      names: "STRIPE_SECRET_KEY",
     };
     for (const locale of ["en", "ar"] as const) {
       const t = strictTranslator(locale, "errors");

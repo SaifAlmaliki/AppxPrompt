@@ -40,8 +40,11 @@ export type PublishStatus = {
   builds: AppBuildSummary[]
 }
 
-/** `expo`: the person hasn't connected Expo, or Expo no longer accepts their token. */
-export type PublishErrorCode = "expo"
+/**
+ * `expo`: the person hasn't connected Expo, or Expo no longer accepts their token. `remove-badge`: a website's badge
+ * stays on Free (the upgrade prompt's reason).
+ */
+export type PublishErrorCode = "expo" | "remove-badge"
 
 /** What someone needs to set up Apple credentials for this app, shown instead of starting a build. */
 export type IosSetup = {

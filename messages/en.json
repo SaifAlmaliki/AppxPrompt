@@ -2086,7 +2086,21 @@
     "siteNameReserved": "That address is reserved. Choose another.",
     "siteNameTaken": "Another site already uses that address. Choose another.",
     "siteNameBusy": "Wait for publishing to finish before changing the address.",
-    "siteNameStillInUse": "That address is still being released. Try again in a minute."
+    "siteNameStillInUse": "That address is still being released. Try again in a minute.",
+    "sitePublishUnavailable": "Publishing websites isn't set up on this server yet.",
+    "sitePublishRunning": "This site is already being published. Wait for it to finish.",
+    "siteSuspended": "This site has been taken down by AppxPrompt. Contact support to find out more.",
+    "sitePublishAgentBusy": "Wait for the agent to finish, then publish.",
+    "sitePublishNothingBuilt": "Build your site's pages before publishing it.",
+    "sitePublishNeedsBackend": "Your site saves data or has sign-in pages, so it needs a backend. Connect one, then publish.",
+    "sitePublishLimit": "You've reached today's limit for publishing websites. Try again tomorrow.",
+    "sitePublishMissingEnv": "Your site needs settings that aren't connected yet: {names}. Connect them, then publish.",
+    "sitePublishBuildFailed": "Your site has a problem that stops it from building, so it wasn't published. The version that was online stays online.",
+    "sitePublishCheckUnavailable": "We couldn't check your site before publishing. Try again in a few minutes.",
+    "sitePublishStartFailed": "Publishing couldn't start. Try again.",
+    "sitePublishNeverReached": "Publishing stopped before it finished. Try again.",
+    "sitePublishCancelled": "Publishing was cancelled. Try again.",
+    "siteBadgeLocked": "Removing the badge is part of Pro."
   },
   "status": {
     "readingMessage": "Reading your message…",

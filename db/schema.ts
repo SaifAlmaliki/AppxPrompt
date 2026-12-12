@@ -667,8 +667,11 @@ export const sitePublishes = pgTable(
     status: sitePublishStatus("status").default("idle").notNull(),
     /** The step of the publish that's running. Null unless deploying. */
     step: text("step").$type<SitePublishStep>(),
-    /** The quality gate command the publish is running, one per Jobs delivery. */
-    gateStep: text("gate_step").$type<GateStep>(),
+    /**
+     * Where the running publish is within its step, and how often that stage was retried: one Jobs delivery each.
+     * Written and read only by lib/publish/site/publish.ts (`SitePublishStage`).
+     */
+    gateStep: text("gate_step"),
     /** The publish allowed to write. An older one's writes are ignored. */
     attemptId: uuid("attempt_id"),
     deploymentId: text("deployment_id"),

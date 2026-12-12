@@ -2086,7 +2086,21 @@
     "siteNameReserved": "هذا العنوان محجوز. اختر عنوانًا آخر.",
     "siteNameTaken": "يستخدم موقع آخر هذا العنوان. اختر عنوانًا آخر.",
     "siteNameBusy": "انتظر حتى ينتهي النشر قبل تغيير العنوان.",
-    "siteNameStillInUse": "لا يزال هذا العنوان قيد التحرير. حاول مرة أخرى بعد دقيقة."
+    "siteNameStillInUse": "لا يزال هذا العنوان قيد التحرير. حاول مرة أخرى بعد دقيقة.",
+    "sitePublishUnavailable": "نشر المواقع غير مُعدّ على هذا الخادم بعد.",
+    "sitePublishRunning": "يجري نشر هذا الموقع الآن. انتظر حتى ينتهي.",
+    "siteSuspended": "أوقفت AppxPrompt هذا الموقع. تواصل مع الدعم لمعرفة المزيد.",
+    "sitePublishAgentBusy": "انتظر حتى ينتهي الوكيل، ثم انشر.",
+    "sitePublishNothingBuilt": "أنشئ صفحات موقعك قبل نشره.",
+    "sitePublishNeedsBackend": "يحفظ موقعك بيانات أو فيه صفحات تتطلب تسجيل الدخول، لذا يحتاج إلى واجهة خلفية. اربط واحدة ثم انشر.",
+    "sitePublishLimit": "وصلت إلى حدّ نشر المواقع لهذا اليوم. حاول مرة أخرى غدًا.",
+    "sitePublishMissingEnv": "يحتاج موقعك إلى إعدادات غير متصلة بعد: {names}. اربطها ثم انشر.",
+    "sitePublishBuildFailed": "في موقعك مشكلة تمنع بناءه، لذلك لم يُنشر. تبقى النسخة المنشورة سابقًا متاحة.",
+    "sitePublishCheckUnavailable": "تعذّر فحص موقعك قبل النشر. حاول مرة أخرى بعد بضع دقائق.",
+    "sitePublishStartFailed": "تعذّر بدء النشر. حاول مرة أخرى.",
+    "sitePublishNeverReached": "توقف النشر قبل أن يكتمل. حاول مرة أخرى.",
+    "sitePublishCancelled": "أُلغي النشر. حاول مرة أخرى.",
+    "siteBadgeLocked": "إزالة الشارة جزء من خطة Pro."
   },
   "status": {
     "readingMessage": "جارٍ قراءة رسالتك…",
