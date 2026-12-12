@@ -4,6 +4,7 @@ import { parse } from "@babel/parser"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
+  BADGE_PROBLEM,
   packageOf,
   scannedForTokens,
   siteFileCheck,
@@ -246,6 +247,21 @@ describe("the brief's cases", () => {
     const stamped = { ...goodMarketingPage, content: goodMarketingPage.content.replace("<section", '<section data-af-source="x:1:section"') }
     expect(stamped.content).not.toBe(goodMarketingPage.content)
     expect(fatal(stamped)).toEqual([expect.stringMatching(/data-af-source/)])
+  })
+
+  it("refuses a file that touches the published site's badge, which only publishing adds", () => {
+    for (const code of [
+      '<style>{".appx-badge { display: none }"}</style>',
+      'document.querySelector("a[href*=\'ref=badge\']")?.remove()',
+      "AppxBadge",
+      "Made with AppxPrompt",
+      "صُنع باستخدام AppxPrompt",
+    ]) {
+      const tampered = { ...goodMarketingPage, content: goodMarketingPage.content.replace("</section>", `<p>{${JSON.stringify(code)}}</p></section>`) }
+      expect(tampered.content, code).not.toBe(goodMarketingPage.content)
+      expect(fatal(tampered), code).toContain(BADGE_PROBLEM)
+    }
+    expect(fatal(goodMarketingPage)).not.toContain(BADGE_PROBLEM)
   })
 
   it("checks imports", () => {

@@ -456,6 +456,23 @@ describe("SEO files", () => {
     expect(file(siteShellFiles(ar), "app/opengraph-image.tsx")).not.toContain("siteConfig.tagline")
   })
 
+  it.each(["Café 🌿", "鍼灸院", "عيادة", "שלום", "Physio ✨"])("draws the share image without text for %s", (siteName) => {
+    const og = file(siteShellFiles({ ...plan, siteName }), "app/opengraph-image.tsx")
+    expect(og).not.toContain("{siteConfig.name}") // the colour-only layout
+    expect(renderToStaticMarkup(load({ ...plan, siteName }, "app/opengraph-image.tsx").exports.default().element).replace(/<[^>]*>/g, "")).toBe("")
+  })
+
+  it("draws the share image without text when the tagline can't be drawn either", () => {
+    expect(file(siteShellFiles({ ...plan, tagline: "Physio für alle 💪" }), "app/opengraph-image.tsx")).not.toContain("{siteConfig.name}")
+    expect(file(siteShellFiles({ ...plan, tagline: "理学療法" }), "app/opengraph-image.tsx")).not.toContain("{siteConfig.name}")
+  })
+
+  it("keeps the text on a share image the default font can draw", () => {
+    for (const siteName of ["Harbour Physio", "Café Ñandú & Co. — 24/7", "Zoë's Physio (Leith) #1"])
+      expect(file(siteShellFiles({ ...plan, siteName }), "app/opengraph-image.tsx"), siteName).toContain("{siteConfig.name}")
+    expect(file(siteShellFiles({ ...plan, siteName: "Harbour Physio" }), "app/opengraph-image.tsx")).toContain("{siteConfig.tagline}")
+  })
+
   it("draws the icon from the site name's first character", () => {
     const linen = DESIGN_DIRECTIONS["calm-clinical"].themes.find((t) => t.id === "linen")!
     const icon = file(siteShellFiles(plan), "app/icon.svg")

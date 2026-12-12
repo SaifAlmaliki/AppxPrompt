@@ -278,6 +278,15 @@ describe("siteHostsFile", () => {
     ]) {
       vi.stubEnv("NEXT_PUBLIC_APP_URL", url)
       expect(JSON.parse(siteHostsFile()), url).toEqual({ connect: [], frameAncestors: [origin], images: [] })
+      expect(JSON.parse(siteHostsFile(null, { publish: true })), url).toEqual({ connect: [], frameAncestors: [], images: [] })
     }
+  })
+
+  it("gives a published site the same hosts, minus a local AppxPrompt", () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://appxprompt.com")
+    vi.stubEnv("IMAGEKIT_URL_ENDPOINT", "https://ik.imagekit.io/appx")
+    const backend = { apiPath: "/api/apps/p1", authUrl: "https://auth.x/api/auth", authKey: null, services: [] }
+    expect(siteHostsFile(backend, { publish: true })).toBe(siteHostsFile(backend))
+    expect(siteHostsFile(null, { publish: false })).toBe(siteHostsFile(null))
   })
 })

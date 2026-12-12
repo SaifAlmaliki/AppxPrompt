@@ -6,6 +6,7 @@ import { parse } from "@babel/parser"
 
 import { BANNED_PHRASES } from "@/lib/agent/web/content-rules"
 import { siteDataCheck } from "@/lib/agent/web/validate-site-data"
+import { mentionsBadge } from "@/lib/generated-site/badge-marks"
 import { isSafeSitePath, isTemplateOwned, type SiteFile } from "@/lib/generated-site/files"
 import { isAllowedSiteImport, SITE_ALLOWED_PACKAGES, SITE_TOOLING_PACKAGES } from "@/lib/generated-site/packages"
 import { SECTION_LIBRARY, SITE_SECTION_FILES, SITE_TEMPLATE_EXPORTS, SITE_UI_KIT_FILES, UI_KIT } from "@/lib/generated-site/sections"
@@ -861,6 +862,9 @@ function isClientFile(program: Node): boolean {
 export const STAMPED_PROBLEM =
   "It has data-af-source or data-af-version attributes, which only the preview adds to its own copy, so remove every one of them."
 
+export const BADGE_PROBLEM =
+  'It names the published site\'s "Made with AppxPrompt" badge (appx-badge, AppxBadge, ref=badge or its text), which only publishing adds, so leave the badge out of the code entirely.'
+
 function unparsedProblem(error: unknown): string {
   const reason = error instanceof Error ? error.message : String(error)
   return `It doesn't parse (${reason}), so write the complete file as valid TypeScript and JSX.`
@@ -886,16 +890,18 @@ export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: st
   const kind = siteFileKind(file.path, ctx.plan) as SiteFileKind
   // The writers remove the stamps they can, so one left here would only make putSiteFiles throw.
   const stamped = isStamped(file.content) ? [STAMPED_PROBLEM] : []
+  // Publishing refuses a file that names the badge, since it could hide or restyle it.
+  const marked = [...stamped, ...(mentionsBadge(file.content) ? [BADGE_PROBLEM] : [])]
 
   let program: Node
   try {
     program = parseModule(file.content)
   } catch (error) {
-    return { fatal: [unparsedProblem(error), ...stamped], style: [] }
+    return { fatal: [unparsedProblem(error), ...marked], style: [] }
   }
 
   const isClient = isClientFile(program)
-  const fatal: string[] = [...stamped]
+  const fatal: string[] = [...marked]
   if (kind === "page" && !hasDefaultExport(program)) {
     fatal.push("It has no default export, so export the page as `export default function <Name>Page()`.")
   }

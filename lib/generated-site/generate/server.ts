@@ -233,13 +233,19 @@ export function siteImageHosts(): string[] {
   return list([httpsUrl(process.env.IMAGEKIT_URL_ENDPOINT)?.host])
 }
 
+/** AppxPrompt's own origin, when NEXT_PUBLIC_APP_URL is a plain https address. */
+export function siteAppOrigin(): string | undefined {
+  return httpsUrl(process.env.NEXT_PUBLIC_APP_URL)?.origin
+}
+
 /**
  * The content of lib/site-hosts.json, from AppxPrompt's own settings and the site's backend: the browser calls
- * AppxPrompt's data API and, once the site has one, CloudHike Auth.
+ * AppxPrompt's data API and, once the site has one, CloudHike Auth. A published site (`publish`) never lets a local
+ * AppxPrompt frame it.
  */
-export function siteHostsFile(backend?: SiteBackend | null): string {
-  const app = httpsUrl(process.env.NEXT_PUBLIC_APP_URL)?.origin
-  const localApp = localHttpOrigin(process.env.NEXT_PUBLIC_APP_URL)
+export function siteHostsFile(backend?: SiteBackend | null, options: { publish?: boolean } = {}): string {
+  const app = siteAppOrigin()
+  const localApp = options.publish ? undefined : localHttpOrigin(process.env.NEXT_PUBLIC_APP_URL)
   const auth = httpsUrl(backend?.authUrl ?? undefined)?.origin
   const hosts: SiteHosts = { images: siteImageHosts(), connect: list([app, auth]), frameAncestors: list([app, localApp]) }
   const sorted = { connect: hosts.connect, frameAncestors: hosts.frameAncestors, images: hosts.images }

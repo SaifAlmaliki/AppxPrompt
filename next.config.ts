@@ -8,10 +8,31 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   // Dev only: lets the app be opened through an ngrok tunnel (see JOBS_PUBLIC_URL).
   allowedDevOrigins: ["*.ngrok-free.app", "*.ngrok-free.dev"],
-  // The sandbox runner reads this file at runtime, so the trace has to ship it with the route.
+  // The sandbox runner reads this file at runtime, and publishing a website reads the site template
+  // (lib/generated-site/template-files.ts), so the trace has to ship them with their routes.
   outputFileTracingIncludes: {
     // Keys are picomatch route globs, and `[` is a glob character, so the dynamic segments are `*` and `**`.
     "/api/apps/*/server/**": ["./sandbox-runtime/dist/server.mjs"],
+    "/api/jobs/site-publish": ["./site-template/**/*"],
+  },
+  // The template's local installs, builds and tool output, which template-files.ts skips too (isTemplateLeftover).
+  outputFileTracingExcludes: {
+    "/api/jobs/site-publish": [
+      "./site-template/node_modules/**",
+      "./site-template/**/node_modules/**",
+      "./site-template/.next*/**",
+      "./site-template/.git/**",
+      "./site-template/.vercel/**",
+      "./site-template/.superpowers/**",
+      "./site-template/coverage/**",
+      "./site-template/test-results/**",
+      "./site-template/**/.env*",
+      "./site-template/**/*.tsbuildinfo",
+      "./site-template/next-env.d.ts",
+      "./site-template/AGENTS.md",
+      "./site-template/CLAUDE.md",
+      "./site-template/.sample-files.json",
+    ],
   },
   async headers() {
     return [

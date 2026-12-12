@@ -507,11 +507,22 @@ export default function robots(): MetadataRoute.Robots {
 `
 }
 
-function openGraphImage(shell: Shell): string {
+// next/og's default font draws Latin text only: no other script, and no emoji.
+const LATIN_OR_COMMON = /^[\p{Script=Latin}\p{Script=Common}]*$/u
+const EMOJI = /\p{Extended_Pictographic}/u
+
+/** Whether the share image's default font can draw `value`. */
+function drawable(value: unknown): boolean {
+  const normalized = text(value).normalize("NFC")
+  return LATIN_OR_COMMON.test(normalized) && !EMOJI.test(normalized)
+}
+
+function openGraphImage(plan: SitePlan, shell: Shell): string {
   const c = (token: keyof SiteTheme["colors"]) => literal(shell.theme.colors[token])
-  // The default share-image font has no Arabic glyphs, so an Arabic site's image is colour alone.
+  // The default share-image font has no Arabic glyphs, so an Arabic site's image is colour alone, as is one whose
+  // name or tagline holds anything else the font can't draw.
   const body =
-    shell.locale === "ar"
+    shell.locale === "ar" || !drawable(plan.siteName) || !drawable(plan.tagline)
       ? `<div
         style={{
           display: "flex",
@@ -611,7 +622,7 @@ export function siteShellFiles(plan: SitePlan): SiteFile[] {
     ]),
     { path: "app/sitemap.ts", content: sitemapFile(plan) },
     { path: "app/robots.ts", content: robotsFile(plan) },
-    { path: "app/opengraph-image.tsx", content: openGraphImage(shell) },
+    { path: "app/opengraph-image.tsx", content: openGraphImage(plan, shell) },
     { path: "app/icon.svg", content: iconSvg(plan, shell) },
   ]
 }
