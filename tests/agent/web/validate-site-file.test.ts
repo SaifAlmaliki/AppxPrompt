@@ -378,6 +378,7 @@ describe("fatal problems", () => {
   it("keeps server-only code out of client components", () => {
     expect(fatal(clientComponent(`import "server-only"`))[0]).toMatch(/client component/)
     expect(fatal(clientComponent(`import { fetchWithTimeout } from "@/server/http"`))[0]).toMatch(/client component/)
+    expect(fatal(clientComponent(`import { data } from "@/server/data"`))[0]).toMatch(/client component/)
     expect(fatal(clientComponent(`import { useCollection } from "@/lib/backend"`))).toEqual([])
     expect(fatal(clientComponent(`import { siteConfig } from "@/lib/site-config"`))).toEqual([])
     expect(fatal(component(`import { env } from "@/lib/env"`))).toEqual([])

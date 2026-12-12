@@ -1,0 +1,261 @@
+// Writes a generated site's server/data.ts: how its routes and server components reach the site's records on
+// AppxPrompt's data API, with the site's server key, which never leaves the server.
+
+import type { SiteFile } from "@/lib/generated-site/files"
+import { SITE_BACKEND_COPY, SITE_HOLDS_SOURCE, siteBackendConfig } from "@/lib/generated-site/generate/backend"
+import { checkSiteCollections, siteSchemaName } from "@/lib/generated-site/generate/data"
+import type { SitePlan } from "@/lib/site-protocol"
+
+/** How long a server call to the data API may take before it's given up. */
+export const SERVER_DATA_TIMEOUT_MS = 10_000
+
+// Only an absolute address can be fetched from the server; anything else counts as not connected.
+function serverApiUrl(plan: SitePlan): string | null {
+  const config = siteBackendConfig(plan.backend)
+  if (config.provider !== "cloudhike" || !/^https?:\/\/[^/]/.test(config.apiUrl)) return null
+  return config.apiUrl
+}
+
+function dataFile(plan: SitePlan): string {
+  const collections = Array.isArray(plan.collections) ? plan.collections : []
+  checkSiteCollections(collections)
+  const copy = SITE_BACKEND_COPY[plan.locale === "ar" ? "ar" : "en"]
+  const schemas = collections.map((collection) => ({ name: collection.name, schema: siteSchemaName(collection.typeName) }))
+  const imported = schemas.map((entry) => entry.schema).sort()
+  const entries = schemas.map((entry) => `  ${JSON.stringify(entry.name)}: ${entry.schema},\n`).join("")
+  return `import "server-only";
+
+import { z } from "zod";
+
+import { env } from "@/lib/env";
+${imported.length > 0 ? `import { ${imported.join(", ")} } from "@/lib/schemas";\n` : ""}import { HttpError } from "@/server/http";
+
+// The site's records live on AppxPrompt's data API. Only this file holds the site's server key, and it only ever
+// sends it there: a page or a client component never sees it.
+
+const API_URL: string | null = ${JSON.stringify(serverApiUrl(plan))};
+const TIMEOUT_MS = ${SERVER_DATA_TIMEOUT_MS};
+
+const COPY = ${JSON.stringify(copy, null, 2)};
+
+/** Each collection's schema from lib/schemas, which the gateway's answers are checked against. */
+const SCHEMAS: Record<string, z.ZodObject> = {
+${entries}};
+
+// A collection the plan doesn't have: its records are only known to have an id.
+const ANY_RECORD = z.looseObject({ id: z.string() });
+
+const COLLECTION_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
+
+type Mode = { kind: "app" } | { kind: "caller"; request: Request };
+type Stamp = "id" | "createdAt" | "updatedAt";
+type Answer = { message?: unknown; code?: unknown; field?: unknown } | null;
+
+/** The site's backend isn't connected, or doesn't take the site's server key. Routes answer it as 503. */
+export class BackendNotConnected extends Error {
+  constructor() {
+    super(COPY.needsBackend);
+    this.name = "BackendNotConnected";
+  }
+}
+
+/** The request needs a signed-in visitor. Routes answer it as 401. */
+export class SignInRequired extends Error {
+  constructor() {
+    super(COPY.signInRequired);
+    this.name = "SignInRequired";
+  }
+}
+
+/** The backend refused the values, with its message for the visitor. Routes answer it as 400. */
+export class RecordInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RecordInputError";
+  }
+}
+
+/**
+ * Another record already has a unique value, such as a time that was just booked, or an idempotency key was used
+ * for different details. \`field\` names the field. Routes answer it as 409 "conflict", never as done.
+ */
+export class RecordConflictError extends Error {
+  field?: string;
+
+  constructor(message: string, field?: string) {
+    super(message);
+    this.name = "RecordConflictError";
+    this.field = field;
+  }
+}
+
+export interface ServerCollection<T> {
+  list(): Promise<T[]>;
+  get(id: string): Promise<T | null>;
+  insert(values: Omit<T, Stamp>): Promise<T>;
+  update(id: string, changes: Partial<Omit<T, Stamp>>): Promise<T | null>;
+  remove(id: string): Promise<void>;
+  /**
+   * Inserts the values with \`idempotencyKey: key\`, once: sent again with the same key and details, it returns the
+   * first record with \`created: false\`. The same key with different details throws RecordConflictError.
+   * Use it for bookings, orders and payment events.
+   */
+  insertOnce(values: Omit<T, Stamp | "idempotencyKey">, key: string): Promise<{ record: T; created: boolean }>;
+}
+
+${SITE_HOLDS_SOURCE}
+const fields = (value: unknown) => value as Record<string, unknown>;
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function answerOf(body: unknown): Answer {
+  return typeof body === "object" && body !== null ? (body as Answer) : null;
+}
+
+const isOk = (status: number) => status >= 200 && status < 300;
+
+// An id the gateway's address can't hold, so no record has it.
+const isNoId = (id: string) => typeof id !== "string" || id === "" || id === "." || id === "..";
+
+function recordSchema(name: string): z.ZodType {
+  return Object.hasOwn(SCHEMAS, name) ? SCHEMAS[name].partial().extend({ id: z.string() }) : ANY_RECORD;
+}
+
+// What a gateway answer that isn't a success means. Its body is never logged.
+function failure(mode: Mode, status: number, body: unknown): Error {
+  const answer = answerOf(body);
+  const message = text(answer?.message) ?? COPY.unreachable;
+  if (status === 400) return new RecordInputError(message);
+  if (status === 409) return new RecordConflictError(message, text(answer?.field));
+  // In app mode only the key is checked, so a 401 means it was rotated or revoked.
+  if (status === 401) return mode.kind === "caller" ? new SignInRequired() : new BackendNotConnected();
+  return new Error("The backend answered " + status);
+}
+
+async function send(
+  mode: Mode,
+  name: string,
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<{ status: number; body: unknown }> {
+  const key = env.APPXPROMPT_SERVER_KEY;
+  if (!API_URL || !key) throw new BackendNotConnected();
+  if (!COLLECTION_NAME.test(name)) throw new Error("There's no collection called " + JSON.stringify(name));
+
+  const headers: Record<string, string> = { "x-appxprompt-server-key": key };
+  if (mode.kind === "app") {
+    headers["x-appxprompt-as"] = "app";
+  } else {
+    // Only who's asking is passed on. Whatever else the request carries stays here.
+    const authorization = mode.request.headers.get("authorization");
+    const device = mode.request.headers.get("x-device-id");
+    if (authorization) headers.authorization = authorization;
+    if (device) headers["x-device-id"] = device;
+  }
+  if (init.body !== undefined) headers["content-type"] = "application/json";
+
+  let response: Response;
+  try {
+    response = await fetch(API_URL + "/collections/" + encodeURIComponent(name) + path, {
+      method: init.method ?? "GET",
+      headers,
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      cache: "no-store",
+      // A redirect would carry the key to wherever it points.
+      redirect: "error",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    console.error("Couldn't reach the backend for the " + name + " collection");
+    throw new HttpError("unavailable", COPY.unreachable);
+  }
+  const body: unknown = await response.json().catch(() => null);
+  return { status: response.status, body };
+}
+
+// The gateway's answer is outside the site's data, so it's checked like a visitor's. One that doesn't fit is the
+// backend's fault, never the visitor's: it answers 503, and only the collection and status are logged.
+function checked<R>(name: string, status: number, schema: z.ZodType, value: unknown): R {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data as R;
+  console.error("The backend's answer for the " + name + " collection (" + status + ") didn't match its schema");
+  throw new HttpError("unavailable", COPY.unreachable);
+}
+
+function collection<T>(mode: Mode, name: string): ServerCollection<T> {
+  const schema = recordSchema(name);
+  const one = (id: string) => "/" + encodeURIComponent(id);
+
+  async function list(): Promise<T[]> {
+    const { status, body } = await send(mode, name, "");
+    if (!isOk(status)) throw failure(mode, status, body);
+    return checked<T[]>(name, status, z.array(schema), answerOf(body) && fields(body).items);
+  }
+
+  // One record, or null when there's none with that id.
+  async function record(id: string, init?: { method?: string; body?: unknown }): Promise<T | null> {
+    if (isNoId(id)) return null;
+    const { status, body } = await send(mode, name, one(id), init);
+    if (status === 404) return null;
+    if (!isOk(status)) throw failure(mode, status, body);
+    return checked<T>(name, status, schema, body);
+  }
+
+  async function insert(values: unknown): Promise<{ status: number; body: unknown }> {
+    return send(mode, name, "", { method: "POST", body: values });
+  }
+
+  return {
+    list,
+    get: (id) => record(id),
+    async insert(values) {
+      const { status, body } = await insert(values);
+      if (!isOk(status)) throw failure(mode, status, body);
+      return checked<T>(name, status, schema, body);
+    },
+    update: (id, changes) => record(id, { method: "PATCH", body: changes }),
+    async remove(id) {
+      if (isNoId(id)) return;
+      const { status, body } = await send(mode, name, one(id), { method: "DELETE" });
+      if (!isOk(status) && status !== 404) throw failure(mode, status, body);
+    },
+    async insertOnce(values, key) {
+      if (typeof key !== "string" || key === "") throw new TypeError("insertOnce needs a key");
+      const sent = { ...fields(values), idempotencyKey: key };
+      const { status, body } = await insert(sent);
+      if (isOk(status)) return { record: checked<T>(name, status, schema, body), created: true };
+      const answer = answerOf(body);
+      if (status !== 409 || answer?.code !== "unique") throw failure(mode, status, body);
+      // Maybe a retry of a request that went through. The gateway names the first unique field it checked, which
+      // may be the slot the first request took, so the key is looked up whichever it names. A list that fails
+      // throws why, rather than the bare conflict.
+      const earlier = (await list()).find((item) => fields(item).idempotencyKey === key);
+      const reused = new RecordConflictError(COPY.keyReused, "idempotencyKey");
+      const field = text(answer.field);
+      // Without a record of its own, a taken key belongs to a request this caller can't see, and a taken slot is taken.
+      if (!earlier) throw field === "idempotencyKey" ? reused : new RecordConflictError(text(answer.message) ?? COPY.unreachable, field);
+      if (holds(fields(earlier), sent)) return { record: earlier, created: false };
+      throw reused;
+    },
+  };
+}
+
+export const data = {
+  /** The site's records as the person who made the request sees them: only their own. */
+  asCaller(request: Request) {
+    return { collection: <T = Record<string, unknown>>(name: string) => collection<T>({ kind: "caller", request }, name) };
+  },
+  /** Every record of the site, whoever owns it. Use it only for what the site itself does. */
+  asApp() {
+    return { collection: <T = Record<string, unknown>>(name: string) => collection<T>({ kind: "app" }, name) };
+  },
+};
+`
+}
+
+/** server/data.ts, the server's access to the site's records. */
+export function siteServerFiles(plan: SitePlan): SiteFile[] {
+  return [{ path: "server/data.ts", content: dataFile(plan) }]
+}

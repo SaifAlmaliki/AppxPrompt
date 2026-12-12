@@ -188,6 +188,51 @@ export default function BookingsPage() {
 `,
 }
 
+// A route written against server/data.ts and server/http.ts, for the plan with a CloudHike backend and a unique key.
+const SERVER_ROUTE: SiteFile = {
+  path: "app/api/bookings/route.ts",
+  content: `import { z } from "zod";
+
+import type { Booking } from "@/lib/types";
+import {
+  BackendNotConnected,
+  data,
+  RecordConflictError,
+  type ServerCollection,
+} from "@/server/data";
+import { ok, parseJson, withErrors } from "@/server/http";
+
+const body = z.object({ time: z.string(), key: z.string().min(1) });
+
+export const POST = withErrors(async (request: Request) => {
+  const { time, key } = await parseJson(request, body);
+  const bookings: ServerCollection<Booking> = data
+    .asCaller(request)
+    .collection<Booking>("bookings");
+  const { record, created } = await bookings.insertOnce(
+    { serviceId: "s1", date: "2026-12-14", time, name: "Ana", email: "a@b.c" },
+    key,
+  );
+  const all = await data.asApp().collection<Booking>("bookings").list();
+  const one: Booking | null = await bookings.get(record.id);
+  await bookings.update(record.id, { time });
+  await bookings.remove(record.id);
+  const conflict = new RecordConflictError("Taken.", "time");
+  return ok(
+    {
+      id: record.id,
+      created,
+      count: all.length,
+      found: one !== null,
+      field: conflict.field,
+      offline: new BackendNotConnected() instanceof Error,
+    },
+    created ? 201 : 200,
+  );
+});
+`,
+}
+
 describe("generated files in the site template", () => {
   it.each(Object.keys(PLANS))("type-check for %s", { timeout: 120_000 }, async (name) => {
     const { kept, skipped } = compilable(generatedSiteFiles(PLANS[name]))
@@ -198,6 +243,7 @@ describe("generated files in the site template", () => {
         "lib/fonts.ts",
         "lib/backend/index.ts",
         "server/http.ts",
+        "server/data.ts",
         "app/sitemap.ts",
         "app/layout.tsx",
         "app/not-found.tsx",
@@ -214,7 +260,8 @@ describe("generated files in the site template", () => {
         content: siteFontsFile(direction, locale),
       })),
     )
-    expect(await typeCheck(templateCopy([...kept, ...fonts, BACKEND_PAGE]))).toBe("")
+    const route = PLANS[name].backend ? [SERVER_ROUTE] : []
+    expect(await typeCheck(templateCopy([...kept, ...fonts, BACKEND_PAGE, ...route]))).toBe("")
   })
 
   it.each(Object.keys(PLANS))("passes the template's Biome as generated for %s", { timeout: 60_000 }, async (name) => {
@@ -223,6 +270,8 @@ describe("generated files in the site template", () => {
     expect(await biome(dir, ["check", "--vcs-enabled=false", "components/appx"])).toBe("")
     // lib/backend/ is left out of the formatter, but still linted.
     expect(await biome(dir, ["lint", "--vcs-enabled=false", "lib/backend"])).toBe("")
+    // So is server/: its generated files are left out of the formatter too.
+    expect(await biome(dir, ["lint", "--vcs-enabled=false", "server"])).toBe("")
   })
 
   // The sample site's pages are the first that compose the library's sections, so they check the sections' props too.

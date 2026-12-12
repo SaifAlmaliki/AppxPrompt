@@ -86,6 +86,9 @@ describe("SITE_HTTP_FILE", () => {
       error: { code: "not_connected", message: "Payments aren't set up yet.", service: "stripe" },
     })
 
+    const taken = http.fail("conflict", "That time was just taken.", { field: "slot" })
+    expect(await taken.json()).toEqual({ error: { code: "conflict", message: "That time was just taken.", field: "slot" } })
+
     const logged = vi.spyOn(console, "error").mockImplementation(() => {})
     const secret = new Error("db password=hunter2")
     const hidden = http.jsonError(secret)
@@ -94,6 +97,27 @@ describe("SITE_HTTP_FILE", () => {
     expect(text).not.toContain("hunter2")
     expect(JSON.parse(text)).toEqual({ error: { code: "unavailable", message: "Something went wrong. Try again." } })
     expect(logged).toHaveBeenCalledWith(secret)
+  })
+
+  it("answers server/data.ts's errors by their name, without importing it", async () => {
+    const http = loadHttp({ fetch: hangingFetch })
+    expect(SITE_HTTP_FILE).not.toMatch(/from "@\/server\/data"|from "\.\/data"/)
+    const named = (name: string, message: string, extra: object = {}) => Object.assign(Object.assign(new Error(message), { name }), extra)
+    const cases: [Error, number, object][] = [
+      [named("RecordConflictError", "Taken.", { field: "slot" }), 409, { code: "conflict", message: "Taken.", field: "slot" }],
+      [named("RecordConflictError", "Sent before.", { field: 3 }), 409, { code: "conflict", message: "Sent before." }],
+      [named("BackendNotConnected", "Connect it."), 503, { code: "not_connected", message: "Connect it.", service: "backend" }],
+      [named("SignInRequired", "Sign in."), 401, { code: "sign_in", message: "Sign in." }],
+      [named("RecordInputError", "Please check time."), 400, { code: "bad_request", message: "Please check time." }],
+    ]
+    for (const [error, status, body] of cases) {
+      const response = http.jsonError(error)
+      expect(response.status, error.name).toBe(status)
+      expect(await response.json(), error.name).toEqual({ error: body })
+    }
+    // Only an Error by that name: a plain object never decides the answer.
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    expect(http.jsonError({ name: "RecordInputError", message: "x" }).status).toBe(500)
   })
 
   it("wraps handlers with withErrors and parses JSON bodies", async () => {
@@ -154,13 +178,22 @@ describe("siteEnvFile", () => {
     expect(code).not.toContain("client:")
     expect(() => parse(code, { sourceType: "module", plugins: ["typescript"] })).not.toThrow()
     expect(code).toBe(siteEnvFile(SITE_ENV_VARS))
-    expect(SITE_ENV_VARS).toEqual([
-      {
-        name: "SITE_URL",
-        schema: 'z.url().default("http://localhost:3000")',
-        purpose: "The site's public address, for metadata, the sitemap and robots.txt.",
-      },
+    expect(SITE_ENV_VARS[0]).toEqual({
+      name: "SITE_URL",
+      schema: 'z.url().default("http://localhost:3000")',
+      purpose: "The site's public address, for metadata, the sitemap and robots.txt.",
+    })
+    expect(SITE_ENV_VARS.map((variable) => variable.name)).toEqual([
+      "SITE_URL",
+      "APPX_PROJECT_ID",
+      "APPX_OWNER_SECRET",
+      "APPX_PREVIEW_SECRET",
+      "APPXPROMPT_SERVER_KEY",
     ])
+    for (const variable of SITE_ENV_VARS.slice(1)) {
+      expect(variable.schema, variable.name).toBe("z.string().min(1).optional()")
+      expect(code).toContain(`${variable.name}: z.string().min(1).optional(),`)
+    }
   })
 
   it("builds env that reads process.env on the server", () => {

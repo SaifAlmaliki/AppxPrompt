@@ -9,6 +9,7 @@ import { siteFontsFile } from "@/lib/generated-site/generate/fonts"
 import { SITE_HTTP_FILE, siteEnvFile, siteHostsFile } from "@/lib/generated-site/generate/server"
 import { siteConfigFile, siteShellFiles } from "@/lib/generated-site/generate/shell"
 import { siteGlobalsCss } from "@/lib/generated-site/generate/tokens"
+import { siteServerFiles } from "@/lib/generated-site/server-files"
 import type { SitePlan } from "@/lib/site-protocol"
 
 const FIXED_PATHS = [
@@ -24,6 +25,7 @@ const FIXED_PATHS = [
   "lib/site-config.ts",
   "lib/site-hosts.json",
   "lib/types.ts",
+  "server/data.ts",
   "server/http.ts",
 ] as const
 
@@ -70,6 +72,7 @@ export function generatedSiteFiles(plan: SitePlan): SiteFile[] {
     ...siteBackendFiles({ ...normalized, collections }),
     { path: "lib/env.ts", content: siteEnvFile() },
     { path: "server/http.ts", content: SITE_HTTP_FILE },
+    ...siteServerFiles({ ...normalized, collections }),
     { path: "lib/site-hosts.json", content: siteHostsFile(plan.backend) },
     ...siteShellFiles(normalized),
   ].sort(byPath)

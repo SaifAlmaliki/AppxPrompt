@@ -19,6 +19,7 @@ export type SiteBackendCopy = {
   signInAction: string
   keyReused: string
   uploadsNotReady: string
+  signInRequired: string
 }
 
 /**
@@ -35,6 +36,7 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
     signInAction: "Sign in",
     keyReused: "This request was already sent with different details. Start again.",
     uploadsNotReady: "File uploads aren't ready on this site yet.",
+    signInRequired: "Sign in to continue.",
   },
   ar: {
     needsBackend: "تحتاج هذه الميزة إلى خلفية الموقع. اربطها في AppxPrompt.",
@@ -45,6 +47,7 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
     signInAction: "تسجيل الدخول",
     keyReused: "أُرسل هذا الطلب من قبل بتفاصيل مختلفة. ابدأ من جديد.",
     uploadsNotReady: "رفع الملفات غير متاح على هذا الموقع بعد.",
+    signInRequired: "سجّل الدخول للمتابعة.",
   },
 }
 
@@ -78,6 +81,37 @@ function appOrigin(): string | null {
     return null
   }
 }
+
+/**
+ * How a repeated insert's details are compared with the record its idempotency key already has, as generated code.
+ * The browser's backend and server/data.ts both take this one source, so they always agree.
+ */
+export const SITE_HOLDS_SOURCE = `const STAMPS = ["id", "createdAt", "updatedAt"];
+
+const isBlank = (value: unknown) => value === null || value === undefined || value === "";
+
+// The same value as the gateway may store it: a blank field can be left out, and a number can come back as text.
+function same(a: unknown, b: unknown): boolean {
+  if (isBlank(a) && isBlank(b)) return true;
+  if (isBlank(a) || isBlank(b)) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => same(item, b[index]));
+  }
+  if (typeof a === "object" || typeof b === "object") {
+    if (typeof a !== "object" || typeof b !== "object") return false;
+    const one = a as Record<string, unknown>;
+    const other = b as Record<string, unknown>;
+    return [...new Set([...Object.keys(one), ...Object.keys(other)])].every((key) => same(one[key], other[key]));
+  }
+  return a === b || String(a) === String(b);
+}
+
+// Whether a stored record holds what was sent, as JSON carried it, apart from the fields every record gets.
+function holds(record: Record<string, unknown>, sent: Record<string, unknown>): boolean {
+  const values = JSON.parse(JSON.stringify(sent)) as Record<string, unknown>;
+  return Object.keys(values).every((key) => STAMPS.includes(key) || same(values[key], record[key]));
+}
+`
 
 const TYPES_FILE = `// The contract between the site and its backend. Pages and hooks only know this,
 // so moving from local storage to CloudHike doesn't change them.
@@ -499,7 +533,6 @@ const DEVICE_KEY = "site:backend:device";
 const TOKEN_KEY = "site:auth:token";
 const USER_KEY = "site:auth:user";
 const TIMEOUT_MS = ${BACKEND_TIMEOUT_MS};
-const STAMPS = ["id", "createdAt", "updatedAt"];
 
 type Answer = { message?: unknown; code?: unknown; field?: unknown } | null;
 
@@ -532,30 +565,7 @@ function isUser(value: unknown): value is AuthUser {
   return typeof user.id === "string" && typeof user.email === "string" && typeof user.name === "string";
 }
 
-const isBlank = (value: unknown) => value === null || value === undefined || value === "";
-
-// The same value as the gateway may store it: a blank field can be left out, and a number can come back as text.
-function same(a: unknown, b: unknown): boolean {
-  if (isBlank(a) && isBlank(b)) return true;
-  if (isBlank(a) || isBlank(b)) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => same(item, b[index]));
-  }
-  if (typeof a === "object" || typeof b === "object") {
-    if (typeof a !== "object" || typeof b !== "object") return false;
-    const one = a as Record<string, unknown>;
-    const other = b as Record<string, unknown>;
-    return [...new Set([...Object.keys(one), ...Object.keys(other)])].every((key) => same(one[key], other[key]));
-  }
-  return a === b || String(a) === String(b);
-}
-
-// Whether a stored record holds what was sent, as JSON carried it, apart from the fields every record gets.
-function holds(record: Record<string, unknown>, sent: Record<string, unknown>): boolean {
-  const values = JSON.parse(JSON.stringify(sent)) as Record<string, unknown>;
-  return Object.keys(values).every((key) => STAMPS.includes(key) || same(values[key], record[key]));
-}
-
+${SITE_HOLDS_SOURCE}
 export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvider {
   /** What each collection does when someone else is asking: the ones on the page load again, the others forget. */
   const ownerChanges = new Set<() => void>();

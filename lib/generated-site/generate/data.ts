@@ -175,7 +175,8 @@ function kebabCase(name: string): string {
   return name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)
 }
 
-function schemaName(typeName: string): string {
+/** The name lib/schemas exports a record type's schema under, such as "bookingSchema". */
+export function siteSchemaName(typeName: string): string {
   return `${typeName[0].toLowerCase()}${typeName.slice(1)}Schema`
 }
 
@@ -186,8 +187,8 @@ function key(name: string): string {
 }
 
 function schemaFile(collection: DataCollection): string {
-  const schema = schemaName(collection.typeName)
-  const newSchema = schemaName(`New${collection.typeName}`)
+  const schema = siteSchemaName(collection.typeName)
+  const newSchema = siteSchemaName(`New${collection.typeName}`)
   const shape = [
     `${key("id")}: z.string()`,
     `${key("createdAt")}: z.string().optional()`,

@@ -54,6 +54,8 @@ export function loadSiteModule(
       filePath: file,
     }).code
     const require = (specifier: string) => {
+      // An external named exactly stands in for that module, even one of the site's own `@/` paths.
+      if (Object.hasOwn(externals, specifier)) return externals[specifier]
       const local = resolve(file, specifier)
       if (local !== null) return run(local)
       if (!Object.hasOwn(externals, specifier)) throw new Error(`Unexpected require ${specifier} in ${file}`)

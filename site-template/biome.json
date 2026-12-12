@@ -81,6 +81,7 @@
         "lib/site-config.ts",
         "lib/site-hosts.json",
         "lib/types.ts",
+        "server/data.ts",
         "server/http.ts",
         "app/(marketing)/layout.tsx",
         "app/(marketing)/loading.tsx",

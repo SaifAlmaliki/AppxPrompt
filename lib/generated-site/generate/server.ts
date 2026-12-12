@@ -12,6 +12,26 @@ export const SITE_ENV_VARS: readonly SiteEnvVar[] = [
     schema: 'z.url().default("http://localhost:3000")',
     purpose: "The site's public address, for metadata, the sitemap and robots.txt.",
   },
+  {
+    name: "APPX_PROJECT_ID",
+    schema: "z.string().min(1).optional()",
+    purpose: "The AppxPrompt project this site belongs to. Set by AppxPrompt.",
+  },
+  {
+    name: "APPX_OWNER_SECRET",
+    schema: "z.string().min(1).optional()",
+    purpose: "Proves the site's owner to the site. Set by AppxPrompt; never send it anywhere.",
+  },
+  {
+    name: "APPX_PREVIEW_SECRET",
+    schema: "z.string().min(1).optional()",
+    purpose: "Lets AppxPrompt's preview open the site. Set by AppxPrompt.",
+  },
+  {
+    name: "APPXPROMPT_SERVER_KEY",
+    schema: "z.string().min(1).optional()",
+    purpose: "The site's key to its data on AppxPrompt. Only server/data.ts sends it, and only to that API.",
+  },
 ]
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
@@ -86,9 +106,21 @@ export function ok(body: unknown, status = 200): Response {
   return json(body, status);
 }
 
-/** Answers \`{ error: { code, message, service? } }\`. The message is shown to visitors, so keep it plain. */
-export function fail(code: FailCode, message: string, init?: { service?: string; headers?: HeadersInit }): Response {
-  const error = { code, message, ...(init?.service ? { service: init.service } : {}) };
+/**
+ * Answers \`{ error: { code, message, service?, field? } }\`. The message is shown to visitors, so keep it plain.
+ * \`field\` names the field a conflict is about.
+ */
+export function fail(
+  code: FailCode,
+  message: string,
+  init?: { service?: string; field?: string; headers?: HeadersInit },
+): Response {
+  const error = {
+    code,
+    message,
+    ...(init?.service ? { service: init.service } : {}),
+    ...(init?.field ? { field: init.field } : {}),
+  };
   return json({ error }, FAIL_STATUS[code], init?.headers);
 }
 
@@ -100,9 +132,19 @@ function isZodError(error: unknown): error is { issues: Issue[] } {
   );
 }
 
+// server/data.ts's errors, told apart by name so neither file imports the other.
+function isNamed(error: unknown, name: string): error is Error & { field?: unknown } {
+  return error instanceof Error && error.name === name;
+}
+
 /** The answer for anything a route throws. Unexpected errors are logged here and never sent to the visitor. */
 export function jsonError(error: unknown): Response {
   if (error instanceof HttpError) return fail(error.code, error.message, { service: error.service });
+  if (isNamed(error, "RecordConflictError"))
+    return fail("conflict", error.message, { field: typeof error.field === "string" ? error.field : undefined });
+  if (isNamed(error, "RecordInputError")) return fail("bad_request", error.message);
+  if (isNamed(error, "SignInRequired")) return fail("sign_in", error.message);
+  if (isNamed(error, "BackendNotConnected")) return fail("not_connected", error.message, { service: "backend" });
   if (isZodError(error)) {
     const issue = error.issues[0];
     const path = issue?.path?.length ? issue.path.map(String).join(".") : "the request";
