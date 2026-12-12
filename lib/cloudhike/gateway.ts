@@ -283,20 +283,33 @@ async function addForeignKeys(tx: postgres.TransactionSql, tables: Map<string, A
 /**
  * A unique index for each unique field that doesn't have one yet. A column whose
  * existing rows already repeat a value is left without one, rather than failing, and
- * is returned as "<collection>.<field>". Only names reach the SQL, never a stored value.
- * Never drops an index, so a field that stops being unique keeps its own.
+ * is returned as "<collection>.<field>". So is one whose index can't be built, such as
+ * text too long to index or a repeat written just now: its savepoint undoes only it.
+ * Only names reach the SQL, never a stored value. Never drops an index, so a field
+ * that stops being unique keeps its own.
  */
-export async function addUniqueIndexes(tx: Pick<postgres.TransactionSql, "unsafe">, tables: Map<string, AppTable>) {
+export async function addUniqueIndexes(tx: Pick<postgres.TransactionSql, "unsafe" | "savepoint">, tables: Map<string, AppTable>) {
   const skipped: string[] = []
   for (const table of tables.values()) {
     for (const column of table.columns) {
       if (!column.unique) continue
+      const field = `${table.collection}.${column.field}`
       // The name is hex, so it can sit in the SQL as it is.
-      const exists = await tx.unsafe(`select 1 from pg_class where relname = '${uniqueIndexName(table, column)}'`)
+      const exists = await tx.unsafe(
+        `select 1 from pg_class where relname = '${uniqueIndexName(table, column)}' and relnamespace = current_schema()::regnamespace`
+      )
       if (exists.length > 0) continue
       const repeated = await tx.unsafe(duplicateValuesSql(table, column))
-      if (repeated.length > 0) skipped.push(`${table.collection}.${column.field}`)
-      else await tx.unsafe(uniqueIndexSql(table, column))
+      if (repeated.length > 0) {
+        skipped.push(field)
+        continue
+      }
+      // The savepoint's own sql, so a failure here doesn't end the transaction around it.
+      const built = await tx.savepoint((point) => point.unsafe(uniqueIndexSql(table, column))).then(
+        () => true,
+        () => false
+      )
+      if (!built) skipped.push(field)
     }
   }
   return skipped
@@ -365,13 +378,18 @@ function linkError(error: unknown, table: AppTable) {
 }
 
 /**
- * The field whose value is already taken, from a unique violation's `Key (<column>)=…`.
- * Only the column part is read, never the value. Indexes over several columns aren't the app's.
+ * The field whose value is already taken: the column whose index was hit, or else the
+ * one in the violation's `Key (<column>)=…`. Only the column part is read, never the
+ * value. Indexes over several columns aren't the app's.
  */
 export function uniqueViolation(error: unknown, table: AppTable): { field: string } | null {
   if (!error || typeof error !== "object") return null
-  const { code, detail } = error as { code?: unknown; detail?: unknown }
-  if (code !== UNIQUE_VIOLATION || typeof detail !== "string") return null
+  const { code, detail, constraint_name } = error as { code?: unknown; detail?: unknown; constraint_name?: unknown }
+  if (code !== UNIQUE_VIOLATION) return null
+  // Every column, since a field that stopped being unique keeps its index.
+  const indexed = typeof constraint_name === "string" && table.columns.find((c) => uniqueIndexName(table, c) === constraint_name)
+  if (indexed) return { field: indexed.field }
+  if (typeof detail !== "string") return null
   const key = /^Key \((.+?)\)=/.exec(detail)?.[1]
   if (!key) return null
   const quoted = /^"((?:[^"]|"")+)"$/.exec(key)

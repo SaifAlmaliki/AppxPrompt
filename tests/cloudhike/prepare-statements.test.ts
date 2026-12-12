@@ -5,7 +5,14 @@ import type { DataCollection } from "@/lib/agent-protocol"
 // Records every statement prepareAppDatabase sends, without a database. Values are
 // shown as $n, and helpers only by their shape, so the list is the SQL itself.
 const fake = vi.hoisted(() => {
-  const state = { statements: [] as string[], existing: [] as { table_name: string; column_name: string }[], answers: [] as [string, unknown[]][] }
+  const state = {
+    statements: [] as string[],
+    existing: [] as { table_name: string; column_name: string }[],
+    answers: [] as [string, unknown[]][],
+    /** Statements containing one of these reject, as a failed index build would. */
+    failing: [] as string[],
+    savepoints: 0,
+  }
 
   type Query = { text: string; then: (resolve: (rows: unknown[]) => unknown, reject?: (error: unknown) => unknown) => Promise<unknown> }
 
@@ -32,7 +39,8 @@ const fake = vi.hoisted(() => {
     return {
       text,
       then(resolve, reject) {
-        ran ??= (state.statements.push(text.replace(/\s+/g, " ").trim()), Promise.resolve(answer(text)))
+        ran ??= (state.statements.push(text.replace(/\s+/g, " ").trim()),
+        state.failing.some((match) => text.includes(match)) ? Promise.reject(new Error("could not build")) : Promise.resolve(answer(text)))
         return ran.then(resolve, reject)
       },
     }
@@ -46,6 +54,17 @@ const fake = vi.hoisted(() => {
     return { helper: first }
   }
   tx.unsafe = (text: string) => query(text)
+  // As postgres.js does: savepoint, then roll back to it and rethrow when the body fails.
+  tx.savepoint = async (body: (point: typeof tx) => Promise<unknown>) => {
+    const name = `s${state.savepoints++}`
+    state.statements.push(`savepoint ${name}`)
+    try {
+      return await body(tx)
+    } catch (error) {
+      state.statements.push(`rollback to ${name}`)
+      throw error
+    }
+  }
 
   const client = {
     begin: async (run: (t: typeof tx) => Promise<unknown>) => run(tx),
@@ -95,6 +114,7 @@ async function statementsFor(collections: DataCollection[]) {
 beforeEach(() => {
   fake.state.existing = []
   fake.state.answers = []
+  fake.state.failing = []
 })
 
 describe("prepareAppDatabase for a plan without unique fields", () => {
@@ -133,14 +153,30 @@ describe("prepareAppDatabase for a plan with a unique field", () => {
     const mobile = await statementsFor([MOBILE_PLAN[0], { ...MOBILE_PLAN[1], fields: [...MOBILE_PLAN[1].fields, { name: "slot", type: "string" }] }])
     const web = await statementsFor(WEB_PLAN)
     const added = web.filter((statement) => !mobile.includes(statement))
-    expect(added).toHaveLength(3)
-    expect(added[0]).toMatch(/^select 1 from pg_class where relname = 'appxprompt_uq_[0-9a-f]{16}'$/)
+    expect(added).toHaveLength(4)
+    expect(added[0]).toMatch(/^select 1 from pg_class where relname = 'appxprompt_uq_[0-9a-f]{16}' and relnamespace = current_schema\(\)::regnamespace$/)
     expect(added[1]).toBe(`select 1 from "app_check_ins" where "slot" is not null group by "slot" having count(*) > 1 limit 1`)
-    expect(added[2]).toMatch(/^create unique index if not exists "appxprompt_uq_[0-9a-f]{16}" on "app_check_ins" \("slot"\)$/)
+    expect(added[2]).toMatch(/^savepoint s\d+$/)
+    expect(added[3]).toMatch(/^create unique index if not exists "appxprompt_uq_[0-9a-f]{16}" on "app_check_ins" \("slot"\)$/)
     expect(web.filter((statement) => !added.includes(statement))).toEqual(mobile)
     const at = web.indexOf(added[0])
     expect(web[at - 1]).toMatch(/^alter table "app_check_ins" add constraint "appxprompt_fk_/)
-    expect(web[at + 3]).toBe("set constraints all deferred")
+    expect(web[at + 4]).toBe("set constraints all deferred")
+  })
+
+  it("lists a field whose index fails to build, rolls back only that, and still finishes", async () => {
+    fake.state.failing = ["create unique index"]
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const statements: string[] = []
+    fake.state.statements = statements
+    expect(await prepareAppDatabase(ENV, WEB_PLAN)).toEqual({ skippedUnique: ["checkIns.slot"] })
+    const create = statements.findIndex((statement) => statement.startsWith("create unique index"))
+    expect(statements[create - 1]).toMatch(/^savepoint (s\d+)$/)
+    expect(statements[create + 1]).toBe(statements[create - 1].replace("savepoint", "rollback to"))
+    expect(statements[create + 2]).toBe("set constraints all deferred")
+    expect(statements.at(-1)).toMatch(/^insert into ident\(app_habits\)/)
+    expect(JSON.stringify(warn.mock.calls)).toContain("checkIns.slot")
+    warn.mockRestore()
   })
 
   it("skips an index whose values already repeat, warns with the field only, and still finishes", async () => {
