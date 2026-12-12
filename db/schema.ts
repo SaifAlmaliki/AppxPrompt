@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  date,
   foreignKey,
   index,
   integer,
@@ -31,6 +32,7 @@ import type { CallDiagnostic } from "@/lib/sandbox/diagnostic";
 import type { ServerCallErrorCode } from "@/lib/server-routes/activity-protocol";
 import type { ServiceDefinition } from "@/lib/services/protocol";
 import { APP_BUILD_FORMATS, APP_BUILD_PLATFORMS, APP_BUILD_STATUSES, WEB_PUBLISH_STATUSES } from "@/lib/publish-protocol";
+import { SITE_PUBLISH_STATUSES, type SitePublishStep } from "@/lib/site-publish-protocol";
 
 export const userPlan = pgEnum("user_plan", PLAN_IDS);
 
@@ -650,6 +652,71 @@ export const webPublishes = pgTable("web_publishes", {
     .$onUpdate(() => new Date()),
 });
 
+export const sitePublishStatus = pgEnum("site_publish_status", SITE_PUBLISH_STATUSES);
+
+/** A website project's published site, a project of the sites team on Vercel. One row per project: publishing again updates the same site. */
+export const sitePublishes = pgTable(
+  "site_publishes",
+  {
+    projectId: uuid("project_id")
+      .primaryKey()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    vercelProjectId: text("vercel_project_id"),
+    /** The site's address is `<name>.<SITES_DOMAIN>`. */
+    name: text("name"),
+    status: sitePublishStatus("status").default("idle").notNull(),
+    /** The step of the publish that's running. Null unless deploying. */
+    step: text("step").$type<SitePublishStep>(),
+    /** The quality gate command the publish is running, one per Jobs delivery. */
+    gateStep: text("gate_step").$type<GateStep>(),
+    /** The publish allowed to write. An older one's writes are ignored. */
+    attemptId: uuid("attempt_id"),
+    deploymentId: text("deployment_id"),
+    /** The address that's online now. Set only once a deployment is ready, and a failed update doesn't change it. */
+    liveUrl: text("live_url"),
+    /** A `storeFailure` envelope. */
+    error: text("error"),
+    /** The failed build's output, with secrets scrubbed, at most 8000 characters. */
+    errorOutput: text("error_output"),
+    /** The owner's preference. Free sites show the badge whatever it says. */
+    badge: boolean("badge").default(true).notNull(),
+    customDomain: text("custom_domain"),
+    customDomainStatus: text("custom_domain_status"),
+    startedAt: timestamp("started_at"),
+    checkedAt: timestamp("checked_at"),
+    publishedAt: timestamp("published_at"),
+    suspendedAt: timestamp("suspended_at"),
+    suspendedBy: integer("suspended_by").references(() => users.id, { onDelete: "set null" }),
+    suspendedReason: text("suspended_reason"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .notNull()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [uniqueIndex("site_publishes_name_idx").on(table.name)]
+);
+
+/** A site's former name, held for 90 days from anyone but `userId` so its address can't be taken over at once. */
+export const releasedSiteNames = pgTable("released_site_names", {
+  name: text("name").primaryKey(),
+  userId: integer("user_id").references(() => users.id, { onDelete: "set null" }),
+  releasedAt: timestamp("released_at").notNull(),
+});
+
+/** How many site publishes a person started on one UTC day (YYYY-MM-DD), across all their projects. */
+export const sitePublishUsage = pgTable(
+  "site_publish_usage",
+  {
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    count: integer("count").default(0).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.day] })]
+);
+
 export type NewUser = typeof users.$inferInsert;
 export type Project = typeof projects.$inferSelect;
 export type ProjectAsset = typeof projectAssets.$inferSelect;
@@ -666,3 +733,5 @@ export type ProjectService = typeof projectServices.$inferSelect;
 export type ProjectPublishing = typeof projectPublishing.$inferSelect;
 export type AppBuild = typeof appBuilds.$inferSelect;
 export type WebPublish = typeof webPublishes.$inferSelect;
+export type SitePublish = typeof sitePublishes.$inferSelect;
+export type ReleasedSiteName = typeof releasedSiteNames.$inferSelect;

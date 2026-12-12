@@ -183,6 +183,13 @@
       "when": 1797026004494,
       "tag": "0025_hard_true_believers",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797106961766,
+      "tag": "0026_superb_micromax",
+      "breakpoints": true
     }
   ]
 }
