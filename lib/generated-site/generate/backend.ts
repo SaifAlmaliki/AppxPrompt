@@ -134,6 +134,14 @@ function holds(record: Record<string, unknown>, sent: Record<string, unknown>): 
 }
 `
 
+/**
+ * Which ids no record can have, as generated code: the ones a data address can't hold. server/data.ts, the admin's
+ * record routes and its hook all take this one source.
+ */
+export const SITE_NO_ID_SOURCE = `// An id the data API's address can't hold, so no record has it.
+const isNoId = (id: unknown) => typeof id !== "string" || id === "" || id === "." || id === "..";
+`
+
 const TYPES_FILE = `// The contract between the site and its backend. Pages and hooks only know this,
 // so moving from local storage to CloudHike doesn't change them.
 

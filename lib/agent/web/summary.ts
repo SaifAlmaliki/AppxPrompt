@@ -5,15 +5,22 @@ import { listNames } from "@/lib/agent/builder"
 import { isolate } from "@/lib/i18n/activity"
 import { translatorFor, type Translator } from "@/lib/i18n/server"
 
-/** What a finished build says of the site's data: set up on CloudHike just now, or where it's saved. */
-export type SiteBackendNote = "local" | "cloud" | { ok: true } | { ok: false; message: string }
+/**
+ * What a finished build says of the site's data: set up on CloudHike just now, with the unique fields whose existing
+ * records repeat a value, or where it's saved.
+ */
+export type SiteBackendNote = "local" | "cloud" | { ok: true; skippedUnique?: string[] } | { ok: false; message: string }
 
-function backendNote(note: SiteBackendNote | null | undefined, t: Translator<"agentMessages">): string {
+function backendNote(note: SiteBackendNote | null | undefined, t: Translator<"agentMessages">, locale: Locale): string {
   if (!note) return ""
   // A website's local data is in the visitor's browser, not on a device as an app's is.
   if (note === "local") return ` ${t("siteBackendLocal")}`
   if (note === "cloud") return ` ${t("backendCloud")}`
-  return ` ${note.ok ? t("backendSynced") : t("backendFailed", { message: note.message })}`
+  if (!note.ok) return ` ${t("backendFailed", { message: note.message })}`
+  const skipped = note.skippedUnique ?? []
+  // Field names are the plan's, in Latin letters, so in Arabic each keeps its own direction.
+  const fields = listNames(locale === "ar" ? skipped.map(isolate) : skipped, locale)
+  return ` ${t("backendSynced")}${skipped.length > 0 ? ` ${t("siteBackendUniqueSkipped", { fields })}` : ""}`
 }
 
 export type SiteBuildOutcome = {
@@ -39,7 +46,7 @@ export function siteBuildSummary({ siteName, done, failed, gateFailed, unavailab
   const refundNote = refunded > 0 ? ` ${t("refund", { credits: refunded })}` : ""
 
   if (failed.length === 0 && !gateFailed && !unavailable) {
-    return `${t("siteReady", { siteName, count: done.length, names: names(done) })}${backendNote(backend, t)}`
+    return `${t("siteReady", { siteName, count: done.length, names: names(done) })}${backendNote(backend, t, locale)}`
   }
   if (unavailable) return t("siteBuildUnavailable", { refundNote })
   // When pages failed too, naming them says more than the gate does.
@@ -92,7 +99,7 @@ export function siteChangesSummary(
   const notAddedNote = notAdded.length > 0 ? t("siteChangesNotAdded", { names: names(notAdded) }) : null
 
   if (kept.length === 0 && !gateFailed) {
-    return `${t("changesSummary", { what: what ?? t("changesNone"), missed: notAddedNote ? ` ${notAddedNote}` : "" })}${backendNote(backend, t)}`
+    return `${t("changesSummary", { what: what ?? t("changesNone"), missed: notAddedNote ? ` ${notAddedNote}` : "" })}${backendNote(backend, t, locale)}`
   }
   const parts = [
     what,

@@ -9,7 +9,8 @@ export function normalizePageAccess<T extends Pick<PlannedPage, "kind" | "access
   return page
 }
 
-const isAdminPath = (path: string) => path === "/admin" || path.startsWith("/admin/")
+/** Whether a page path is "/admin" or under it, where a site's admin pages live. */
+export const isAdminPath = (path: string) => path === "/admin" || path.startsWith("/admin/")
 
 /**
  * Why a page that wasn't planned as an admin page can't be the owner's, before normalizePageAccess makes it one: it's

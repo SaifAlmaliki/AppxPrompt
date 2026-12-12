@@ -386,7 +386,8 @@ describe("fatal problems", () => {
     expect(fatal(clientComponent(`import { data } from "@/server/data"`))[0]).toMatch(/client component/)
     expect(fatal(clientComponent(`import { useCollection } from "@/lib/backend"`))).toEqual([])
     expect(fatal(clientComponent(`import { siteConfig } from "@/lib/site-config"`))).toEqual([])
-    expect(fatal(component(`import { env } from "@/lib/env"`))).toEqual([])
+    // A server component may hold server-only code, but settings are read only in server/ and app/api/.
+    expect(fatal(component(`import { env } from "@/lib/env"`))).toEqual([expect.stringMatching(/^Read settings only in server code/)])
   })
 
   it("follows a client component's imports through the site's own files", () => {

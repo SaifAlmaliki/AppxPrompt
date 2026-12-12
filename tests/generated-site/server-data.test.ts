@@ -3,7 +3,8 @@ import * as zodModule from "zod"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { DataCollection } from "@/lib/agent-protocol"
-import { SITE_BACKEND_COPY, SITE_HOLDS_SOURCE, siteBackendFiles } from "@/lib/generated-site/generate/backend"
+import { SITE_BACKEND_COPY, SITE_HOLDS_SOURCE, SITE_NO_ID_SOURCE, siteBackendFiles } from "@/lib/generated-site/generate/backend"
+import { siteOwnerFiles } from "@/lib/generated-site/owner-files"
 import { siteSchemaFiles } from "@/lib/generated-site/generate/data"
 import { SITE_ENV_VARS, SITE_HTTP_FILE, siteEnvFile } from "@/lib/generated-site/generate/server"
 import type { SiteFile } from "@/lib/generated-site/files"
@@ -130,6 +131,19 @@ describe("siteServerFiles", () => {
     const browser = siteBackendFiles(plan).find((f) => f.path === "lib/backend/cloudhike.ts")?.content
     expect(browser).toContain(SITE_HOLDS_SOURCE)
     expect(dataFile()).toContain(SITE_HOLDS_SOURCE)
+  })
+
+  it("tells an id no record can have with the same code in server/data.ts and the owner's files", () => {
+    const owned = siteOwnerFiles(plan)
+    const users = [
+      dataFile(),
+      owned.find((f) => f.path === "lib/backend/admin.ts")?.content,
+      owned.find((f) => f.path.endsWith("[id]/route.ts"))?.content,
+    ]
+    for (const code of users) {
+      expect(code).toContain(SITE_NO_ID_SOURCE)
+      expect(code?.match(/const isNoId\b/g)).toHaveLength(1)
+    }
   })
 
   it("is a generated path the owner sees and nobody else", () => {

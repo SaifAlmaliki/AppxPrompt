@@ -13,6 +13,8 @@ import { isSitePlan, type SitePlan } from "@/lib/site-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
+const SITE_HOSTS_PATH = "lib/site-hosts.json"
+
 const errorName = (cause: unknown) => (cause instanceof Error ? cause.name : "Error")
 
 /**
@@ -46,10 +48,15 @@ export async function refreshGeneratedSiteFiles(projectId: string): Promise<Site
   return files
 }
 
+/** Whether `files` rewrote the hosts the site's next.config.ts reads once, when next dev starts. */
+const changesSiteHosts = (files: readonly { path: string }[]) => files.some((file) => file.path === SITE_HOSTS_PATH)
+
 /**
  * Brings a website up to date after its backend was set up or disconnected, and returns the generated files it
  * rewrote. A disconnect also stops the VM: `disconnectProject` rotated the server key the running VM holds, and the
- * next start gets the new one. Never fails the caller: the backend change is already saved.
+ * next start gets the new one. A set-up that rewrote lib/site-hosts.json stops it too: next.config.ts reads those
+ * hosts once, so the running VM's security headers would keep blocking CloudHike Auth. Never fails the caller: the
+ * backend change is already saved.
  */
 export async function siteBackendChanged(projectId: string, change: "set-up" | "disconnected"): Promise<SiteFile[]> {
   if (change === "disconnected") {
@@ -57,10 +64,17 @@ export async function siteBackendChanged(projectId: string, change: "set-up" | "
       .stop(projectId)
       .catch((cause) => console.error(`Stopping a website's preview after its backend was disconnected failed (${errorName(cause)}).`))
   }
+  let files: SiteFile[]
   try {
-    return await refreshGeneratedSiteFiles(projectId)
+    files = await refreshGeneratedSiteFiles(projectId)
   } catch (cause) {
     console.error(`Refreshing a website's generated files after its backend changed failed (${errorName(cause)}).`)
     return []
   }
+  if (change === "set-up" && changesSiteHosts(files)) {
+    await getSiteRunner()
+      .stop(projectId)
+      .catch((cause) => console.error(`Stopping a website's preview after its backend was set up failed (${errorName(cause)}).`))
+  }
+  return files
 }

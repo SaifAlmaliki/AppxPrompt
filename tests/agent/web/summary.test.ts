@@ -76,6 +76,21 @@ describe("siteBuildSummary in English", () => {
     expect(siteBuildSummary(outcome({ done: ["Home"], failed: ["Treatments"], backend: "local" }), "en")).not.toContain("browser")
   })
 
+  it("says which unique checks are off, as existing records repeat their values", () => {
+    const synced = siteBuildSummary(outcome({ backend: { ok: true } }), "en")
+    expect(siteBuildSummary(outcome({ backend: { ok: true, skippedUnique: [] } }), "en")).toBe(synced)
+    expect(siteBuildSummary(outcome({ backend: { ok: true, skippedUnique: ["bookings.slot", "orders.code"] } }), "en")).toBe(
+      `${synced} Some existing records repeat a value that should be unique (bookings.slot and orders.code), so that check is off until they're fixed.`,
+    )
+    const round: SiteChangesOutcome = { added: [], updated: ["About"], removed: [], kept: [], notAdded: [], gateFailed: false, unavailable: false, refunded: 0 }
+    const changes = siteChangesSummary({ ...round, backend: { ok: true, skippedUnique: ["bookings.slot"] } }, "en")
+    expect(changes).toMatch(/ \(bookings\.slot\), so that check is off until they're fixed\.$/)
+    const arabic = siteBuildSummary(outcome({ backend: { ok: true, skippedUnique: ["bookings.slot"] } }), "ar")
+    expect(arabic).toBe(
+      `${siteBuildSummary(outcome({ backend: { ok: true } }), "ar")} ${ar.agentMessages.siteBackendUniqueSkipped.replace("{fields}", isolate("bookings.slot"))}`,
+    )
+  })
+
   it("adds no direction marks", () => {
     expect(siteBuildSummary(outcome(), "en")).not.toMatch(/[\u2068\u2069]/)
   })

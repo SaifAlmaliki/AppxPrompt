@@ -27,6 +27,7 @@ const initial: SiteAgentState = {
   files: [],
   writing: null,
   lastWritten: null,
+  siteHostsChanges: 0,
 }
 
 function p(id: string): ProjectPage {
@@ -130,6 +131,19 @@ describe("siteAgentReducer, the backend", () => {
     expect(changed.backend).toBe(DISCONNECTED)
     expect(changed.plan?.siteName).toBe("Changed")
     expect(changed.files).toEqual([{ path: "lib/backend/config.ts", content: "local" }, { path: "a.ts", content: "a" }])
+  })
+
+  it("counts each save that rewrites lib/site-hosts.json, so the workspace restarts the preview for its new hosts", () => {
+    const hosts = (content: string) => ({ path: "lib/site-hosts.json", content })
+    const withHosts: SiteAgentState = { ...initial, files: [hosts("{}")] }
+    const setUp = siteAgentReducer(withHosts, event({ type: "site-files", put: [hosts('{"connect":["https://auth.example"]}')], removed: [] }))
+    expect(setUp.siteHostsChanges).toBe(1)
+    // A replayed event with the same content, or a save of other files, starts nothing.
+    expect(siteAgentReducer(setUp, event({ type: "site-files", put: [hosts('{"connect":["https://auth.example"]}')], removed: [] })).siteHostsChanges).toBe(1)
+    expect(siteAgentReducer(setUp, event({ type: "site-files", put: [{ path: "a.ts", content: "a" }], removed: [] })).siteHostsChanges).toBe(1)
+    const disconnected = siteAgentReducer(setUp, { type: "backend-changed", backend: DISCONNECTED, plan, files: [hosts("{}")] })
+    expect(disconnected.siteHostsChanges).toBe(2)
+    expect(siteAgentReducer(disconnected, { type: "backend-changed", backend: DISCONNECTED, plan, files: [] }).siteHostsChanges).toBe(2)
   })
 })
 

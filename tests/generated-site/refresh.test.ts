@@ -126,11 +126,34 @@ describe("refreshGeneratedSiteFiles", () => {
 })
 
 describe("siteBackendChanged", () => {
-  it("refreshes the generated files after a set-up, and leaves the VM running", async () => {
+  it("refreshes the generated files after a set-up", async () => {
     const files = await siteBackendChanged(PROJECT, "set-up")
     expect(files).toEqual(generatedSiteFiles(plan({ backend: BACKEND })))
     expect(mocks.sync).toHaveBeenCalledWith(PROJECT, files)
+  })
+
+  it("stops the VM after a set-up whose auth URL changes site-hosts.json, so the next start reads the new hosts", async () => {
+    for (const file of generatedSiteFiles(plan())) mocks.stored.set(file.path, file.content)
+    const files = await siteBackendChanged(PROJECT, "set-up")
+    expect(files.map((file) => file.path)).toContain("lib/site-hosts.json")
+    expect(mocks.stop).toHaveBeenCalledWith(PROJECT)
+    expect(mocks.stop.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.put.mock.invocationCallOrder[0])
+  })
+
+  it("leaves the VM running after a set-up that doesn't change site-hosts.json", async () => {
+    for (const file of generatedSiteFiles(plan({ backend: BACKEND }))) mocks.stored.set(file.path, file.content)
+    mocks.stored.set("lib/env.ts", "// stale")
+    const files = await siteBackendChanged(PROJECT, "set-up")
+    expect(files.map((file) => file.path)).toEqual(["lib/env.ts"])
     expect(mocks.stop).not.toHaveBeenCalled()
+  })
+
+  it("still returns the files when stopping the VM after a set-up fails, and logs no error message", async () => {
+    mocks.stop.mockRejectedValue(new Error("token=xyz"))
+    const files = await siteBackendChanged(PROJECT, "set-up")
+    expect(files.map((file) => file.path)).toContain("lib/site-hosts.json")
+    expect(errors).toHaveBeenCalled()
+    expect(JSON.stringify(errors.mock.calls)).not.toContain("token=xyz")
   })
 
   it("stops the VM after a disconnect, so the next start gets the new server key", async () => {

@@ -171,7 +171,13 @@ export type SetUpBackendOptions = {
 }
 
 export type SetUpBackendResult =
-  | { ok: true; plan: AppPlan | SitePlan; services: BackendServiceStatus[] }
+  | {
+      ok: true
+      plan: AppPlan | SitePlan
+      services: BackendServiceStatus[]
+      /** A website's unique fields, as "collection.field", whose existing records repeat a value, so they aren't unique yet. */
+      skippedUnique?: string[]
+    }
   | { ok: false; message: string }
 
 /**
@@ -249,7 +255,7 @@ export async function setUpBackend(project: Project, { services = [], acceptEmai
     emit(statusEvent("connectingApp"))
     const env = await client.getEnvironment(cloudhikeId)
     const [fresh] = await db.select({ plan: projects.plan }).from(projects).where(eq(projects.id, project.id))
-    await prepareAppDatabase(env, fresh?.plan?.collections ?? [])
+    const prepared = await prepareAppDatabase(env, fresh?.plan?.collections ?? [])
 
     if (isWebPlatform(project.platform)) {
       const plan = await mergeSitePlan(project.id, { backend: toAppBackend(project.id, latest, env) })
@@ -258,7 +264,7 @@ export async function setUpBackend(project: Project, { services = [], acceptEmai
       const files = await siteBackendChanged(project.id, "set-up")
       if (files.length > 0) emit({ type: "site-files", put: files, removed: [] })
       emit({ type: "status", label: null })
-      return { ok: true, plan, services: latest }
+      return { ok: true, plan, services: latest, skippedUnique: prepared.skippedUnique }
     }
 
     const plan = await mergePlan(project.id, { backend: toAppBackend(project.id, latest, env) })

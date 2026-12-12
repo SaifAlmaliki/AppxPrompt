@@ -7,7 +7,7 @@ import { z } from "zod"
 import { db, projects } from "@/db"
 import { COMPONENT_NAME, type DataCollection } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
-import { normalizePageAccess, ownerPageProblem } from "@/lib/agent/web/page-access"
+import { isAdminPath, normalizePageAccess, ownerPageProblem } from "@/lib/agent/web/page-access"
 import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/generated-site/directions"
 import { isSafeSitePath } from "@/lib/generated-site/files"
 import { SITE_SIGN_IN_PATH } from "@/lib/generated-site/generate/backend"
@@ -156,7 +156,7 @@ function accessProblem(page: InputPage): string | null {
     return `"${page.path}" is a marketing page, so its access must be public.`
   }
   if (page.kind === "admin" && page.access !== "owner") return `"${page.path}" is an admin page, so its access must be owner.`
-  if (page.kind === "admin" && page.path !== "/admin" && !page.path.startsWith("/admin/")) {
+  if (page.kind === "admin" && !isAdminPath(page.path)) {
     return `"${page.path}" is an admin page, so its path must be "/admin" or start with "/admin/".`
   }
   if (page.kind === "app" && page.access === "owner") {

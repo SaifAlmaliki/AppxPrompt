@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs"
+import path from "node:path"
+
 import { describe, expect, it, vi } from "vitest"
 
 // The instructions read these when their module loads, so they're stubbed before any import.
@@ -28,13 +31,15 @@ import {
   webPlannerInstructions,
   type WebPlannerState,
 } from "@/lib/agent/web/instructions"
-import { normalizePageAccess } from "@/lib/agent/web/page-access"
+import { isAdminPath, normalizePageAccess } from "@/lib/agent/web/page-access"
 import { SITE_VISITOR_ACCOUNTS } from "@/lib/agent/web/site-plan"
-import { siteDataProblems } from "@/lib/agent/web/validate-site-data"
+import { siteDataCheck, siteDataProblems } from "@/lib/agent/web/validate-site-data"
 import { siteFileCheck } from "@/lib/agent/web/validate-site-file"
 import { generateSiteFoundation } from "@/lib/agent/web/writers"
 import type { SiteFile } from "@/lib/generated-site/files"
+import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import type { PlannedPage, SitePlan } from "@/lib/site-protocol"
+import { adminPathFor } from "@/lib/site-sandbox/admin-link"
 
 import { sitePlanFixture } from "./fixtures"
 
@@ -158,7 +163,49 @@ describe("normalizePageAccess", () => {
   })
 })
 
+describe("isAdminPath", () => {
+  it("is /admin and the paths under it, which the plan's rules and Open admin share", () => {
+    expect(isAdminPath("/admin")).toBe(true)
+    expect(isAdminPath("/admin/bookings")).toBe(true)
+    expect(isAdminPath("/administrator")).toBe(false)
+    expect(isAdminPath("/account/admin")).toBe(false)
+    expect(adminPathFor({ pages: [{ ...page, kind: "admin", access: "owner", path: "/administrator" }] as never })).toBe("/admin")
+  })
+})
+
 describe("siteDataProblems", () => {
+  it("reads settings only in server code: pages and components never import @/lib/env", () => {
+    const message = "Read settings only in server code (server/ or app/api/); pages and components never import @/lib/env."
+    const reads = `import { env } from "@/lib/env";\nexport const url = env.SITE_URL;\n`
+    for (const where of ["app/(marketing)/page.tsx", "app/(admin)/admin/page.tsx", "components/contact/contact-form.tsx", "lib/links.ts", "app/sitemap-extra.ts"]) {
+      expect(siteDataCheck(file(where, reads), ctx).fatal, where).toContain(message)
+    }
+    for (const source of [`export { env } from "@/lib/env.ts";`, `const m = await import("@/lib/env");`, `import "@/lib/env";`]) {
+      expect(siteDataCheck(file("components/x/y.tsx", source), ctx).fatal, source).toContain(message)
+    }
+    for (const where of ["server/bookings.ts", "app/api/bookings/route.ts", "app/api/appx/x/[id]/route.ts"]) {
+      expect(siteDataCheck(file(where, reads), ctx).fatal, where).not.toContain(message)
+    }
+    expect(siteDataCheck(file("components/x/y.tsx", `import { siteConfig } from "@/lib/site-config";\n`), ctx).fatal).toEqual([])
+  })
+
+  it("lets the generated files read settings where they do, as it skips them", () => {
+    const generated = generatedSiteFiles({ ...plan, buildSteps: { foundation: true, shell: true } })
+    const readers = generated.filter((f) => f.content.includes('from "@/lib/env"')).map((f) => f.path)
+    expect(readers).toContain("app/layout.tsx")
+    for (const f of generated) expect(siteDataCheck(f, ctx).fatal, f.path).toEqual([])
+  })
+
+  it("matches the site template, whose own files read settings only in server code", () => {
+    const root = path.join(process.cwd(), "site-template")
+    const sources = (readdirSync(root, { recursive: true }) as string[])
+      .map((entry) => entry.split(path.sep).join("/"))
+      .filter((entry) => /\.(ts|tsx|mjs)$/.test(entry) && !/(^|\/)(node_modules|\.next[^/]*)\//.test(entry))
+    expect(sources.length).toBeGreaterThan(10)
+    const readers = sources.filter((entry) => /["']@\/lib\/env["']/.test(readFileSync(path.join(root, entry), "utf8")))
+    expect(readers.filter((entry) => !entry.startsWith("server/") && !entry.startsWith("app/api/"))).toEqual([])
+  })
+
   it("asks a signed-in page to wrap its content in SignedInOnly", () => {
     const problems = siteDataProblems(file("app/(app)/account/bookings/page.tsx", "export default function P() { return <div/> }"), ctx)
     expect(problems).toEqual(['This page is for signed-in customers. Wrap its content in <SignedInOnly> from "@/components/appx/signed-in-only".'])

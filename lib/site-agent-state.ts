@@ -30,7 +30,14 @@ export type SiteAgentState = {
   writing: (SiteWritingFile & { code: string }) | null
   /** The file written last, kept on screen between files: as streamed, then as stored once its save lands. */
   lastWritten: { path: string; code: string } | null
+  /**
+   * How many saves rewrote lib/site-hosts.json. The site's next.config.ts reads it only when next dev starts, and
+   * the server stops the VM for it, so the workspace asks for a new one each time this grows.
+   */
+  siteHostsChanges: number
 }
+
+const SITE_HOSTS_PATH = "lib/site-hosts.json"
 
 export type SiteAgentAction =
   | { type: "begin"; optimistic?: SiteChatMessage }
@@ -131,6 +138,9 @@ function withDelta(state: SiteAgentState, streamId: string, delta: string): Site
 
 function withFiles(state: SiteAgentState, put: SiteFile[], removed: string[]): SiteAgentState {
   if (put.length === 0 && removed.length === 0) return state
+  const hosts = put.find((file) => file.path === SITE_HOSTS_PATH)
+  // A build's events replay when the workspace attaches again, and the same content changes nothing.
+  const hostsChanged = hosts !== undefined && state.files.find((file) => file.path === SITE_HOSTS_PATH)?.content !== hosts.content
   const saved = new Map(put.map((file) => [file.path, file]))
   const gone = new Set(removed)
   const files = state.files.filter((file) => !gone.has(file.path)).map((file) => saved.get(file.path) ?? file)
@@ -142,7 +152,14 @@ function withFiles(state: SiteAgentState, put: SiteFile[], removed: string[]): S
       )
     : state.pages
   const writing = state.writing && (saved.has(state.writing.path) || gone.has(state.writing.path)) ? null : state.writing
-  return { ...state, files, pages, writing, lastWritten: lastWrittenAfter(state, writing !== state.writing, saved, gone) }
+  return {
+    ...state,
+    files,
+    pages,
+    writing,
+    lastWritten: lastWrittenAfter(state, writing !== state.writing, saved, gone),
+    siteHostsChanges: hostsChanged ? state.siteHostsChanges + 1 : state.siteHostsChanges,
+  }
 }
 
 /** The last written file stays on screen once it's saved, now as stored, and goes when it's removed. */

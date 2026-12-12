@@ -129,6 +129,22 @@ describe("a finished website build's backend", () => {
     expect(h.events).toContainEqual({ type: "site-plan", plan: h.state.plan })
   })
 
+  it("keeps every build step the plan already notes when it adds the setup's", async () => {
+    const steps = { foundation: true, shell: true, laterStep: "kept" } as never
+    const h = harness({ linked: true, plan: { buildSteps: steps } })
+    expect(await h.step()).toBe(true)
+    expect(h.state.plan.buildSteps).toEqual({ foundation: true, shell: true, laterStep: "kept", backendBuild: "b1" })
+  })
+
+  it("logs a setup that throws as failing at the end of its build", async () => {
+    const h = harness({ linked: true })
+    const errors = vi.spyOn(console, "error").mockImplementationOnce(() => {})
+    h.deps.backend.setUp.mockRejectedValueOnce(new Error("connection reset"))
+    await h.step()
+    await h.step()
+    expect(errors.mock.calls[0][0]).toBe("Setting up the backend of p1 at the end of its build failed")
+  })
+
   it("gives each build's setup a step of its own, whatever an earlier build noted", async () => {
     const h = harness({ linked: true, plan: { buildSteps: { foundation: true, shell: true, backendBuild: "an-earlier-build" } } })
     expect(await h.step()).toBe(true)
@@ -142,6 +158,16 @@ describe("a finished website build's backend", () => {
     expect(await h.step()).toBe(false)
     expect(h.deps.backend.setUp).toHaveBeenCalledTimes(1)
     expect(h.state.status).toBe("ready")
+  })
+
+  it("says which unique checks the setup left off, as existing records repeat their values", async () => {
+    const h = harness({ linked: true })
+    h.deps.backend.setUp.mockResolvedValueOnce({ ok: true, plan: h.state.plan, services: [], skippedUnique: ["bookings.slot"] } as never)
+    expect(await h.step()).toBe(true)
+    expect(await h.step()).toBe(false)
+    expect(h.message()).toBe(
+      `${en("siteReady", { siteName: "Harbour Physio", count: 2, names: "Home and Treatments" })} ${en("backendSynced")} ${en("siteBackendUniqueSkipped", { fields: "bookings.slot" })}`,
+    )
   })
 
   it("says the setup failed but still finishes ready", async () => {

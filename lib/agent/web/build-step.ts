@@ -1057,7 +1057,9 @@ async function finishBackend(c: Step, clean: boolean): Promise<SiteBackendNote |
   c.log.emit(statusEvent("settingUpBackend"))
   if (c.plan.buildSteps?.backendBuild !== c.log.buildId) {
     await c.log.flush()
-    const plan = await c.deps.mergePlan(c.project.id, { buildSteps: { foundation: true, shell: true, backendBuild: c.log.buildId } })
+    const plan = await c.deps.mergePlan(c.project.id, {
+      buildSteps: { foundation: true, shell: true, ...c.plan.buildSteps, backendBuild: c.log.buildId },
+    })
     c.log.emit({ type: "site-plan", plan })
     return "next-step"
   }
@@ -1066,11 +1068,12 @@ async function finishBackend(c: Step, clean: boolean): Promise<SiteBackendNote |
     result = await c.deps.backend.setUp(c.project, { emit: (event) => c.log.emit(event) })
   } catch (error) {
     throwIfLost(c, error)
-    console.error(`Setting up the backend of ${c.project.id} after its build failed`, error)
+    console.error(`Setting up the backend of ${c.project.id} at the end of its build failed`, error)
     result = { ok: false, message: translatorFor(chatLocale(c.project), "errors")("backendSetupFailed") }
   }
   await c.log.flush()
-  return result.ok ? { ok: true } : { ok: false, message: result.message }
+  if (!result.ok) return { ok: false, message: result.message }
+  return result.skippedUnique?.length ? { ok: true, skippedUnique: result.skippedUnique } : { ok: true }
 }
 
 /** The backend sentence a summary says: none for a site with no data, such as a brochure site. */

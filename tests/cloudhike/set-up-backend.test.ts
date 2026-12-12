@@ -102,6 +102,7 @@ beforeEach(() => {
   mocks.siteBackendChanged.mockReset()
   mocks.siteBackendChanged.mockResolvedValue(SITE_FILES)
   mocks.prepareAppDatabase.mockReset()
+  mocks.prepareAppDatabase.mockResolvedValue({ skippedUnique: [] })
   mocks.findProject.mockReset()
   mocks.findProject.mockResolvedValue({ id: "ch1", name: "x", slug: "slug" })
   mocks.createProject.mockReset()
@@ -142,6 +143,14 @@ describe("setUpBackend for a website", () => {
     expect(mocks.prepareAppDatabase).toHaveBeenCalledWith(expect.anything(), SITE_PLAN.collections)
   })
 
+  it("says which unique fields it couldn't make unique yet, as existing records repeat them", async () => {
+    const { result } = await run(project("web", SITE_PLAN))
+    expect(result.ok && result.skippedUnique).toEqual([])
+    mocks.prepareAppDatabase.mockResolvedValue({ skippedUnique: ["bookings.slot"] })
+    const repeated = await run(project("web", SITE_PLAN))
+    expect(repeated.result.ok && repeated.result.skippedUnique).toEqual(["bookings.slot"])
+  })
+
   it("names the CloudHike project after the site, tidied as an app's name is", async () => {
     await run(project("web", SITE_PLAN))
     expect(mocks.findProject).toHaveBeenCalledWith(`Harbour Physio and Sports Clin ${PROJECT.slice(0, 8)}`)
@@ -162,6 +171,7 @@ describe("setUpBackend for a mobile app", () => {
     expect(types).not.toContain("site-plan")
     expect(types).not.toContain("site-files")
     expect(events).toContainEqual({ type: "plan", plan: { ...APP_PLAN, backend: BACKEND } })
+    expect(result).not.toHaveProperty("skippedUnique")
   })
 
   it("names the CloudHike project after the app", async () => {

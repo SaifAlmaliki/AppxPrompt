@@ -153,7 +153,7 @@ git commit -m "feat(cloudhike): unique fields, added safely when existing rows r
   - After `mergePlan(... backend ...)` succeeds in `setUpBackend`: `if (isWebPlatform(project.platform)) await siteBackendChanged(project.id, "set-up")`.
 - Produces (`lib/generated-site/refresh.ts`):
   - `refreshGeneratedSiteFiles(projectId: string): Promise<SiteFile[]>` loads the plan. If it's a `SitePlan`, it calls `putSiteFiles(projectId, generatedSiteFiles(plan))`, then `getSiteRunner().sync(projectId, files)`, and returns the files. Otherwise it returns `[]`.
-  - `siteBackendChanged(projectId: string, change: "set-up" | "disconnected"): Promise<void>`. It always refreshes the generated files. For `"disconnected"` it also calls `getSiteRunner().stop(projectId)`, because `disconnectProject` rotated the server key that the running VM holds, and the next open starts a VM with the new key. A failure is logged and never fails the caller.
+  - `siteBackendChanged(projectId: string, change: "set-up" | "disconnected"): Promise<void>`. It always refreshes the generated files. For `"disconnected"` it also calls `getSiteRunner().stop(projectId)`, because `disconnectProject` rotated the server key that the running VM holds, and the next open starts a VM with the new key. A failure is logged and never fails the caller. *(Updated 2026-12-12, ruling SETUP-RESTART: a `"set-up"` whose refreshed files include `lib/site-hosts.json` stops the VM too, after the refresh, as `next.config.ts` reads those hosts only at start; the workspace reloads the preview when a `site-files` event or a backend answer carries that file.)*
 - `disconnectProject` stays as it is. The DELETE route calls `siteBackendChanged(project.id, "disconnected")` after it, only for `web`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -357,6 +357,7 @@ git commit -m "feat(web): generated server data access through the app's server 
   - `siteOwnerSecret(projectId: string): string`. It's built like `sitePreviewSecret`, with the label `site-owner:${projectId}`.
   - `createSiteOwnerToken(projectId: string, userId: number, now = Date.now(), ttl = SITE_OWNER_TOKEN_TTL_SECONDS): string`. It returns `${projectId}.${userId}.${exp}.${base64url HMAC-SHA256(siteOwnerSecret(projectId), "owner-link:" + projectId + "." + userId + "." + exp)}`.
 - Produces (`lib/site-sandbox/secrets.ts`): `siteRuntimeSecrets(projectId: string): Promise<Record<string, string>>`.
+  - *(Updated 2026-12-12: `siteRuntimeSecrets(projectId, target)` per P5-R14b supersedes this one-argument form.)*
   - It returns `{ APPX_OWNER_SECRET: siteOwnerSecret(projectId), APPXPROMPT_SERVER_KEY: env[SERVER_KEY_NAME] }`.
   - It reads `loadProjectEnvironment(projectId).env`, which ensures the key exists, and picks only `SERVER_KEY_NAME`. Phase 7 widens it.
   - `createProductionSiteRunner` passes it as `credentials`. Phase 1's self-check then expects `envKeys === 2`.
@@ -386,6 +387,7 @@ expect(siteOwnerSecret(A)).not.toBe(sitePreviewSecret(A))
 expect(siteOwnerSecret(A)).not.toBe(siteOwnerSecret(B))
 
 // secrets.test.ts (mock loadProjectEnvironment → { env: { APPXPROMPT_SERVER_KEY: "sk", OPENAI_API_KEY: "x" }, secretNames: [...] })
+// Updated 2026-12-12: siteRuntimeSecrets(projectId, target) per P5-R14b supersedes the one-argument form below.
 expect(await siteRuntimeSecrets(A)).toEqual({ APPX_OWNER_SECRET: siteOwnerSecret(A), APPXPROMPT_SERVER_KEY: "sk" })
 expect(Object.keys(await siteRuntimeSecrets(A))).not.toContain("OPENAI_API_KEY")   // services are Phase 7's
 
@@ -753,7 +755,7 @@ git commit -m "feat(web): sign-in through the gateway where CloudHike Auth refus
 
 - [ ] **Step 2: Check by hand.** Use `WEB_PROJECTS=1`, `SANDBOX_PROVIDER=vercel`, a CloudHike-enabled AppxPrompt, and a Pro test account. Create "a site for my physiotherapy clinic with online booking", confirm the plan, and let it build. Expected:
   1. Before connecting, the Book page answers that the backend isn't connected, and the Admin page in the canvas shows local data.
-  2. Connect CloudHike. `setUpBackend` runs, the backend button turns green, and the preview reloads with the CloudHike config without a restart.
+  2. Connect CloudHike. `setUpBackend` runs, the backend button turns green, and the preview restarts with the CloudHike config: the set-up rewrote `lib/site-hosts.json`, which `next.config.ts` reads only when it starts, so the server stops the VM and the workspace asks for a new one. *(Updated 2026-12-12, ruling SETUP-RESTART.)*
   3. Sign up and sign in inside the preview frame. "My bookings" lists only your bookings.
   4. Two private windows booking the same slot: one succeeds and the other is told it was just taken. The database has one row and the unique index `appxprompt_uq_*` exists.
   5. Open admin opens a new tab on the admin page and lists both customers' bookings. Copying the admin URL into another browser shows the owner-only notice. `curl -X POST` to `/api/appx/admin/bookings` with the owner cookie and `Origin: https://evil.com` answers 403.

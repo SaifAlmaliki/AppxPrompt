@@ -95,6 +95,14 @@ export function SiteWorkspace({
   const theme = useSiteTheme(project.id, agent, !readOnly && Boolean(agent.plan))
   const { user, refresh: refreshAccount } = useAuth()
 
+  // New hosts, such as CloudHike Auth's after a set-up: the server stopped the VM, as next.config.ts reads them only
+  // when it starts, so ask for a new one now rather than at the next poll.
+  const { siteHostsChanges } = agent
+  const { reload: reloadPreview } = preview
+  React.useEffect(() => {
+    if (siteHostsChanges > 0) reloadPreview()
+  }, [siteHostsChanges, reloadPreview])
+
   // A build is charged when it starts, and what it didn't finish comes back if it fails.
   React.useEffect(() => {
     void refreshAccount()
@@ -116,7 +124,11 @@ export function SiteWorkspace({
     clearBackendRequest()
   }, [backendRequest, readOnly, clearBackendRequest])
 
-  /** A built site gets its backend now. One still being built gets it when the build finishes. */
+  /**
+   * A built site gets its backend now. One still being built gets it when the build finishes: CloudHike's callback
+   * links it even while it builds, and the build's end sets a linked backend up. The dialog's link can't happen then,
+   * as `POST /backend` answers 409 while a build runs.
+   */
   const { send, status: buildStatus } = agent
   const setUpBackendIfBuilt = React.useCallback(() => {
     if (buildStatus === "ready") void send({ action: "message", content: t("setUpBackendMessage") })

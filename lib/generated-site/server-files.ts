@@ -2,7 +2,7 @@
 // AppxPrompt's data API, with the site's server key, which never leaves the server.
 
 import type { SiteFile } from "@/lib/generated-site/files"
-import { SITE_BACKEND_COPY, SITE_HOLDS_SOURCE, siteBackendConfig } from "@/lib/generated-site/generate/backend"
+import { SITE_BACKEND_COPY, SITE_HOLDS_SOURCE, SITE_NO_ID_SOURCE, siteBackendConfig } from "@/lib/generated-site/generate/backend"
 import { checkSiteCollections, siteSchemaName } from "@/lib/generated-site/generate/data"
 import type { SitePlan } from "@/lib/site-protocol"
 
@@ -116,9 +116,7 @@ function answerOf(body: unknown): Answer {
 
 const isOk = (status: number) => status >= 200 && status < 300;
 
-// An id the gateway's address can't hold, so no record has it.
-const isNoId = (id: string) => typeof id !== "string" || id === "" || id === "." || id === "..";
-
+${SITE_NO_ID_SOURCE}
 function recordSchema(name: string): z.ZodType {
   return Object.hasOwn(SCHEMAS, name) ? SCHEMAS[name].partial().extend({ id: z.string() }) : ANY_RECORD;
 }

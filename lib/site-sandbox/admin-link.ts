@@ -1,5 +1,6 @@
 // Where AppxPrompt's Open admin takes a website's owner.
 
+import { isAdminPath } from "@/lib/agent/web/page-access"
 import type { SitePlan } from "@/lib/site-protocol"
 import { createSiteOwnerToken, createSitePreviewToken, sitePreviewEnterUrl } from "@/lib/site-sandbox/token"
 
@@ -21,6 +22,6 @@ export function adminPathFor(plan: Pick<SitePlan, "pages">): string {
   const owned = pages
     .filter((page) => page?.kind === "admin" && page.access === "owner" && typeof page.path === "string")
     .map((page) => page.path)
-    .filter((path) => (path === DEFAULT_ADMIN_PATH || path.startsWith(`${DEFAULT_ADMIN_PATH}/`)) && !path.includes("["))
+    .filter((path) => isAdminPath(path) && !path.includes("["))
   return owned.includes(DEFAULT_ADMIN_PATH) ? DEFAULT_ADMIN_PATH : (owned[0] ?? DEFAULT_ADMIN_PATH)
 }

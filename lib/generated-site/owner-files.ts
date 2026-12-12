@@ -3,7 +3,7 @@
 // Also the admin's data: owner-only routes under app/api/appx/admin/, and lib/backend/admin.ts, which reads them.
 
 import type { SiteFile } from "@/lib/generated-site/files"
-import { BACKEND_TIMEOUT_MS, SITE_BACKEND_COPY } from "@/lib/generated-site/generate/backend"
+import { BACKEND_TIMEOUT_MS, SITE_BACKEND_COPY, SITE_NO_ID_SOURCE } from "@/lib/generated-site/generate/backend"
 import { adminPathFor } from "@/lib/site-sandbox/admin-link"
 import type { SitePlan } from "@/lib/site-protocol"
 
@@ -311,9 +311,7 @@ export async function POST(request: Request, { params }: { params: Params }): Pr
 
 function adminRecordRouteFile(plan: SitePlan): string {
   return `${adminRouteHead(plan, "{ collection: string; id: string }")}
-// An id the data API's address can't hold, as server/data.ts tells it, so no record has it.
-const isNoId = (id: unknown) => typeof id !== "string" || id === "" || id === "." || id === "..";
-
+${SITE_NO_ID_SOURCE}
 export async function PATCH(request: Request, { params }: { params: Params }): Promise<Response> {
   const denied = await requireOwner(request);
   if (denied) return denied;
@@ -399,9 +397,7 @@ async function request<R>(path: string, init: { method?: string; body?: unknown 
   return body as R;
 }
 
-// An id the route's address can't hold, so no record has it.
-const isNoId = (id: string) => typeof id !== "string" || id === "" || id === "." || id === "..";
-
+${SITE_NO_ID_SOURCE}
 function adminRoutes<T extends Document>(name: string): AdminList<T> {
   const path = encodeURIComponent(name);
   const one = (id: string) => path + "/" + encodeURIComponent(id);

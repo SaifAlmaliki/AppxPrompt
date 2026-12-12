@@ -1,6 +1,6 @@
 // Checks a website file against the data rules the web agents are taught (data-rules.ts): signed-in pages wrapped in
-// SignedInOnly, admin files reading only through the admin hook, the server key kept inside server/data.ts, pages
-// reading only shared collections as the app, and no uploads yet. Server only.
+// SignedInOnly, admin files reading only through the admin hook, the server key kept inside server/data.ts, settings
+// read only in server code, pages reading only shared collections as the app, and no uploads yet. Server only.
 
 import { parse } from "@babel/parser"
 
@@ -16,8 +16,10 @@ import { GENERATED_SITE_PATHS } from "@/lib/generated-site/site-files"
 import { SERVER_KEY_HEADER, SERVER_KEY_NAME, SERVER_MODE_HEADER } from "@/lib/services/protocol"
 import { pageFilePath, ROUTE_GROUPS, type SitePlan } from "@/lib/site-protocol"
 
-// Babel's node types are large and we only touch a few fields of them.
-type Node = { type: string; [key: string]: any }
+const ENV_MODULE = "@/lib/env"
+
+// Babel's node types are large and we only touch a few fields of them, each narrowed where it's read.
+type Node = { type: string; [key: string]: unknown }
 
 export const SIGNED_IN_ONLY_PROBLEM = `This page is for signed-in customers. Wrap its content in <SignedInOnly> from "${SIGNED_IN_ONLY_MODULE}".`
 export const ADMIN_COLLECTION_PROBLEM = `Admin pages see every customer's records. Use useAdminCollection from "${ADMIN_HOOK_MODULE}" instead of useCollection.`
@@ -25,6 +27,10 @@ export const ADMIN_SERVER_DATA_PROBLEM = `Admin pages read data only through use
 export const ADMIN_HOOK_PROBLEM = "useAdminCollection is for admin pages only; other pages use useCollection."
 export const SERVER_KEY_PROBLEM = `Reach the backend only through "${SERVER_DATA_MODULE}"; never use the server key directly.`
 export const ADMIN_COMPONENT_PROBLEM = "Admin components show owner data; use them only on admin pages."
+export const ENV_IMPORT_PROBLEM = `Read settings only in server code (server/ or app/api/); pages and components never import ${ENV_MODULE}.`
+
+/** Where a site's settings may be read: its server code. */
+const SERVER_FOLDERS = ["server/", "app/api/"]
 
 const ADMIN_FOLDERS = [`app/${ROUTE_GROUPS.admin}/`, `components/${ADMIN_COMPONENT_FEATURE}/`]
 const ADMIN_COMPONENTS_MODULE = `@/components/${ADMIN_COMPONENT_FEATURE}/`
@@ -34,7 +40,32 @@ const isAdminFile = (path: string) => ADMIN_FOLDERS.some((folder) => path.starts
 
 const SKIPPED_KEYS: ReadonlySet<string> = new Set(["loc", "extra", "comments", "errors", "tokens", "leadingComments", "trailingComments", "innerComments"])
 
-const isNode = (value: unknown): value is Node => Boolean(value) && typeof value === "object" && "type" in (value as object)
+const isNode = (value: unknown): value is Node =>
+  Boolean(value) && typeof value === "object" && typeof (value as { type?: unknown }).type === "string"
+
+/** The node a field holds, if it holds one. */
+const child = (node: Node | undefined, key: string): Node | undefined => {
+  const value = node?.[key]
+  return isNode(value) ? value : undefined
+}
+
+/** The list a field holds, or none. */
+const list = (node: Node | undefined, key: string): unknown[] => {
+  const value = node?.[key]
+  return Array.isArray(value) ? value : []
+}
+
+/** The node at `index` of the list a field holds, if it's one. */
+const nth = (node: Node | undefined, key: string, index: number): Node | undefined => {
+  const value = list(node, key)[index]
+  return isNode(value) ? value : undefined
+}
+
+/** The string a field holds, if it holds one. */
+const text = (node: Node | undefined, key: string): string | undefined => {
+  const value = node?.[key]
+  return typeof value === "string" ? value : undefined
+}
 
 /** Every node, with its ancestors, nearest first. */
 function walk(value: unknown, enter: (node: Node, ancestors: Node[]) => void, ancestors: Node[] = []): void {
@@ -50,7 +81,7 @@ function walk(value: unknown, enter: (node: Node, ancestors: Node[]) => void, an
 
 function parseProgram(code: string): Node | null {
   try {
-    return (parse(code, { sourceType: "module", plugins: ["typescript", "jsx"] }) as unknown as Node).program
+    return child(parse(code, { sourceType: "module", plugins: ["typescript", "jsx"] }) as unknown as Node, "program") ?? null
   } catch {
     return null
   }
@@ -62,14 +93,20 @@ const moduleName = (source: string) => source.replace(/\.tsx?$/, "")
 /** The module every import, re-export, dynamic import and require of the program names. */
 function importSources(program: Node): string[] {
   const sources: string[] = []
+  const add = (value: string | undefined) => {
+    if (value !== undefined) sources.push(value)
+  }
   walk(program, (node) => {
-    if ((node.type === "ImportDeclaration" || node.type === "ExportAllDeclaration" || node.type === "ExportNamedDeclaration") && node.source) {
-      sources.push(node.source.value)
-    } else if (node.type === "ImportExpression" && node.source?.type === "StringLiteral") {
-      sources.push(node.source.value)
-    } else if (node.type === "CallExpression" && node.arguments[0]?.type === "StringLiteral") {
-      const callee = node.callee
-      if (callee.type === "Import" || (callee.type === "Identifier" && callee.name === "require")) sources.push(node.arguments[0].value)
+    const source = child(node, "source")
+    if ((node.type === "ImportDeclaration" || node.type === "ExportAllDeclaration" || node.type === "ExportNamedDeclaration") && source) {
+      add(text(source, "value"))
+    } else if (node.type === "ImportExpression" && source?.type === "StringLiteral") {
+      add(text(source, "value"))
+    } else if (node.type === "CallExpression") {
+      const first = nth(node, "arguments", 0)
+      const callee = child(node, "callee")
+      if (first?.type !== "StringLiteral") return
+      if (callee?.type === "Import" || (callee?.type === "Identifier" && callee.name === "require")) add(text(first, "value"))
     }
   })
   return sources
@@ -95,16 +132,19 @@ function hasUseServer(program: Node): boolean {
 function rendersSignedInOnly(program: Node): boolean {
   const locals = new Set<string>()
   walk(program, (node) => {
-    if (node.type !== "ImportDeclaration" || moduleName(node.source.value) !== SIGNED_IN_ONLY_MODULE) return
-    for (const specifier of node.specifiers) {
-      const imported = specifier.imported
-      const name = imported?.type === "StringLiteral" ? imported.value : imported?.name
-      if (specifier.type === "ImportSpecifier" && name === "SignedInOnly") locals.add(specifier.local.name)
+    if (node.type !== "ImportDeclaration" || moduleName(text(child(node, "source"), "value") ?? "") !== SIGNED_IN_ONLY_MODULE) return
+    for (const specifier of list(node, "specifiers").filter(isNode)) {
+      const imported = child(specifier, "imported")
+      const name = imported?.type === "StringLiteral" ? text(imported, "value") : text(imported, "name")
+      const local = text(child(specifier, "local"), "name")
+      if (specifier.type === "ImportSpecifier" && name === "SignedInOnly" && local !== undefined) locals.add(local)
     }
   })
   let rendered = false
   walk(program, (node) => {
-    if (node.type === "JSXOpeningElement" && node.name.type === "JSXIdentifier" && locals.has(node.name.name)) rendered = true
+    const name = child(node, "name")
+    const local = text(name, "name")
+    if (node.type === "JSXOpeningElement" && name?.type === "JSXIdentifier" && local !== undefined && locals.has(local)) rendered = true
   })
   return rendered
 }
@@ -134,17 +174,24 @@ const NAME_NOT_WRITTEN =
 
 /** The collection a `.collection(...)` call names, when it's written out. */
 function collectionName(call: Node): string | null {
-  const [first] = call.arguments
-  if (first?.type === "StringLiteral") return first.value
-  if (first?.type === "TemplateLiteral" && first.expressions.length === 0) return first.quasis[0].value.cooked ?? null
+  const first = nth(call, "arguments", 0)
+  if (first?.type === "StringLiteral") return text(first, "value") ?? null
+  if (first?.type === "TemplateLiteral" && list(first, "expressions").length === 0) return cookedText(first)
   return null
 }
 
-const isMember = (node: Node | undefined, name: string) =>
-  (node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression") &&
-  !node.computed &&
-  node.property?.type === "Identifier" &&
-  node.property.name === name
+/** The text of a template literal's first part. */
+function cookedText(template: Node): string | null {
+  const value = nth(template, "quasis", 0)?.value
+  const cooked = typeof value === "object" && value !== null ? (value as { cooked?: unknown }).cooked : undefined
+  return typeof cooked === "string" ? cooked : null
+}
+
+const isMember = (node: Node | undefined, name: string): boolean => {
+  if (node?.type !== "MemberExpression" && node?.type !== "OptionalMemberExpression") return false
+  const property = child(node, "property")
+  return !node.computed && property?.type === "Identifier" && property.name === name
+}
 
 const isCall = (node: Node | undefined) => node?.type === "CallExpression" || node?.type === "OptionalCallExpression"
 
@@ -162,7 +209,7 @@ function outerOf(node: Node, ancestors: Node[]): { node: Node; ancestors: Node[]
 /** An identifier, string or no-expression template literal that names asApp. */
 function isAsAppName(node: Node): boolean {
   if (node.type === "Identifier" || node.type === "StringLiteral") return (node.type === "Identifier" ? node.name : node.value) === "asApp"
-  return node.type === "TemplateLiteral" && node.expressions.length === 0 && node.quasis[0]?.value.cooked === "asApp"
+  return node.type === "TemplateLiteral" && list(node, "expressions").length === 0 && cookedText(node) === "asApp"
 }
 
 /** Whether this `asApp` is the property of a `<x>.asApp(...)` call's callee, the one shape the check follows. */
@@ -202,22 +249,25 @@ function appReadProblems(program: Node, plan: SitePlan): string[] {
       problems.add(NAME_NOT_WRITTEN)
       return
     }
-    if (!isCall(node) || !isMember(node.callee, "asApp")) return
+    if (!isCall(node) || !isMember(child(node, "callee"), "asApp")) return
     const outer = outerOf(node, ancestors)
     const [parent] = outer.ancestors
     // An exported value is used by other files, out of this check's sight.
     const exported = outer.ancestors.slice(1, 3).some((ancestor) => ancestor.type === "ExportNamedDeclaration")
-    if (parent?.type === "VariableDeclarator" && parent.init === outer.node && parent.id.type === "Identifier" && !exported) {
-      held.add(parent.id.name)
-      declarators.add(parent.id)
+    const id = child(parent, "id")
+    const heldName = id?.type === "Identifier" ? text(id, "name") : undefined
+    if (parent?.type === "VariableDeclarator" && parent.init === outer.node && id && heldName !== undefined && !exported) {
+      held.add(heldName)
+      declarators.add(id)
     } else follow(outer.node, outer.ancestors)
   })
   if (held.size > 0) {
     walk(program, (node, ancestors) => {
-      if (node.type !== "Identifier" || !held.has(node.name) || declarators.has(node)) return
+      const name = text(node, "name")
+      if (node.type !== "Identifier" || name === undefined || !held.has(name) || declarators.has(node)) return
       const [parent] = ancestors
       // `{ app }` in an object or a property named like it isn't a use of the value.
-      if (isMember(parent, node.name) && parent.property === node) return
+      if (isMember(parent, name) && parent.property === node) return
       if (parent?.type === "ObjectProperty" && parent.key === node && !parent.shorthand) return
       follow(node, ancestors)
     })
@@ -253,6 +303,9 @@ export function siteDataCheck(file: SiteFile, ctx: { plan: SitePlan; existing: S
   const program = parseProgram(code)
   // A file that doesn't parse is refused for that already; its other problems show once it parses.
   if (!program) return { fatal, style }
+
+  const server = SERVER_FOLDERS.some((folder) => file.path.startsWith(folder))
+  if (!server && importSources(program).some((source) => moduleName(source) === ENV_MODULE)) fatal.push(ENV_IMPORT_PROBLEM)
 
   const admin = isAdminFile(file.path)
   if (admin) {
