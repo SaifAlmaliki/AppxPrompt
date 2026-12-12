@@ -1939,6 +1939,8 @@
     "webNotYet": "This isn't available for websites yet.",
     "themeNotFound": "Theme not found.",
     "siteThemeBuilding": "The agent is working on your site. You can switch its theme once it's done.",
+    "sitePreviewNotRunning": "Start the preview first, then open the admin.",
+    "siteNotPublished": "Publish the site first.",
     "sessionLookupFailed": "Session lookup failed.",
     "anonymousCreator": "AppxPrompt creator",
     "passthrough": "{message}",

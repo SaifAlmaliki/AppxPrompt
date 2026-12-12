@@ -1939,6 +1939,8 @@
     "webNotYet": "هذه الميزة غير متاحة للمواقع بعد.",
     "themeNotFound": "لم يُعثر على السمة.",
     "siteThemeBuilding": "الوكيل يعمل على موقعك الآن. يمكنك تغيير سمته بعد أن ينتهي.",
+    "sitePreviewNotRunning": "شغّل المعاينة أولاً، ثم افتح لوحة الإدارة.",
+    "siteNotPublished": "انشر الموقع أولاً.",
     "sessionLookupFailed": "تعذّر التحقق من الجلسة.",
     "anonymousCreator": "صانع على AppxPrompt",
     "passthrough": "{message}",
