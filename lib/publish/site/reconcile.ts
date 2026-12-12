@@ -1,5 +1,5 @@
 // A published site's domains on its Vercel project: exactly its own host, and its custom domain on a plan that has
-// them. Called once a deployment is READY, never for a suspended site. Server only.
+// them. Called once a deployment is READY, never for a suspended site, whose project has none. Server only.
 
 import type { SitePublish } from "@/db"
 import { siteHost, type SitesConfig } from "@/lib/publish/site/config"
@@ -37,4 +37,9 @@ export async function reconcileSiteDomains(vercel: VercelSites, config: SitesCon
     if (!wanted.includes(domain.toLowerCase())) await vercel.removeDomain(row.vercelProjectId, domain)
   }
   return "done"
+}
+
+/** Takes every domain off the site's project, so it has no public address at all. Safe to repeat. */
+export async function removeSiteDomains(vercel: VercelSites, vercelProjectId: string): Promise<void> {
+  for (const domain of await vercel.listDomains(vercelProjectId)) await vercel.removeDomain(vercelProjectId, domain)
 }

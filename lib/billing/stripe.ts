@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm"
 
 import { db, users, type User } from "@/db"
 import { endProPlan, grantMonthlyCredits, grantTopupCredits } from "@/lib/billing/credits"
-import { TOPUP_PACKS, topupPriceId, type TopupId } from "@/lib/plans"
+import { planLosesSiteFeatures, TOPUP_PACKS, topupPriceId, type TopupId } from "@/lib/plans"
 import { LocalizedError, type ErrorKey } from "@/lib/i18n/server"
 
 // Everything that depends on the payment provider stays in this file.
@@ -134,8 +134,22 @@ async function syncSubscription(subscription: Stripe.Subscription) {
   } else if (ENDED_STATUSES.includes(subscription.status) && user.stripeSubscriptionId === subscription.id) {
     // Only their current subscription: an old one ending doesn't take Pro away.
     await endProPlan(user.id, `ended:${subscription.id}`)
+    if (planLosesSiteFeatures(user.plan, "free")) await republishWebsites(user.id)
   }
   return user
+}
+
+/**
+ * A plan without the badge removal or custom domains republishes the person's live websites, so they lose them too.
+ * Best-effort: it never fails the webhook, and logs only the error's name.
+ */
+async function republishWebsites(userId: number) {
+  try {
+    const { republishForPlanChange } = await import("@/lib/publish/site/republish")
+    await republishForPlanChange(userId)
+  } catch (cause) {
+    console.error(`Republishing the websites of user ${userId} after their plan ended failed (${cause instanceof Error ? cause.name : typeof cause}).`)
+  }
 }
 
 /** Adds a paid one-time pack to the buyer's credits. A repeated event adds them once. */

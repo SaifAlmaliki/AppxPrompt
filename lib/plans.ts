@@ -63,6 +63,11 @@ export const PLANS: Record<
   },
 }
 
+/** Whether moving from `from` to `to` takes away hiding a website's badge or its custom domain. */
+export function planLosesSiteFeatures(from: PlanId, to: PlanId): boolean {
+  return (PLANS[from].removeBadge && !PLANS[to].removeBadge) || (PLANS[from].customDomain && !PLANS[to].customDomain)
+}
+
 /** Shown on the pricing page. Keep it the same as the Stripe price in `STRIPE_PRO_PRICE_ID`. */
 export const PRO_PRICE_LABEL = process.env.NEXT_PUBLIC_PRO_PRICE_LABEL || "$19"
 

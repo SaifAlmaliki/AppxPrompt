@@ -21,7 +21,7 @@ import { isPublishedPath, publishedBinaryFiles, publishFiles } from "@/lib/publi
 import { siteHost, siteProjectName, sitePublishOpen, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
 import { envRequirements, publishedSiteCredentials, scrubSecrets, siteEnvVars, type SiteEnvContext } from "@/lib/publish/site/env"
 import { normalizeSiteName, randomSuffix, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
-import { reconcileSiteDomains } from "@/lib/publish/site/reconcile"
+import { reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
 import {
   checkIsDue,
   dbSitePublishStore,
@@ -451,7 +451,17 @@ export function createSitePublisher(deps: SitePublishDeps) {
       outcome === "in-use"
         ? await fail(row.projectId, attemptId, "siteNameStillInUse")
         : await deps.store.finishAttempt(row.projectId, attemptId, { status: "ready", liveUrl: siteUrl(going.name, sites.config), publishedAt: new Date(now) })
-    return finished ?? deps.store.get(row.projectId)
+    if (finished) return finished
+    const current = await deps.store.get(row.projectId)
+    // Suspended while the domains were moving: they come off again, as suspending took them off.
+    if (current?.status === "suspended") {
+      try {
+        await removeSiteDomains(sites.vercel, going.vercelProjectId)
+      } catch (error) {
+        logFailure(row.projectId, "taking the domains of a suspended site off again", error)
+      }
+    }
+    return current
   }
 
   /**
@@ -565,6 +575,28 @@ export function createSitePublisher(deps: SitePublishDeps) {
     })
   }
 
+  /**
+   * Publishes a live site again on AppxPrompt's behalf, after its owner's plan changed (`republishForPlanChange`), so
+   * the next deployment has the badge and going live drops a custom domain the plan no longer has. Unlike `start`, it
+   * isn't counted toward the daily limit and doesn't wait for the agent or check for built pages, since the site is
+   * live already. It still does nothing while publishing is off, for a suspended site, a site with no name, or one
+   * that now needs a backend it doesn't have. Null whenever it didn't begin.
+   *
+   * When a publish is running already, it does nothing: that publish's upload reads the owner's plan, so it adds the
+   * badge if it hasn't uploaded yet, and its going live reads the plan too, so the custom domain goes either way. One
+   * that had already uploaded keeps its deployment without the badge until the next publish.
+   */
+  async function startSystemPublish(projectId: string): Promise<SitePublish | null> {
+    if (!deps.publishingAvailable() || !deps.sites()) return null
+    const row = await deps.store.get(projectId)
+    if (!row?.name || row.status === "suspended") return null
+    const project = await deps.loadProject(projectId)
+    if (!project || !isSitePlan(project.plan) || siteNeedsBackend(project.plan)) return null
+    // A publish whose request died finishes or fails here, so it doesn't block this one.
+    await refresh(projectId)
+    return begin(projectId)
+  }
+
   // ── Owner settings ──
 
   /** Why a name the store refused couldn't be taken: the row changed under the rename, or another site has it. */
@@ -628,7 +660,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
     await sites.vercel.deleteProject(siteProjectName(projectId))
   }
 
-  return { start, advance, refresh, rename, setBadge, teardown }
+  return { start, startSystemPublish, advance, refresh, rename, setBadge, teardown }
 }
 
 export type SitePublisher = ReturnType<typeof createSitePublisher>
