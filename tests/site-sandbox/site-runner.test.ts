@@ -144,6 +144,16 @@ describe("the VM's start", () => {
     expect(handle.runArgs).toMatchObject({ cmd: "node", args: ["site/appx/launcher.mjs"], detached: true })
   })
 
+  it("lets the site's browser reach CloudHike Auth once it has a backend", async () => {
+    const backend = { apiPath: `/api/apps/${P}`, authUrl: "https://auth.cloudhike.test/api/auth", authKey: "ck_pub", services: [] }
+    const t = setup({ backend })
+    await startRunning(t)
+    const hosts = [...t.handles.values()][0].writes.flat().find((file) => file.path === "/vercel/sandbox/site/lib/site-hosts.json")
+    expect(hosts?.content).toBe(siteHostsFile(backend))
+    expect(JSON.parse(hosts!.content).connect).toContain("https://auth.cloudhike.test")
+    expect(t.files().find((file) => file.path === "lib/site-hosts.json")?.content).toBe(siteHostsFile(backend))
+  })
+
   it("writes stamped .tsx to the VM but reads unstamped files from the store", async () => {
     const page = { path: "app/(marketing)/page.tsx", content: "export default function Page() {\n  return <main>Hi</main>\n}\n" }
     const css = { path: "app/globals.css", content: ":root{}" }

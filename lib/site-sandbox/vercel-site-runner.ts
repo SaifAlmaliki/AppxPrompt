@@ -83,7 +83,7 @@ export type SiteRunnerDeps = {
   files(projectId: string): Promise<SiteFile[]>
   /** Stores files in the project's site_files, as putSiteFiles does. */
   saveFiles(projectId: string, files: SiteFile[]): Promise<void>
-  /** The content of lib/site-hosts.json from AppxPrompt's settings now, written at every start. */
+  /** The content of lib/site-hosts.json from AppxPrompt's settings and the project's backend now, written at every start. */
   siteHosts(projectId: string): Promise<string>
   /** The plan whose build allowance a build start or extension is counted against. */
   userPlan(userId: number): Promise<PlanId>
@@ -831,12 +831,12 @@ function maxRunningFromEnv() {
 export async function createProductionSiteRunner(): Promise<SiteRunner> {
   const snapshotId = process.env.SITE_TEMPLATE_SNAPSHOT_ID
   if (!snapshotId) throw new Error("SITE_TEMPLATE_SNAPSHOT_ID is not set")
-  const [{ Sandbox }, { dbSiteSandboxStore }, { listSiteFiles, putSiteFiles }, { siteHostsFile }, { db, users }, { eq }, { after }] =
+  const [{ Sandbox }, { dbSiteSandboxStore }, { listSiteFiles, putSiteFiles }, { projectSiteHosts }, { db, users }, { eq }, { after }] =
     await Promise.all([
       import("@vercel/sandbox"),
       import("@/lib/site-sandbox/state"),
       import("@/lib/generated-site/store"),
-      import("@/lib/generated-site/generate/server"),
+      import("@/lib/site-sandbox/site-hosts"),
       import("@/db"),
       import("drizzle-orm"),
       import("next/server"),
@@ -864,8 +864,7 @@ export async function createProductionSiteRunner(): Promise<SiteRunner> {
     state: dbSiteSandboxStore,
     files: listSiteFiles,
     saveFiles: (id, files) => putSiteFiles(id, files),
-    // Phase 5 passes the plan's backend here.
-    siteHosts: async () => siteHostsFile(),
+    siteHosts: projectSiteHosts,
     userPlan: async (userId) => {
       const [row] = await db.select({ plan: users.plan }).from(users).where(eq(users.id, userId))
       return row?.plan ?? "free"

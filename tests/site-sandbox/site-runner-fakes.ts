@@ -4,6 +4,7 @@ import type { SiteFile } from "@/lib/generated-site/files"
 import { siteHostsFile } from "@/lib/generated-site/generate/server"
 import type { PlanId } from "@/lib/plans"
 import type { SiteSandboxState, SiteSandboxStore } from "@/lib/site-sandbox/state"
+import type { SiteBackend } from "@/lib/site-protocol"
 import {
   createSiteRunner,
   type SiteDetachedRun,
@@ -152,6 +153,8 @@ export function setup(
     exec?: (params: SiteWaitedRun) => Promise<{ exitCode: number; stdout: string; stderr: string }>
     /** Answers a fetch of any other path than the internal ones. */
     page?: (url: URL, init: RequestInit | undefined) => Response
+    /** The project's backend, as its saved plan holds it. */
+    backend?: SiteBackend | null
   } = {},
 ) {
   let now = T0
@@ -265,7 +268,7 @@ export function setup(
       for (const file of list) byPath.set(file.path, file)
       files = [...byPath.values()]
     },
-    siteHosts: async () => siteHostsFile(),
+    siteHosts: async () => siteHostsFile(options.backend),
     userPlan: async () => options.plan ?? "pro",
     credentials: async () => credentials,
     allowedHosts: async () => ["appxprompt.test", "fonts.googleapis.com", "fonts.gstatic.com"],

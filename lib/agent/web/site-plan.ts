@@ -10,6 +10,7 @@ import { slugify } from "@/lib/agent/changes"
 import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/generated-site/directions"
 import { isSafeSitePath } from "@/lib/generated-site/files"
 import { RESERVED_TYPE_NAMES } from "@/lib/generated-site/generate/data"
+import { GENERATED_SITE_PATHS } from "@/lib/generated-site/site-files"
 import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, type HeaderVariant } from "@/lib/generated-site/generate/shell"
 import { SECTION_LIBRARY, SITE_TEMPLATE_EXPORTS, UI_KIT } from "@/lib/generated-site/sections"
 import { isWebPlatform, MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
@@ -278,6 +279,7 @@ const TAKEN_COMPONENT_NAMES: ReadonlySet<string> = new Set([
   ...Object.values(SITE_TEMPLATE_EXPORTS).flat(),
   ...RESERVED_TYPE_NAMES,
   "Link",
+  "SignedInOnly",
 ])
 
 /**
@@ -293,8 +295,10 @@ export function siteComponentProblem(component: Pick<SiteComponent, "name" | "fe
     return `"${name}" is already the name of a part of the site's template or of a record type. Pick another name.`
   }
   if (!COMPONENT_FEATURE.test(feature)) return `${name}'s feature "${feature}" isn't a kebab-case folder name, such as "booking" or "shared".`
-  // A "ui" or "sections" feature would land in the template's own folders.
-  if (!isSafeSitePath(siteComponentPath({ name, feature }))) return `${name}'s feature "${feature}" is one of the template's own folders. Use another.`
+  // A "ui" or "sections" feature would land in the template's own folders, and an "appx" one among the generated files.
+  const path = siteComponentPath({ name, feature })
+  if (!isSafeSitePath(path)) return `${name}'s feature "${feature}" is one of the template's own folders. Use another.`
+  if (GENERATED_SITE_PATHS(path)) return `${name}'s feature "${feature}" is a folder AppxPrompt generates. Use another.`
   return null
 }
 

@@ -608,6 +608,15 @@ describe("imported names", () => {
     expect(fatal(component(`import { siteConfig } from "@/lib/site-config"`))).toEqual([])
   })
 
+  it("finds what the generated backend and SignedInOnly export", () => {
+    expect(fatal(page(`import { BackendError, backend, getBackend, useCollection } from "@/lib/backend"`))).toEqual([])
+    expect(fatal(page(`import { SignedInOnly } from "@/components/appx/signed-in-only"`))).toEqual([])
+    expect(fatal(page(`import { describeList } from "@/lib/backend/list-state"`))).toEqual([])
+    expect(fatal(page(`import { BackendError } from "@/lib/backend/types"`))).toEqual([])
+    expect(fatal(page(`import { SignedIn } from "@/components/appx/signed-in-only"`))[0]).toMatch(/no export SignedIn, so import one it has: SignedInOnly/)
+    expect(fatal(page(`import { getBackend } from "@/lib/backend/hooks"`))[0]).toMatch(/no export getBackend/)
+  })
+
   it("doesn't judge a file whose exports can't be told", () => {
     const existing = [
       { path: "components/contact/contact-form.tsx", content: `export * from "@/components/ui/card";` },

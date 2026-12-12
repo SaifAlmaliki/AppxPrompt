@@ -29,6 +29,7 @@ import {
   mergeSitePlan,
   normalizeSitePlan,
   SITE_VISITOR_ACCOUNTS,
+  siteComponentProblem,
   sitePlanSchema,
   type SitePlanInput,
   VISITOR_SIGN_IN_COMING,
@@ -377,5 +378,13 @@ describe("mergeSitePlan", () => {
   it("throws when the project isn't a website", async () => {
     returned.rows = [{ platform: "ios-android", plan: { screens: [] } }]
     await expect(mergeSitePlan("p1", { siteName: "x" })).rejects.toThrow()
+  })
+})
+
+describe("siteComponentProblem", () => {
+  it("keeps every component out of the folders AppxPrompt generates", () => {
+    expect(siteComponentProblem({ name: "AccountMenu", feature: "appx" }, [])).toMatch(/a folder AppxPrompt generates/)
+    expect(siteComponentProblem({ name: "SignedInOnly", feature: "account" }, [])).toMatch(/already the name/)
+    expect(siteComponentProblem({ name: "AccountMenu", feature: "account" }, [])).toBeNull()
   })
 })

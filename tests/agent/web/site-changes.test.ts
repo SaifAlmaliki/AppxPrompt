@@ -288,6 +288,9 @@ describe("planSiteChanges", () => {
     expect(add({ name: "Button" })).toMatch(/part of the site's template/)
     expect(add({ feature: "Pricing" })).toMatch(/isn't a kebab-case folder name/)
     expect(add({ feature: "ui" })).toMatch(/template's own folders/)
+    // components/appx/ holds the generated SignedInOnly.
+    expect(add({ feature: "appx" })).toMatch(/a folder AppxPrompt generates/)
+    expect(add({ name: "SignedInOnly", feature: "auth" })).toMatch(/part of the site's template/)
     expect(add({ purpose: " " })).toMatch(/one-sentence purpose/)
     expect(add({ name: "ServiceCARD" })).toMatch(/components\/shared\/service-card\.tsx, which another component already has/)
   })
