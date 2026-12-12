@@ -117,6 +117,7 @@ describe("GET /publish/site", () => {
         buildOutput: null,
         publishedAt: "2026-12-12T10:00:00.000Z",
         badge: true,
+        badgeSaved: true,
         canRemoveBadge: false,
       },
     })

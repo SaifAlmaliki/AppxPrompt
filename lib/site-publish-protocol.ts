@@ -21,6 +21,8 @@ export type SitePublishSummary = {
   publishedAt: string | null
   /** Whether the next publish shows the AppxPrompt badge. */
   badge: boolean
+  /** The owner's own choice. Free shows the badge whatever it is, so off on Free means it comes back. */
+  badgeSaved: boolean
   canRemoveBadge: boolean
 }
 
@@ -32,4 +34,17 @@ export const SITE_PUBLISH_POLL_MS = 5000
 /** How long to wait before asking again: only while a publish runs and someone can see it. */
 export function sitePublishPollDelay(site: SitePublishSummary | null, tabVisible: boolean): number | null {
   return site?.status === "deploying" && tabVisible ? SITE_PUBLISH_POLL_MS : null
+}
+
+/** Where a publish's step is in SITE_PUBLISH_STEPS, or -1 before it has one. */
+export function stepIndex(step: SitePublishStep | null): number {
+  return step === null ? -1 : SITE_PUBLISH_STEPS.indexOf(step)
+}
+
+/**
+ * The website chat message Fix it sends: the intro, then what the build said in a fence. A run of three or more
+ * backticks in the output is cut to two, so nothing in it can close the fence early.
+ */
+export function fixItMessage(intro: string, output: string): string {
+  return `${intro}\n\n\`\`\`\n${output.replace(/`{3,}/g, "``")}\n\`\`\``
 }

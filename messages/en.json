@@ -862,6 +862,44 @@
         "activity": "Activity"
       },
       "comingSoon": "Coming soon for websites",
+      "publish": {
+        "button": "Publish",
+        "publishing": "Publishing…",
+        "title": "Publish your website",
+        "intro": "Your site goes online at its own address. Publishing is free on every plan.",
+        "publish": "Publish",
+        "update": "Publish changes",
+        "tryAgain": "Try again",
+        "steps": {
+          "checking": "Checking your site",
+          "uploading": "Uploading",
+          "building": "Building",
+          "going-live": "Going live"
+        },
+        "closeHint": "You can close this. Publishing carries on.",
+        "live": "Your site is live",
+        "publishedAgo": "Published {time}",
+        "open": "Open site",
+        "openAdmin": "Open admin",
+        "stillOnline": "Your last version is still online.",
+        "details": "What the build said",
+        "fixIt": "Fix it",
+        "fixItMessage": "Publishing failed because the site didn't build. Fix it so it builds. Here's what the build said:",
+        "address": {
+          "label": "Address",
+          "change": "Change",
+          "save": "Save",
+          "cancel": "Cancel",
+          "moving": "Your new address is saved. The site moves to it within a few minutes, and the old address stops working."
+        },
+        "badge": {
+          "label": "Show \"Made with AppxPrompt\"",
+          "nextPublish": "Takes effect the next time you publish.",
+          "pro": "Remove it with Pro",
+          "returns": "On Free, the badge is shown. It comes back the next time you publish."
+        },
+        "suspendedTitle": "This site has been taken down"
+      },
       "openAdmin": "Open admin",
       "openAdminFailed": "We couldn't open the admin. Try again.",
       "openAdminNeedsPreview": "Start the preview to open the admin.",

@@ -1107,11 +1107,13 @@ describe("toSiteSummary", () => {
       buildOutput: null,
       publishedAt: publishedAt.toISOString(),
       badge: true,
+      badgeSaved: false,
       canRemoveBadge: false,
     })
     expect(toSiteSummary(row({ status: "deploying", step: "uploading", badge: false }), "pro", CONFIG, t)).toMatchObject({
       step: "uploading",
       badge: false,
+      badgeSaved: false,
       canRemoveBadge: true,
     })
     expect(toSiteSummary(row({ name: null }), "free", null, t)).toMatchObject({ address: null })

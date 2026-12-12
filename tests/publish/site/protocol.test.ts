@@ -12,6 +12,7 @@ const summary: SitePublishSummary = {
   buildOutput: null,
   publishedAt: null,
   badge: true,
+  badgeSaved: true,
   canRemoveBadge: false,
 }
 

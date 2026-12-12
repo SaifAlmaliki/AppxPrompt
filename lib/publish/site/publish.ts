@@ -817,6 +817,7 @@ export function toSiteSummary(row: SitePublish | null, plan: PlanId, config: Sit
     buildOutput: failed ? row.errorOutput : null,
     publishedAt: row.publishedAt?.toISOString() ?? null,
     badge: row.badge || !PLANS[plan].removeBadge,
+    badgeSaved: row.badge,
     canRemoveBadge: PLANS[plan].removeBadge,
   }
 }

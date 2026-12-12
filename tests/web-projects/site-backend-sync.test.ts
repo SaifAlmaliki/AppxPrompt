@@ -210,6 +210,19 @@ describe("openSiteAdmin", () => {
     expect(steps).toEqual(["close"])
   })
 
+  it("asks for the live admin when told to, and fails, closing the tab, when the site isn't published", async () => {
+    const { tab, steps } = fakeTab()
+    const request = vi.fn(async () => Response.json({ url: "https://physio.appxprompt.com/api/appx/owner?token=t" }))
+    expect(await openSiteAdmin({ projectId: "p1", appOrigin: APP, target: "live", open: () => tab, request })).toBe("opened")
+    expect(request).toHaveBeenCalledWith("/api/projects/p1/site-admin-link", expect.objectContaining({ body: JSON.stringify({ target: "live" }) }))
+    expect(steps).toEqual(["navigate https://physio.appxprompt.com/api/appx/owner?token=t"])
+
+    const closed = fakeTab()
+    const refused = async () => Response.json({ error: "x", reason: "siteNotPublished" }, { status: 409 })
+    expect(await openSiteAdmin({ projectId: "p1", appOrigin: APP, target: "live", open: () => closed.tab, request: refused })).toBe("failed")
+    expect(closed.steps).toEqual(["close"])
+  })
+
   it("fails without asking when the tab was blocked", async () => {
     const request = vi.fn()
     expect(await openSiteAdmin({ projectId: "p1", appOrigin: APP, open: () => null, request })).toBe("failed")

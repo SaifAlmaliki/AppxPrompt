@@ -8,6 +8,7 @@ import { ActivityIcon, Code2Icon, EyeIcon, GlobeIcon, LayoutGridIcon, MessageSqu
 import { useSiteAgent } from "@/hooks/use-site-agent"
 import { useSiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { useSitePreview } from "@/hooks/use-site-preview"
+import { useSitePublish } from "@/hooks/use-site-publish"
 import { useSiteTheme } from "@/hooks/use-site-theme"
 import { useAuth } from "@/lib/auth-client"
 import type { BackendConnectResult, BackendStatus } from "@/lib/backend-protocol"
@@ -26,6 +27,7 @@ import { SiteCanvas } from "@/components/workspace/site/site-canvas"
 import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
 import { SiteCodeView } from "@/components/workspace/site/site-code-view"
 import { SitePreview } from "@/components/workspace/site/site-preview"
+import { SitePublishButton, SitePublishDialog } from "@/components/workspace/site/site-publish-dialog"
 import { SiteThemeSwitcher } from "@/components/workspace/site/site-theme-switcher"
 import { SiteWorkspaceHeader } from "@/components/workspace/site/site-workspace-header"
 import { BackendButton } from "@/components/workspace/workspace-header"
@@ -94,6 +96,8 @@ export function SiteWorkspace({
   // Only the owner switches themes; there's no switcher, and nothing posted to a frame, for a viewer.
   const theme = useSiteTheme(project.id, agent, !readOnly && Boolean(agent.plan))
   const { user, refresh: refreshAccount } = useAuth()
+  // Owned here, so a publish is followed with its dialog closed. Only the owner publishes.
+  const sitePublish = useSitePublish(project.id, !readOnly)
 
   // New hosts, such as CloudHike Auth's after a set-up: the server stopped the VM, as next.config.ts reads them only
   // when it starts, so ask for a new one now rather than at the next poll.
@@ -176,6 +180,8 @@ export function SiteWorkspace({
   )
 
   const openBackend = React.useCallback(() => setBackendDialogOpen(true), [])
+  const hasOwnerPage = Boolean(agent.plan?.pages.some((page) => page.access === "owner"))
+  const [publishDialogOpen, setPublishDialogOpen] = React.useState(false)
   const header = (
     <SiteWorkspaceHeader
       projectId={project.id}
@@ -183,7 +189,28 @@ export function SiteWorkspace({
       status={agent.status}
       credits={user?.credits ?? credits}
       readOnly={readOnly}
-      actions={readOnly ? {} : { backend: <BackendButton backend={agent.backend} onClick={openBackend} /> }}
+      actions={
+        readOnly
+          ? {}
+          : {
+              backend: <BackendButton backend={agent.backend} onClick={openBackend} />,
+              publish: <SitePublishButton active={sitePublish.active} onClick={() => setPublishDialogOpen(true)} />,
+            }
+      }
+    />
+  )
+  const publishDialog = !readOnly && (
+    <SitePublishDialog
+      projectId={project.id}
+      open={publishDialogOpen}
+      onOpenChange={setPublishDialogOpen}
+      publishState={sitePublish}
+      hasOwnerPage={hasOwnerPage}
+      chatBusy={agent.busy || agent.status === "building"}
+      onFixIt={(content) => {
+        if (!isDesktop) setMobileView("chat")
+        void send({ action: "message", content })
+      }}
     />
   )
   const backendDialog = !readOnly && (
@@ -217,7 +244,6 @@ export function SiteWorkspace({
     <SiteChatPanel agent={agent} editor={editor} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} onOpenBackend={openBackend} />
   )
   const syncing = agent.status === "building"
-  const hasOwnerPage = Boolean(agent.plan?.pages.some((page) => page.access === "owner"))
   // The status is null on the server, so `window` is only read in the browser. A viewer has none, and nor does a
   // site whose shell isn't written yet, so both see wireframes.
   const previewUrl = !readOnly && shellBuilt && preview.status ? framedPreviewUrl(preview.status, window.location.origin) : null
@@ -309,6 +335,7 @@ export function SiteWorkspace({
       <>
         {header}
         {backendDialog}
+        {publishDialog}
         <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
           <ResizablePanel id="chat" defaultSize="24%" minSize={280} maxSize="40%">
             {chat}
@@ -330,6 +357,7 @@ export function SiteWorkspace({
     <>
       {header}
       {backendDialog}
+      {publishDialog}
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1">
           {mobileView === "chat" && chat}
