@@ -5,6 +5,7 @@ import { and, eq } from "drizzle-orm"
 import { db, projects } from "@/db"
 import { CLOUDHIKE_STATE_COOKIE, CLOUDHIKE_STATE_MAX_AGE } from "@/lib/cloudhike/connect-state"
 import { cloudhikeCallbackUrl, cloudhikeConnectUrl, isCloudHikeAvailable } from "@/lib/cloudhike/client"
+import { hostCookieName, hostCookieOptions, secureCookies } from "@/lib/cookies"
 import { errorResponse, serverT } from "@/lib/i18n/server"
 import { isWebPlatform } from "@/lib/projects"
 import { getCurrentUser } from "@/lib/session"
@@ -30,12 +31,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   // Ties the callback to this browser and project, so nobody can plant their own CloudHike account here.
   const state = randomBytes(32).toString("hex")
   const response = NextResponse.redirect(cloudhikeConnectUrl(cloudhikeCallbackUrl(request.nextUrl.origin), state))
-  response.cookies.set(CLOUDHIKE_STATE_COOKIE, `${state}.${project.id}`, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/api/cloudhike",
-    maxAge: CLOUDHIKE_STATE_MAX_AGE,
-  })
+  response.cookies.set(
+    hostCookieName(CLOUDHIKE_STATE_COOKIE, secureCookies()),
+    `${state}.${project.id}`,
+    hostCookieOptions(CLOUDHIKE_STATE_MAX_AGE),
+  )
   return response
 }

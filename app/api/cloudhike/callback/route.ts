@@ -7,6 +7,7 @@ import type { BackendConnectResult } from "@/lib/backend-protocol"
 import { linkProject, saveConnection } from "@/lib/cloudhike/backend"
 import { cloudhikeCallbackUrl, exchangeCloudHikeCode } from "@/lib/cloudhike/client"
 import { CLOUDHIKE_STATE_COOKIE } from "@/lib/cloudhike/connect-state"
+import { hostCookieDeletion, hostCookieName, secureCookies } from "@/lib/cookies"
 import { getCurrentUser } from "@/lib/session"
 
 function sameState(a: string, b: string) {
@@ -22,12 +23,13 @@ function sameState(a: string, b: string) {
 export async function GET(request: NextRequest) {
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin
   const { searchParams } = request.nextUrl
-  const [expectedState, projectId] = (request.cookies.get(CLOUDHIKE_STATE_COOKIE)?.value ?? "").split(".")
+  const stateCookie = hostCookieName(CLOUDHIKE_STATE_COOKIE, secureCookies())
+  const [expectedState, projectId] = (request.cookies.get(stateCookie)?.value ?? "").split(".")
   const state = searchParams.get("state")
 
   const back = (path: string) => {
     const response = NextResponse.redirect(new URL(path, appUrl))
-    response.cookies.delete({ name: CLOUDHIKE_STATE_COOKIE, path: "/api/cloudhike" })
+    response.cookies.delete(hostCookieDeletion(stateCookie))
     return response
   }
   if (!expectedState || !projectId || !state || !sameState(expectedState, state)) return back("/")

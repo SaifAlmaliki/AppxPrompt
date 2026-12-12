@@ -4,7 +4,7 @@ import * as React from "react"
 import { useRouter } from "next/navigation"
 import { useLocale, useTranslations } from "next-intl"
 
-import { LOCALE_COOKIE, LOCALES, isLocale, type Locale } from "@/i18n/config"
+import { LOCALE_COOKIE, LOCALES, isLocale, localeCookieName, type Locale } from "@/i18n/config"
 import { cn } from "@/lib/utils"
 
 const SEGMENT_LABELS: Record<Locale, string> = { en: "EN", ar: "ع" }
@@ -22,7 +22,9 @@ export function LanguageToggle({ className }: { className?: string }) {
 
   function select(next: Locale) {
     if (next === active) return
-    document.cookie = `${LOCALE_COOKIE}=${next}; path=/; max-age=31536000; samesite=lax`
+    const secure = location.protocol === "https:"
+    document.cookie = `${localeCookieName(secure)}=${next}; path=/; max-age=31536000; samesite=lax${secure ? "; secure" : ""}`
+    if (secure) document.cookie = `${LOCALE_COOKIE}=; path=/; max-age=0; samesite=lax`
     setTarget(next)
     startTransition(() => {
       router.refresh()

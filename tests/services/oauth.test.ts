@@ -37,7 +37,7 @@ const google: ServiceDefinition = {
 
 describe("constants", () => {
   it("exposes the cookie name and lifetime", () => {
-    expect(OAUTH_STATE_COOKIE).toBe("appxprompt_oauth_state")
+    expect(OAUTH_STATE_COOKIE).toBe("appxprompt_service_oauth_state")
     expect(OAUTH_STATE_MAX_AGE).toBe(1800)
   })
 })

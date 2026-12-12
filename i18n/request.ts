@@ -4,14 +4,18 @@ import {
   DEFAULT_LOCALE,
   LOCALE_COOKIE,
   isLocale,
+  localeCookieName,
   matchLocale,
   type Locale,
 } from "./config";
 import { formats } from "./formats";
 
 export async function requestLocale(): Promise<Locale> {
-  const stored = (await cookies()).get(LOCALE_COOKIE)?.value;
-  if (isLocale(stored)) return stored;
+  const store = await cookies();
+  for (const name of [localeCookieName(true), LOCALE_COOKIE]) {
+    const stored = store.get(name)?.value;
+    if (isLocale(stored)) return stored;
+  }
 
   const acceptLanguage = (await headers()).get("accept-language");
   return acceptLanguage ? matchLocale(acceptLanguage) : DEFAULT_LOCALE;

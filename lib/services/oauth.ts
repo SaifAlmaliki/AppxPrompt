@@ -2,7 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 
 import type { ServiceDefinition } from "@/lib/services/protocol"
 
-export const OAUTH_STATE_COOKIE = "appxprompt_oauth_state"
+/** The base name. Not the social sign-in state cookie's: both are at Path=/ now that they're `__Host-`. */
+export const OAUTH_STATE_COOKIE = "appxprompt_service_oauth_state"
 export const OAUTH_STATE_MAX_AGE = 1800
 
 export type OAuthState = { state: string; projectId: string; slug: string; verifier: string }

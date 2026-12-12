@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server"
 
+import { hostCookieDeletion, hostCookieName, secureCookies } from "@/lib/cookies"
 import { getProjectAccess } from "@/lib/project-access"
 import { exchangeCode } from "@/lib/services/check"
 import { OAUTH_STATE_COOKIE, parseOAuthState, sameState } from "@/lib/services/oauth"
@@ -15,11 +16,12 @@ import { getCurrentUser } from "@/lib/session"
 export async function GET(request: NextRequest) {
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || request.nextUrl.origin
   const { searchParams } = request.nextUrl
-  const saved = parseOAuthState(request.cookies.get(OAUTH_STATE_COOKIE)?.value)
+  const stateCookie = hostCookieName(OAUTH_STATE_COOKIE, secureCookies())
+  const saved = parseOAuthState(request.cookies.get(stateCookie)?.value)
 
   const back = (path: string) => {
     const response = NextResponse.redirect(new URL(path, appUrl))
-    response.cookies.delete({ name: OAUTH_STATE_COOKIE, path: "/api/oauth" })
+    response.cookies.delete(hostCookieDeletion(stateCookie))
     return response
   }
   if (!saved) return back("/")

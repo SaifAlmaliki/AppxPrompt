@@ -3,31 +3,73 @@ import { eq } from "drizzle-orm"
 
 import { db, users, type User } from "@/db"
 import { getAuthSession, type AuthUser } from "@/lib/cloudhike-auth"
+import { hostCookieDeletion, hostCookieName, hostCookieOptions, secureCookies } from "@/lib/cookies"
 import type { PlanId } from "@/lib/plans"
 
+/** The base name: `__Host-appxprompt_session` in production, this as it is in local development. */
 export const SESSION_COOKIE = "appxprompt_session"
+/** The production name before `__Host-`, accepted until SESSION_COOKIE_LEGACY_UNTIL. */
+export const LEGACY_SESSION_COOKIE = "appxprompt_session"
+/** The social sign-in state cookie's base name. */
 export const OAUTH_STATE_COOKIE = "appxprompt_oauth_state"
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7 // 7 days
 
+type CookieJar = { get(name: string): { value: string } | undefined }
+
+export function sessionCookieName(secure = secureCookies()) {
+  return hostCookieName(SESSION_COOKIE, secure)
+}
+
+/** Whether a production request may still sign in with the legacy cookie. An unset or invalid date means no. */
+export function legacySessionAccepted(
+  now = Date.now(),
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!secureCookies()) return false
+  const until = Date.parse(env.SESSION_COOKIE_LEGACY_UNTIL ?? "")
+  return Number.isFinite(until) && now < until
+}
+
+/** The session token a request carries: the `__Host-` cookie, or else the legacy one while it's accepted. */
+export function readSessionToken(jar: CookieJar, now = Date.now()): { token: string; legacy: boolean } | null {
+  const current = jar.get(sessionCookieName())?.value
+  if (current) return { token: current, legacy: false }
+  if (sessionCookieName() === LEGACY_SESSION_COOKIE) return null
+  const legacy = jar.get(LEGACY_SESSION_COOKIE)?.value
+  return legacy && legacySessionAccepted(now) ? { token: legacy, legacy: true } : null
+}
+
+/** Matches how the legacy cookie was set (Path=/, no Domain, Secure in production), or the browser keeps it. */
+function legacySessionDeletion() {
+  return { ...hostCookieDeletion(LEGACY_SESSION_COOKIE), httpOnly: true, sameSite: "lax" as const }
+}
+
 export async function setSessionCookie(token: string) {
   const store = await cookies()
-  store.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: SESSION_MAX_AGE,
-  })
+  store.set(sessionCookieName(), token, hostCookieOptions(SESSION_MAX_AGE))
 }
 
 export async function clearSessionCookie() {
   const store = await cookies()
-  store.delete(SESSION_COOKIE)
+  store.delete(hostCookieDeletion(sessionCookieName()))
+  if (sessionCookieName() !== LEGACY_SESSION_COOKIE) store.delete(legacySessionDeletion())
 }
 
 export async function getSessionToken() {
+  return readSessionToken(await cookies())?.token ?? null
+}
+
+/**
+ * Moves a request's legacy session cookie to the `__Host-` name, or drops it once it's no longer accepted.
+ * Only from a Route Handler (cookies can't be set elsewhere), and only after the session was found valid.
+ */
+export async function migrateSessionCookie(): Promise<void> {
+  if (sessionCookieName() === LEGACY_SESSION_COOKIE) return
   const store = await cookies()
-  return store.get(SESSION_COOKIE)?.value ?? null
+  if (!store.get(LEGACY_SESSION_COOKIE)) return
+  const found = readSessionToken(store)
+  if (found?.legacy) store.set(sessionCookieName(), found.token, hostCookieOptions(SESSION_MAX_AGE))
+  store.delete(legacySessionDeletion())
 }
 
 /**

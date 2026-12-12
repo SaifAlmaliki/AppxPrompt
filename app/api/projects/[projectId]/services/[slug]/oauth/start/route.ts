@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { NextResponse, type NextRequest } from "next/server"
 
+import { hostCookieName, hostCookieOptions, secureCookies } from "@/lib/cookies"
 import { errorResponse } from "@/lib/i18n/server"
 import { getProjectAccess } from "@/lib/project-access"
 import {
@@ -46,12 +47,10 @@ export async function GET(
   const response = NextResponse.redirect(
     authorizationUrl(stored.definition, clientId, oauthRedirectUri(request.nextUrl.origin), state, challenge),
   )
-  response.cookies.set(OAUTH_STATE_COOKIE, encodeOAuthState({ state, projectId, slug, verifier }), {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/api/oauth",
-    maxAge: OAUTH_STATE_MAX_AGE,
-  })
+  response.cookies.set(
+    hostCookieName(OAUTH_STATE_COOKIE, secureCookies()),
+    encodeOAuthState({ state, projectId, slug, verifier }),
+    hostCookieOptions(OAUTH_STATE_MAX_AGE),
+  )
   return response
 }

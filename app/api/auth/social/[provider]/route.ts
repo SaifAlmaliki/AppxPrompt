@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { NextResponse, type NextRequest } from "next/server"
 
+import { hostCookieName, hostCookieOptions, secureCookies } from "@/lib/cookies"
 import { isSocialProvider } from "@/lib/social-auth"
 import { OAUTH_STATE_COOKIE } from "@/lib/session"
 
@@ -26,12 +27,6 @@ export async function GET(
   target.searchParams.set("to", returnTo.toString())
 
   const response = NextResponse.redirect(target)
-  response.cookies.set(OAUTH_STATE_COOKIE, state, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 60 * 10,
-  })
+  response.cookies.set(hostCookieName(OAUTH_STATE_COOKIE, secureCookies()), state, hostCookieOptions(60 * 10))
   return response
 }

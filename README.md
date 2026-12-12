@@ -105,6 +105,7 @@ Open [http://localhost:3000](http://localhost:3000).
 | `WEB_PROJECTS` | Website projects. `1` shows the Website choice and turns on live previews. Needs `SANDBOX_PROVIDER=vercel` too |
 | `SITE_TEMPLATE_SNAPSHOT_ID` | The template snapshot website previews start from. Without it, previews answer "unavailable". See "Deploying website previews" below |
 | `SITE_PREVIEW_MAX_RUNNING` | Most website previews running at once across the platform. Defaults to 100 |
+| `SESSION_COOKIE_LEGACY_UNTIL` | Until when (an ISO date) production still accepts the old `appxprompt_session` cookie. See "Deploying host-only cookies" below |
 
 Publishing doesn't need a server-side Expo key, because each person connects their own Expo access token.
 
@@ -134,7 +135,7 @@ Run `npm ci --prefix site-template` once before `npm test`. Some website tests u
 
 ## Languages
 
-The interface is available in English and Arabic (right to left), with [next-intl](https://next-intl.dev). There are no locale URLs: the language is the `appxprompt-locale` cookie, set by the EN / ع toggle in the headers, and the first visit follows the browser's `Accept-Language`.
+The interface is available in English and Arabic (right to left), with [next-intl](https://next-intl.dev). There are no locale URLs: the language is the `__Host-appxprompt-locale` cookie (`appxprompt-locale` on plain http, and before host-only cookies), set by the EN / ع toggle in the headers, and the first visit follows the browser's `Accept-Language`.
 
 - **Where the text lives.** `messages/en.json` and `messages/ar.json`. Components read it with `useTranslations`, server code with `getTranslations` or `serverT` from `lib/i18n/server.ts`. Setup is in `i18n/`.
 - **Adding a key.** Add it to **both** files, with identical key paths. Write counts in Arabic as `{count, number, integer}` instead of a bare `#`, and use all six plural forms for words that take a count. Put links and bold text in the message as tags and fill them with `t.rich`.
@@ -163,6 +164,14 @@ A failed preview start is charged only the VM time it used. After one, the previ
 Website data and sign-in (phase 5) needs nothing new in the environment and no new migration. A collection field marked `unique`, such as a booking's slot, gets its unique index on the next prepare of the app's database, which runs at backend setup or on the first data request after the collections change. While the existing rows still repeat a value, that field's index is skipped and logged, and it is tried again on the next prepare.
 
 `node --env-file=.env --import tsx scripts/measure-site-preview.mjs` times VM starts, and `node scripts/check-auth-cors.mjs <AUTH_URL>` checks whether sites in the browser can call CloudHike Auth. Builds run on CloudHike Jobs like mobile builds, so locally they need `JOBS_PUBLIC_URL` set to a tunnel. See "Website previews (phase 1)", "Website planning and building (phase 3)", "Website editing (phase 4)" and "Website data and sign-in (phase 5)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md).
+
+### Deploying host-only cookies
+
+Published websites live on subdomains of AppxPrompt's own domain, and their code is written by the model, so AppxPrompt's cookies are host-only: in production they're named `__Host-appxprompt_session`, `__Host-appxprompt_oauth_state`, `__Host-appxprompt_service_oauth_state`, `__Host-appxprompt_github_state`, `__Host-appxprompt_cloudhike_state` and `__Host-appxprompt-locale`, all Secure, at `Path=/` and with no `Domain`. A sibling subdomain can't set or replace them. Local development on plain http keeps the unprefixed names.
+
+1. Deploy this to production with `SESSION_COOKIE_LEGACY_UNTIL` set to the deploy time + 7 days (a session's lifetime), e.g. `2026-12-20T00:00:00Z`. **The migration window starts at that production deploy.** Until the date, someone with only the old `appxprompt_session` cookie stays signed in, and their next page load (`GET /api/auth/session`) moves them to `__Host-appxprompt_session` and deletes the old cookie. After it, the old cookie is ignored and cleared, and they're shown as signed out with no error.
+2. **Don't open website publishing until at least 7 days after that deploy** (until the date has passed). While the old cookie is still accepted, a published site could plant one for anyone who has no `__Host-` cookie yet.
+3. The sign-in, GitHub, CloudHike and service state cookies have no fallback. A flow that was in progress during the deploy shows its "link expired" or "error" result once, and starting it again works.
 
 ## Project structure
 

@@ -4,6 +4,7 @@ import { NextResponse } from "next/server"
 
 import type { AuthErrorKey } from "@/lib/auth-validation"
 import { getAuthSession } from "@/lib/cloudhike-auth"
+import { hostCookieDeletion, hostCookieName, secureCookies } from "@/lib/cookies"
 import {
   OAUTH_STATE_COOKIE,
   ensureUser,
@@ -24,8 +25,9 @@ export async function POST(request: Request) {
   const state = typeof body?.state === "string" ? body.state : ""
 
   const store = await cookies()
-  const expected = store.get(OAUTH_STATE_COOKIE)?.value ?? ""
-  store.delete(OAUTH_STATE_COOKIE)
+  const stateCookie = hostCookieName(OAUTH_STATE_COOKIE, secureCookies())
+  const expected = store.get(stateCookie)?.value ?? ""
+  store.delete(hostCookieDeletion(stateCookie))
 
   if (!token || !state || !expected || !sameState(state, expected)) {
     return NextResponse.json(
