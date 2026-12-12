@@ -234,14 +234,8 @@ describe("the CloudHike provider", () => {
     expect(localStorage.getItem("site:auth:token")).toBeNull()
     expect(localStorage.getItem("site:auth:user")).toBeNull()
     expect(signedOut).toHaveBeenCalledWith(null)
-    // The lists on the page load again too, since the records belong to whoever is asking.
-    const [first, ...rest] = calls.filter((call) => call.url.includes("/collections/"))
-    expect(first.headers.authorization).toBe("Bearer old")
-    expect(rest.length).toBeGreaterThan(0)
-    for (const call of rest) {
-      expect(call.headers["x-device-id"]).toBe("dev1")
-      expect(call.headers).not.toHaveProperty("authorization")
-    }
+    const lists = calls.filter((call) => call.url.includes("/collections/"))
+    expect(lists.map((call) => call.headers.authorization ?? call.headers["x-device-id"])).toEqual(["Bearer old", "dev1"])
   })
 
   it("retries an expired session only once", async () => {
@@ -250,8 +244,7 @@ describe("the CloudHike provider", () => {
     const { fetch, calls } = gateway([], (call) => (call.url.includes("/collections/") ? json({ message: "No." }, 401) : undefined))
     await expect(cloudhike({ localStorage, fetch }).collection("bookings").list()).rejects.toMatchObject({ status: 401 })
     const lists = calls.filter((call) => call.url.includes("/collections/"))
-    expect(lists.filter((call) => call.headers.authorization)).toHaveLength(1)
-    expect(lists.length).toBeLessThanOrEqual(3)
+    expect(lists.map((call) => call.headers.authorization ?? call.headers["x-device-id"])).toEqual(["Bearer old", "dev1"])
   })
 
   it("rejects list() with a BackendError carrying the status", async () => {
@@ -325,7 +318,7 @@ describe("the CloudHike provider", () => {
     })
 
     it("rejects a taken slot with the gateway's message", async () => {
-      const { fetch, calls } = retried([], "slot")
+      const { fetch } = retried([{ id: "b2", ...sent, idempotencyKey: "someone-else" }], "slot")
       const error = await cloudhike({ localStorage: new MemoryStorage(), fetch }).collection("bookings").insert(sent).catch((e: unknown) => e)
       expect(error).toMatchObject({
         name: "BackendError",
@@ -334,8 +327,102 @@ describe("the CloudHike provider", () => {
         field: "slot",
         message: "This bookings record already has that slot, such as a time that was just taken.",
       })
+    })
+
+    it("returns the first booking when the gateway names another unique field, such as its slot", async () => {
+      // Postgres reports the first unique index it checks, which a retry of the same booking also breaks.
+      const first = { id: "b1", ...sent }
+      const { fetch } = retried([first], "slot")
+      expect(await cloudhike({ localStorage: new MemoryStorage(), fetch }).collection("bookings").insert(sent)).toEqual(first)
+    })
+
+    it("refuses a repeated key with different details whatever field the gateway names", async () => {
+      const { fetch } = retried([{ id: "b1", ...sent }], "slot")
+      await expect(
+        cloudhike({ localStorage: new MemoryStorage(), fetch }).collection("bookings").insert({ ...sent, time: "10:00" }),
+      ).rejects.toMatchObject({ status: 409, code: "conflict", message: COPY.keyReused })
+    })
+
+    it("rejects a unique conflict without a key as the gateway said, without listing", async () => {
+      const { fetch, calls } = retried([{ id: "b1", ...sent }], "slot")
+      const { idempotencyKey: _key, ...withoutKey } = sent
+      await expect(cloudhike({ localStorage: new MemoryStorage(), fetch }).collection("bookings").insert(withoutKey)).rejects.toMatchObject({
+        status: 409,
+        code: "unique",
+        field: "slot",
+      })
       expect(calls.filter((call) => call.method === "GET")).toHaveLength(0)
     })
+
+    it("matches a first booking the gateway stored a little differently", async () => {
+      const cases: [Record<string, unknown>, Record<string, unknown>][] = [
+        // A cleared or blank field that the gateway leaves out.
+        [{ ...sent, slot: null }, { id: "b1", time: "09:00", idempotencyKey: KEY }],
+        [{ ...sent, notes: "" }, { id: "b1", ...sent }],
+        // A number sent and a string stored.
+        [{ ...sent, guests: 5 }, { id: "b1", ...sent, guests: "5" }],
+        [{ ...sent, tags: [1, "a"] }, { id: "b1", ...sent, tags: ["1", "a"] }],
+      ]
+      for (const [values, stored] of cases) {
+        const { fetch } = retried([stored])
+        expect(await cloudhike({ localStorage: new MemoryStorage(), fetch }).collection("bookings").insert(values), JSON.stringify(values)).toEqual(stored)
+      }
+      const different: [Record<string, unknown>, Record<string, unknown>][] = [
+        [{ ...sent, time: "10:00" }, { id: "b1", ...sent }],
+        [{ ...sent, tags: ["a"] }, { id: "b1", ...sent, tags: ["a", "b"] }],
+        [{ ...sent, notes: "Back pain" }, { id: "b1", ...sent }],
+      ]
+      for (const [values, stored] of different) {
+        const { fetch } = retried([stored])
+        await expect(cloudhike({ localStorage: new MemoryStorage(), fetch }).collection("bookings").insert(values), JSON.stringify(values)).rejects.toMatchObject({
+          code: "conflict",
+          message: COPY.keyReused,
+        })
+      }
+    })
+  })
+
+  it("shows no sample records before its first list", async () => {
+    const { fetch } = gateway([{ id: "b1" }])
+    const collection = cloudhike({ localStorage: new MemoryStorage(), fetch }).collection("services")
+    expect(collection.peek()).toEqual([])
+    await collection.list()
+    expect(collection.peek()).toEqual([{ id: "b1" }])
+  })
+
+  it("says clearly that uploads aren't ready, without sending anything", async () => {
+    const { fetch, calls } = gateway()
+    await expect(cloudhike({ localStorage: new MemoryStorage(), fetch }).storage.upload(new Blob(["hi"]), "a.txt")).rejects.toMatchObject({
+      name: "BackendError",
+      message: COPY.uploadsNotReady,
+    })
+    expect(calls).toHaveLength(0)
+  })
+
+  it("on an expired session, loads again only the lists on the page and empties the others", async () => {
+    const localStorage = new MemoryStorage()
+    localStorage.setItem("site:auth:token", "old")
+    const { fetch, calls } = gateway([{ id: "mine" }], (call) =>
+      call.headers.authorization && call.url.endsWith("/collections/bookings") ? json({ message: "Sign in again to continue." }, 401) : undefined,
+    )
+    const backend = cloudhike({ localStorage, fetch })
+    const offScreen = backend.collection("services")
+    await offScreen.list()
+    expect(offScreen.peek()).toEqual([{ id: "mine" }])
+    const onScreen = backend.collection("enquiries")
+    onScreen.subscribe(() => {})
+    await onScreen.list()
+    calls.length = 0
+    await backend.collection("bookings").list()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls.map((call) => `${call.url.slice(API.length)} ${call.headers.authorization ?? call.headers["x-device-id"]}`).sort()).toEqual([
+      "/collections/bookings Bearer old",
+      "/collections/bookings dev1",
+      "/collections/enquiries dev1",
+      "/devices undefined",
+    ])
+    // The previous person's records never show to whoever comes next.
+    expect(offScreen.peek()).toEqual([])
   })
 })
 
@@ -418,6 +505,29 @@ describe("getBackend", () => {
     expect(browser.getBackend()).toBe(browser.getBackend())
     expect(await browser.backend.collection("services").list()).toEqual(services.items)
     expect(await browser.backend.authHeaders()).toEqual({})
+  })
+
+  it("lets `backend` be awaited, imported and looked at on the server without starting it", async () => {
+    const index = loadSiteModule(files, "lib/backend/index.ts", { react: {} }, { process: dev, window: undefined })
+    const imported = await (async () => index)()
+    expect(await (async () => imported.backend)()).toBe(index.backend)
+    expect(index.backend.then).toBeUndefined()
+    expect(index.backend[Symbol.toStringTag]).toBeUndefined()
+    expect(index.backend[Symbol.iterator]).toBeUndefined()
+    expect("collection" in index.backend).toBe(false)
+    expect(Object.keys(index.backend)).toEqual([])
+    expect(() => index.backend.collection).toThrow(COPY.clientOnly)
+  })
+
+  it("lets `backend` be looked at in the browser like the provider itself", async () => {
+    const window = new EventTarget()
+    Object.assign(window, { parent: window })
+    const { backend, getBackend } = loadSiteModule(files, "lib/backend/provider.ts", {}, { process: dev, window, localStorage: new MemoryStorage() })
+    expect(backend.then).toBeUndefined()
+    expect(await (async () => backend)()).toBe(backend)
+    expect("collection" in backend).toBe(true)
+    expect(Object.keys(backend).sort()).toEqual(Object.keys(getBackend()).sort())
+    expect({ ...backend }.keyValue).toBe(getBackend().keyValue)
   })
 
   it("uses the CloudHike provider once the site has a backend", async () => {

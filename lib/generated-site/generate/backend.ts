@@ -22,6 +22,7 @@ export type SiteBackendCopy = {
   signInTitle: string
   signInAction: string
   keyReused: string
+  uploadsNotReady: string
 }
 
 /**
@@ -38,6 +39,7 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
     signInTitle: "Sign in to see this page",
     signInAction: "Sign in",
     keyReused: "This request was already sent with different details. Start again.",
+    uploadsNotReady: "File uploads aren't ready on this site yet.",
   },
   ar: {
     needsBackend: "تحتاج هذه الميزة إلى خلفية الموقع. اربطها في AppxPrompt.",
@@ -48,6 +50,7 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
     signInTitle: "سجّل الدخول لعرض هذه الصفحة",
     signInAction: "تسجيل الدخول",
     keyReused: "أُرسل هذا الطلب من قبل بتفاصيل مختلفة. ابدأ من جديد.",
+    uploadsNotReady: "رفع الملفات غير متاح على هذا الموقع بعد.",
   },
 }
 
@@ -546,14 +549,22 @@ function isUser(value: unknown): value is AuthUser {
   return typeof user.id === "string" && typeof user.email === "string" && typeof user.name === "string";
 }
 
+const isBlank = (value: unknown) => value === null || value === undefined || value === "";
+
+// The same value as the gateway may store it: a blank field can be left out, and a number can come back as text.
 function same(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const aKeys = Object.keys(a);
-  const bKeys = Object.keys(b);
-  if (aKeys.length !== bKeys.length) return false;
-  return aKeys.every((key) => Object.hasOwn(b, key) && same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+  if (isBlank(a) && isBlank(b)) return true;
+  if (isBlank(a) || isBlank(b)) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => same(item, b[index]));
+  }
+  if (typeof a === "object" || typeof b === "object") {
+    if (typeof a !== "object" || typeof b !== "object") return false;
+    const one = a as Record<string, unknown>;
+    const other = b as Record<string, unknown>;
+    return [...new Set([...Object.keys(one), ...Object.keys(other)])].every((key) => same(one[key], other[key]));
+  }
+  return a === b || String(a) === String(b);
 }
 
 // Whether a stored record holds what was sent, as JSON carried it, apart from the fields every record gets.
@@ -563,7 +574,8 @@ function holds(record: Record<string, unknown>, sent: Record<string, unknown>): 
 }
 
 export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvider {
-  const refreshers = new Set<() => void>();
+  /** What each collection does when someone else is asking: the ones on the page load again, the others forget. */
+  const ownerChanges = new Set<() => void>();
   const onScreen = new Set<() => void>();
   const authListeners = new Set<(user: AuthUser | null) => void>();
 
@@ -599,7 +611,7 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
     }
     for (const listener of authListeners) listener(user);
     // Records belong to whoever is signed in, so every list changes with them.
-    for (const refresh of refreshers) refresh();
+    for (const ownerChanged of ownerChanges) ownerChanged();
   }
 
   async function request<R>(path: string, init: { method?: string; body?: unknown } = {}, retried = false): Promise<R> {
@@ -647,7 +659,11 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
     const refresh = () => {
       load().catch(() => {});
     };
-    refreshers.add(refresh);
+    // A list that isn't on the page isn't asked for, and never shows the previous person's records when it's next drawn.
+    ownerChanges.add(() => {
+      if (listeners.size > 0) refresh();
+      else show([]);
+    });
 
     return {
       peek: () => items,
@@ -667,13 +683,18 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
           return item;
         } catch (error) {
           const key = (values as Record<string, unknown>).idempotencyKey;
-          if (!(error instanceof BackendError) || error.status !== 409 || error.field !== "idempotencyKey" || typeof key !== "string")
+          if (!(error instanceof BackendError) || error.status !== 409 || error.code !== "unique" || typeof key !== "string" || key === "")
             throw error;
-          // A retry of a request that went through: the first record, if it's this one. Anything else was another
-          // request, or one this visitor can't see, and is never taken as this one.
-          const earlier = (await load()).find((item) => (item as Record<string, unknown>).idempotencyKey === key);
-          if (earlier && holds(earlier as Record<string, unknown>, values as Record<string, unknown>)) return earlier;
-          throw new BackendError(409, COPY.keyReused, "conflict", "idempotencyKey");
+          // Maybe a retry of a request that went through. The gateway names the first unique field it checked,
+          // which may be the slot the first request took, so the key is looked up whichever it names.
+          const listed = await load().catch(() => null);
+          if (listed === null) throw error;
+          const earlier = listed.find((item) => (item as Record<string, unknown>).idempotencyKey === key);
+          const reused = new BackendError(409, COPY.keyReused, "conflict", "idempotencyKey");
+          // Without a record of its own, a taken key belongs to a request this visitor can't see, and a taken slot is taken.
+          if (!earlier) throw error.field === "idempotencyKey" ? reused : error;
+          if (holds(earlier as Record<string, unknown>, values as Record<string, unknown>)) return earlier;
+          throw reused;
         }
       },
       async update(id, changes) {
@@ -714,16 +735,10 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
     },
   };
 
+  // The files go to the app's own storage, which the site's Content-Security-Policy doesn't let the browser reach yet.
   const storage: FileStorage = {
-    async upload(file, name) {
-      const fileName = typeof (file as File).name === "string" ? (file as File).name : "";
-      const target = await request<{ uploadUrl: string; contentType: string; url: string; name: string }>("/files", {
-        method: "POST",
-        body: { name: (name || fileName || "file").slice(0, 80), contentType: file.type },
-      });
-      const uploaded = await send(target.uploadUrl, { method: "PUT", headers: { "content-type": target.contentType }, body: file });
-      if (!uploaded.ok) throw new BackendError(uploaded.status, COPY.unreachable);
-      return { url: target.url, name: target.name };
+    async upload() {
+      throw new BackendError(503, COPY.uploadsNotReady);
     },
     async remove(url) {
       await request("/files", { method: "DELETE", body: { url } });
@@ -862,12 +877,28 @@ export function getBackend(): BackendProvider {
   return current;
 }
 
-/** The same backend for pages that import \`backend\`. Each use asks getBackend(), so importing it starts nothing. */
+// A provider's own names. \`then\` and symbols are what await, bundlers and dev tools look for on any value.
+const isProviderKey = (property: string | symbol): property is string => typeof property === "string" && property !== "then";
+
+const inBrowser = () => typeof window !== "undefined";
+
+function member(property: string) {
+  const provider = getBackend();
+  const value = Reflect.get(provider, property);
+  return typeof value === "function" ? value.bind(provider) : value;
+}
+
+/**
+ * The same backend for pages that import \`backend\`. Each use asks getBackend(), so importing it starts nothing, and
+ * awaiting or looking it over never starts one on the server.
+ */
 export const backend: BackendProvider = new Proxy({} as BackendProvider, {
-  get(_target, property) {
-    const provider = getBackend();
-    const value = Reflect.get(provider, property);
-    return typeof value === "function" ? value.bind(provider) : value;
+  get: (_target, property) => (isProviderKey(property) ? member(property) : undefined),
+  has: (_target, property) => inBrowser() && isProviderKey(property) && property in getBackend(),
+  ownKeys: () => (inBrowser() ? Reflect.ownKeys(getBackend()).filter(isProviderKey) : []),
+  getOwnPropertyDescriptor(_target, property) {
+    if (!inBrowser() || !isProviderKey(property) || !Object.hasOwn(getBackend(), property)) return undefined;
+    return { value: member(property), writable: true, enumerable: true, configurable: true };
   },
 });
 `
@@ -893,18 +924,20 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { CollectionName, CollectionRecords } from "@/lib/types";
 
+import { backendConfig } from "./config";
 import { describeList } from "./list-state";
 import { getBackend } from "./provider";
 import { seedData } from "./seed";
 import type { AuthUser, NewDocument } from "./types";
 
 // The server, and the browser while it hydrates, draw the seed and nobody signed in, so their markup always
-// matches. What the browser holds shows straight after, and straight away on a later navigation.
+// matches. What the browser holds shows straight after, and straight away on a later navigation. The seed is the
+// local backend's sample data: on CloudHike every list starts empty, so a visitor never sees made-up records.
 
 const NO_RECORDS: never[] = [];
 
 function seedOf(name: string) {
-  return Object.hasOwn(seedData, name) ? seedData[name] : NO_RECORDS;
+  return backendConfig.provider === "local" && Object.hasOwn(seedData, name) ? seedData[name] : NO_RECORDS;
 }
 
 function toError(reason: unknown): Error {

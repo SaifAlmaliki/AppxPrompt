@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { SITE_BACKEND_COPY, siteBackendFiles } from "@/lib/generated-site/generate/backend"
 import { siteSchemaFiles, siteTypesFile } from "@/lib/generated-site/generate/data"
 import type { SiteFile } from "@/lib/generated-site/files"
+import type { SitePlan } from "@/lib/site-protocol"
 
 import { loadSiteModule } from "./load"
 import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
@@ -67,9 +68,9 @@ export default function Guarded() {
 }
 `
 
-function load(path: string, content: string) {
+function load(path: string, content: string, site: SitePlan = plan, globals: Record<string, unknown> = {}) {
   const files: SiteFile[] = [
-    ...siteBackendFiles(plan),
+    ...siteBackendFiles(site),
     ...siteSchemaFiles(plan.collections),
     { path: "lib/types.ts", content: siteTypesFile(plan.collections) },
     { path: "components/ui/skeleton.tsx", content: `export function Skeleton(props: { className?: string }) { return <div data-skeleton="" className={props.className} />; }` },
@@ -86,7 +87,7 @@ function load(path: string, content: string) {
       "next/link": { default: Link, __esModule: true },
       "next/navigation": { usePathname: () => "/account/bookings" },
     },
-    { window: win, localStorage: win.localStorage, process: { env: { NODE_ENV: "development" } } },
+    { window: win, localStorage: win.localStorage, process: { env: { NODE_ENV: "development" } }, ...globals },
   )
 }
 
@@ -135,6 +136,30 @@ describe("the generated hooks", () => {
     page.renders.length = 0
     await act(async () => createRoot(container()).render(React.createElement(Page)))
     expect(page.renders[0]).toBe(stored)
+  })
+})
+
+describe("the generated hooks on CloudHike", () => {
+  it("never draws the plan's sample records, on the server or while hydrating", async () => {
+    win.localStorage.clear()
+    win.localStorage.setItem("site:backend:device", "dev1")
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ items: [{ id: "real", name: "Real treatment" }] }), { status: 200 }))
+    const site = { ...plan, backend: { apiPath: "/api/apps/p1", authUrl: null, authKey: null, services: [] } } as SitePlan
+    const page = load("app/page.tsx", PAGE, site, { fetch, AbortSignal })
+    const server = renderToString(React.createElement(page.default))
+    expect(server).toBe("<p>|true|nobody|true</p>")
+    expect(server).not.toContain("First assessment")
+
+    page.renders.length = 0
+    const onRecoverableError = vi.fn()
+    const hydrated = container(server)
+    await act(async () => {
+      hydrateRoot(hydrated, React.createElement(page.default), { onRecoverableError })
+    })
+    await settle()
+    expect(onRecoverableError).not.toHaveBeenCalled()
+    expect(page.renders.some((text: string) => text.includes("First assessment"))).toBe(false)
+    expect(hydrated.textContent).toBe("Real treatment|false|nobody|false")
   })
 })
 
