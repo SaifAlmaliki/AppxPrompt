@@ -21,6 +21,8 @@
 
 - **Website projects, phase 4: editing.** The owner clicks an element in the live site and edits its classes, text, section copy and images by hand, switches themes instantly, and asks the web planner for changes, which rebuild only what they touch. See "Website editing (phase 4)" below. Migration 0025 must be applied first.
 
+- **Website projects, phase 5: data and sign-in.** A website keeps its data in CloudHike once its backend is connected, visitors can sign up and see their own records, and the owner opens an admin that lists everyone's. Unique fields stop double bookings, and the preview loads data again while the site builds. See "Website data and sign-in (phase 5)" below. No new migration.
+
 - **Publish.** The Publish button exports `.aab`, `.apk`, or `.ipa` files. Nothing builds on Vercel, see "How publishing works" below.
 
 ## How plans and credits work
@@ -253,6 +255,54 @@
   - List items can't be added or removed by hand, only edited. Adding or removing one goes through chat.
   - The header and footer are generated, so they can't be clicked to edit. They change through chat (navigation, site name, contact) or the theme.
   - A paid image that wasn't placed (`refusedImage`) is kept in memory only, so a reload loses its URL, and leaving the page doesn't warn about it.
+
+## Website data and sign-in (phase 5)
+
+- **The site's backend client** (`lib/generated-site/generate/backend.ts`). The generated `lib/backend/` has the mobile contract and hooks (`useCollection`, `useStoredValue`, `useAuth`, `sendEmailToMe`, `authHeaders()`) on two providers:
+  - The local provider keeps records in the visitor's browser. In production it refuses sign-in and sign-up, so a published site without a backend never pretends to have accounts.
+  - Once CloudHike is connected, only `lib/backend/config.ts` changes. The CloudHike provider then calls AppxPrompt's data API (`<NEXT_PUBLIC_APP_URL>/api/apps/<id>`) and CloudHike Auth with the publishable `x-api-key`. Sessions are bearer tokens sent with `credentials: "omit"`, never cookies, because CloudHike Auth answers any origin with `*`. `lib/site-hosts.json` lets CloudHike Auth through the CSP once the plan has a backend (`projectSiteHosts`).
+  - On CloudHike every list starts empty, on the server and while hydrating, so CloudHike pages never show sample records. The seed is the local provider's only.
+- **Server data** (`server/data.ts`, `lib/generated-site/server-files.ts`). Routes and server components read through `data.asCaller(request)` (the caller's own records) or `data.asApp()` (every record). Only this file holds the site's server key, and it sends it only to the baked API URL, with `redirect: "error"`. `insertOnce(values, key)` is the server's idempotent insert. `server/http.ts`'s `jsonError` answers the named errors: `RecordConflictError` as 409 `conflict` with `field`, `BackendNotConnected` as 503 `not_connected`, `SignInRequired` as 401 and `RecordInputError` as 400. Gateway answers are checked with each collection's schema as `partial().extend({ id })`, and unique fields are nullable, so one record with an empty field can't break a list.
+- **Connecting** (`lib/cloudhike/backend.ts`, `lib/generated-site/refresh.ts`). Connect Backend works for websites when `WEB_PROJECTS` is on, and answers 409 while the site builds. The planner has `request_backend` (it sets `plan.backendNeeded`) and `setup_backend`. `setUpBackend`'s web branch saves the backend with `mergeSitePlan` and emits `site-plan`. It then rewrites each generated file whose stored content changed, but only once the shell exists, and syncs them into the running VM. The preview reloads on the CloudHike config without a restart. Disconnecting stops the VM, since the disconnect rotated the server key it holds. It also rewrites the files back to the local provider and sends them to the workspace.
+- **Backend setup after a build** (`finishBackend` in `lib/agent/web/build-step.ts`). A build or change round of a linked site where nothing failed gets one more Jobs step. The first finish notes the build id in `plan.buildSteps.backendBuild` and asks for another step, and that step runs `setUpBackend`, which is safe to repeat. A failed setup never fails the build: the site is ready, and the summary says the backend failed. The summary's backend sentence appears only when the plan has collections. Without a backend it says the data is saved in this browser.
+- **Owner secrets** (`lib/site-sandbox/token.ts`, `secrets.ts`). `siteRuntimeSecrets(projectId, target)` gives the VM `APPX_OWNER_SECRET` and the server key `APPXPROMPT_SERVER_KEY` over stdin. The owner secret is derived separately for `"preview"` and `"live"`, so model-written code in the preview VM never holds the live site's.
+- **Owner links and the session cookie** (`lib/generated-site/owner-files.ts`, `lib/site-sandbox/admin-link.ts`). Open admin calls `POST /api/projects/[id]/site-admin-link`. The route is for the owner only, follows `SANDBOX_ALLOWED_USERS`, never starts a VM, and answers `no-store`. Its link goes through the preview gate's `/appx-enter` to the site's `/api/appx/owner`, carrying a 5-minute owner-link token. That route answers 303 with a relative `Location`, because `request.url` is next dev's internal address. It also sets `__Host-appx_owner` (HttpOnly, Secure, SameSite=Lax, 12 hours), an HMAC with its own `owner-session` purpose. `target: "live"` answers 409 `siteNotPublished` until Phase 6. In the workspace, Open admin shows when the plan has an owner page. It opens the tab straight away with no opener, checks the link before navigating, and closes the tab if that fails.
+- **The preview-cookie rule.** In the preview, the `appx_preview` cookie also proves the owner, since only the owner is ever given one. It is verified with `APPX_PREVIEW_SECRET`, which only the preview VM has, so a published site never accepts it.
+- **The admin routes** (`app/api/appx/admin/[collection]` with GET and POST, `[collection]/[id]` with PATCH and DELETE). They serve only the plan's collections, read as the app, answer `no-store`, and parse a body only for POST and PATCH. Every handler calls `requireOwner` first. A change (anything but GET, HEAD or OPTIONS) also needs an `Origin` whose host is the request's, or it gets 403 `forbidden`. Admin pages read records only through `useAdminCollection` (`lib/backend/admin.ts`). On CloudHike it uses these routes, and on the local provider it uses the browser's own data.
+- **The admin gate is presentation only.** `app/(admin)/layout.tsx` shows anyone but the owner a notice that the page is owner-only. Page code under it still renders for whoever asks, so `requireOwner` in the routes is the real check.
+- **Data rules** (`lib/agent/web/data-rules.ts`, `validate-site-data.ts`). `siteDataProblems` has two severities.
+  - Fatal problems stop the file from being saved:
+    - the server key's name or headers outside `server/data.ts`
+    - `useCollection` in an admin file
+    - an admin file that reaches `@/server/data`, directly or through the site's own files, or has `"use server"`
+    - a page that calls `data.asApp()` on a collection that isn't shared, or in a shape the check can't follow
+    - `uploadFile`
+  - Style problems get one rewrite:
+    - `useAdminCollection`, or a component from `components/admin/`, outside the admin
+    - a signed-in page not wrapped in `<SignedInOnly>`
+- **Visitor sign-in.** `SITE_VISITOR_ACCOUNTS` is on. A plan with a signed-in page saves `signIn: true` and must have a public app page at `/sign-in`, which the header then links to. `<SignedInOnly>` shows its children to a signed-in visitor and a sign-in link that comes back (`next`) to anyone else, and renders `noindex, nofollow`. An expired session is dropped once and the request is retried as the device.
+- **Unique fields** (`lib/cloudhike/app-schema.ts`, `gateway.ts`). A string or number field with `"unique": true` gets an `appxprompt_uq_<hash>` unique index. `prepareAppDatabase` adds these indexes after the foreign keys and before the sample records, each in its own savepoint, so one that can't be built never blocks the prepare. A column whose rows already repeat a value is skipped and logged, and tried again on the next prepare. Indexes are never dropped. A violation answers 409 `{ message, code: "unique", field }`, naming the field but never the value. Postgres treats NULLs as distinct, so an owner's own records without an idempotency key don't collide. Bookings make `slot` and `idempotencyKey` unique.
+- **Idempotent retries.** A booking keeps one `crypto.randomUUID()` key across retries. On any unique 409, both the browser provider and `insertOnce` look the key up, whatever field the gateway names, because Postgres may report the slot first:
+  - A record with that key that holds what was sent is returned as the success. The comparison (`SITE_HOLDS_SOURCE`) allows blank fields left out and numbers that come back as text.
+  - A record with that key and different details is `keyReused` (409 `conflict`). So is a key that's taken with no visible record, for example when the visitor is signed in as someone else or the record is past the list limit.
+  - With no record for the key, a taken slot stays "just taken".
+- **Sync while building** (`lib/site-backend-protocol.ts`, `hooks/use-site-backend-sync.ts`). When its backend starts, the site posts `appx:backend-ready` to its parent. The workspace answers `appx:syncing`, saying whether the agent is building, only to the frame's exact origin, and posts again when that changes. While syncing, the site reloads its lists every 5 seconds, admin lists included. The site only listens to `APP_ORIGIN`, and never in production. The preview panel and the canvas's live frames both sync.
+- **Redaction.** `siteOutputSecrets` is async and lists the preview's owner secret and the server key, beside the internal and preview secrets. The server key matches no key pattern, so it's redacted only because it's listed. A failed load throws, so the page check and the gate never show unredacted output.
+- **Uploads are deferred.** File uploads on CloudHike websites need either a gateway upload proxy or a per-app storage origin with bucket CORS. The storage origin is per app and encrypted, so it isn't in `plan.backend`. Both providers refuse `uploadFile` with "uploads aren't ready", the data rules refuse it, and the planner tells owners uploads are coming. Phase 6 or 7 picks this up.
+- **The sign-in proxy wasn't needed.** Task 11's check sent a real `POST /sign-in/email` with made-up credentials to CloudHike Auth from `appxprompt.com`, a `sb-*.vercel.run` preview and a custom domain. Each got 401 `INVALID_EMAIL_OR_PASSWORD` with `access-control-allow-origin: *`. A fourth try, from `*.appxprompt.com`, hit a 429 rate limit, not a 403. No origin was refused, so the browser calls CloudHike Auth directly.
+- **What Phases 6 and 7 build on** (the contract):
+  - A published site gets `APPX_PROJECT_ID` as a plain value, and `siteRuntimeSecrets(id, "live")` as sensitive ones. It never gets `APPX_PREVIEW_SECRET`.
+  - The gateway's unique 409 is `{ message, code: "unique", field }`.
+  - Phase 7 extends `siteRuntimeSecrets` with the services' secrets, and builds on `server/data.ts`, `insertOnce` and `authHeaders()`.
+- **Template snapshot.** Phase 5's `site-template/biome.json` ignores the new generated paths (`server/data.ts`, `server/owner.ts`, `app/api/appx/**`), so the snapshot was rebuilt. Preview VMs started from the old snapshot keep their old ignores until they stop.
+- **Migrations.** Phase 5 adds none. 0024 and 0025 are still needed first.
+- **Hand check.** Not run yet. It needs a public https `NEXT_PUBLIC_APP_URL`, CloudHike and two browsers.
+- **Phase 5 limits.**
+  - No file uploads on websites (see above).
+  - The visitor's device id and session token are in `localStorage`, where any script on the site can read them. Bearer tokens without cookies leave no other choice under CloudHike Auth's `*` CORS. The site's CSP limits where a stolen token could be sent.
+  - In caller mode, a rotated server key reads as `SignInRequired`, so visitors are asked to sign in rather than told the backend is down.
+  - A gateway 429 reaches visitors as a 500, not "unavailable".
+  - During a build on CloudHike, every live canvas frame syncs every 5 seconds from the owner's browser. Revisit this if the gateway's per-IP limit bites.
 
 ## Remaining
 

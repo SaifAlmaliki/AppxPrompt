@@ -160,7 +160,9 @@ Website projects run their preview in a Vercel Sandbox VM, so they use the same 
 
 A failed preview start is charged only the VM time it used. After one, the preview answers "unavailable" for 30 seconds (60 after a second in a row), and after 3 in a row until the owner presses "Try again" in the workspace. Each failure logs a fixed reason (`[site-sandbox] a start failed: ...`) without ids or values.
 
-`node --env-file=.env --import tsx scripts/measure-site-preview.mjs` times VM starts, and `node scripts/check-auth-cors.mjs <AUTH_URL>` checks whether sites in the browser can call CloudHike Auth. Builds run on CloudHike Jobs like mobile builds, so locally they need `JOBS_PUBLIC_URL` set to a tunnel. See "Website previews (phase 1)", "Website planning and building (phase 3)" and "Website editing (phase 4)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md).
+Website data and sign-in (phase 5) needs nothing new in the environment and no new migration. A collection field marked `unique`, such as a booking's slot, gets its unique index on the next prepare of the app's database, which runs at backend setup or on the first data request after the collections change. While the existing rows still repeat a value, that field's index is skipped and logged, and it is tried again on the next prepare.
+
+`node --env-file=.env --import tsx scripts/measure-site-preview.mjs` times VM starts, and `node scripts/check-auth-cors.mjs <AUTH_URL>` checks whether sites in the browser can call CloudHike Auth. Builds run on CloudHike Jobs like mobile builds, so locally they need `JOBS_PUBLIC_URL` set to a tunnel. See "Website previews (phase 1)", "Website planning and building (phase 3)", "Website editing (phase 4)" and "Website data and sign-in (phase 5)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md).
 
 ## Project structure
 
