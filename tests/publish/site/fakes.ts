@@ -1,7 +1,7 @@
 // An in-memory SitePublishStore with the same guards as the database one.
 
 import type { ReleasedSiteName, SitePublish } from "@/db/schema"
-import { nameIsHeld, outcomeValues, type SitePublishStore } from "@/lib/publish/site/store"
+import { attemptPatch, canBeginAttempt, nameIsHeld, outcomeValues, type SitePublishStore } from "@/lib/publish/site/store"
 
 export function blankSitePublish(projectId: string, now = new Date()): SitePublish {
   return {
@@ -50,6 +50,15 @@ export function memorySitePublishStore(): SitePublishStore & {
     const row = rows.get(projectId)
     return row && row.attemptId === attemptId && row.status === "deploying" ? row : null
   }
+  const claim = (projectId: string, name: string, userId: number, at: Date) => {
+    const hold = released.get(name)
+    if (nameIsHeld(hold, userId, at)) return false
+    if (busy(rows.get(projectId))) return false
+    for (const row of rows.values()) if (row.projectId !== projectId && row.name === name) return false
+    upsert(projectId, { name })
+    if (hold) released.delete(name)
+    return true
+  }
 
   return {
     rows,
@@ -60,7 +69,7 @@ export function memorySitePublishStore(): SitePublishStore & {
       return row ? copy(row) : null
     },
     async beginAttempt(projectId, { attemptId, startedAt }) {
-      if (busy(rows.get(projectId))) return null
+      if (!canBeginAttempt(rows.get(projectId), startedAt)) return null
       return upsert(projectId, {
         status: "deploying",
         step: "checking",
@@ -74,7 +83,7 @@ export function memorySitePublishStore(): SitePublishStore & {
     },
     async updateAttempt(projectId, attemptId, patch) {
       if (!attempt(projectId, attemptId)) return null
-      return upsert(projectId, patch)
+      return upsert(projectId, attemptPatch(patch))
     },
     async finishAttempt(projectId, attemptId, outcome) {
       if (!attempt(projectId, attemptId)) return null
@@ -85,16 +94,22 @@ export function memorySitePublishStore(): SitePublishStore & {
       if (row) rows.set(projectId, { ...row, checkedAt: at })
     },
     async claimName(projectId, name, userId, at) {
-      const hold = released.get(name)
-      if (nameIsHeld(hold, userId, at)) return false
-      if (busy(rows.get(projectId))) return false
-      for (const row of rows.values()) if (row.projectId !== projectId && row.name === name) return false
-      upsert(projectId, { name })
-      if (hold) released.delete(name)
+      return claim(projectId, name, userId, at)
+    },
+    async renameSite(projectId, newName, userId, at) {
+      const oldName = rows.get(projectId)?.name ?? null
+      if (!claim(projectId, newName, userId, at)) return false
+      if (oldName !== null && oldName !== newName) released.set(oldName, { name: oldName, userId, releasedAt: at })
       return true
     },
     async releaseName(name, userId, at) {
       released.set(name, { name, userId, releasedAt: at })
+    },
+    async releaseAndForget(projectId, userId, at) {
+      const row = rows.get(projectId)
+      if (!row) return
+      if (row.name !== null) released.set(row.name, { name: row.name, userId, releasedAt: at })
+      rows.delete(projectId)
     },
     async setBadge(projectId, show) {
       return upsert(projectId, { badge: show })
@@ -113,7 +128,14 @@ export function memorySitePublishStore(): SitePublishStore & {
     async unsuspend(projectId) {
       const row = rows.get(projectId)
       if (row?.status !== "suspended") return null
-      return upsert(projectId, { status: row.liveUrl ? "ready" : "idle", suspendedAt: null, suspendedBy: null, suspendedReason: null })
+      return upsert(projectId, {
+        status: row.liveUrl ? "ready" : "idle",
+        error: null,
+        errorOutput: null,
+        suspendedAt: null,
+        suspendedBy: null,
+        suspendedReason: null,
+      })
     },
     async setVercelProject(projectId, vercelProjectId) {
       const row = rows.get(projectId)

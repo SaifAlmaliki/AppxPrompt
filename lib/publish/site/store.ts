@@ -1,9 +1,11 @@
 // The only module that reads or writes the `site_publishes`, `released_site_names` and `site_publish_usage` tables. Server only.
 
-import { and, eq, notInArray, sql } from "drizzle-orm"
+import { and, eq, isNull, lt, notInArray, or, sql } from "drizzle-orm"
 
 import { db, releasedSiteNames, sitePublishUsage, sitePublishes, type ReleasedSiteName, type SitePublish } from "@/db"
 import type { SitePublishStatus } from "@/lib/site-publish-protocol"
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 /** How long a released name stays out of reach of anyone but the person who released it. */
 export const RELEASED_NAME_HOLD_DAYS = 90
@@ -12,12 +14,20 @@ const RELEASED_NAME_HOLD_MS = RELEASED_NAME_HOLD_DAYS * 24 * 60 * 60 * 1000
 /** The most of a failed build's output that's kept: its end, where the error is. */
 export const ERROR_OUTPUT_MAX = 8000
 
+/** A publish deploying for longer than this has died, and a new one may take its place. */
+export const PUBLISH_STALE_MS = 30 * 60 * 1000
+
 const UNIQUE_VIOLATION = "23505"
+/** Tries of `releaseAndForget` while the site's name keeps changing under it. */
+const FORGET_TRIES = 3
 
 /** A deploying row has a publish running, and a suspended one takes no publish or new name. */
 const BUSY: SitePublishStatus[] = ["deploying", "suspended"]
 
-export type SitePublishAttemptPatch = Partial<Pick<SitePublish, "step" | "gateStep" | "deploymentId" | "vercelProjectId" | "name">>
+const ATTEMPT_FIELDS = ["step", "gateStep", "deploymentId", "vercelProjectId"] as const
+
+/** What a running publish may change. Never the name: that changes only through `claimName` and `renameSite`. */
+export type SitePublishAttemptPatch = Partial<Pick<SitePublish, (typeof ATTEMPT_FIELDS)[number]>>
 
 export type SitePublishOutcome =
   | { status: "ready"; liveUrl: string; publishedAt: Date }
@@ -27,7 +37,8 @@ export interface SitePublishStore {
   get(projectId: string): Promise<SitePublish | null>
   /**
    * Starts a publish: a conditional upsert to deploying at the checking step, which keeps the name, the live address
-   * and the Vercel project. Null when a publish is already running or the site is suspended.
+   * and the Vercel project. Null when the site is suspended, or a publish started less than `PUBLISH_STALE_MS` before
+   * `startedAt` is still deploying.
    */
   beginAttempt(projectId: string, attempt: { attemptId: string; startedAt: Date }): Promise<SitePublish | null>
   /**
@@ -41,26 +52,50 @@ export interface SitePublishStore {
   /**
    * Gives the project `name`, making an idle row when there's none. False when another project has it, when someone
    * other than `userId` released it less than 90 days before `at`, or when the row is deploying or suspended (the
-   * caller checks those first). A successful claim ends any hold on the name.
+   * caller checks those first). A successful claim ends any hold on the name. For a site's first name; a site that
+   * has one changes it with `renameSite`.
    */
   claimName(projectId: string, name: string, userId: number, at: Date): Promise<boolean>
+  /** Claims `newName` as `claimName` does and, when that works, holds the site's old name for `userId` from `at`. */
+  renameSite(projectId: string, newName: string, userId: number, at: Date): Promise<boolean>
   /** Holds a name a site no longer has for `userId`, from `at`. Releasing it again restarts the hold. */
   releaseName(name: string, userId: number | null, at: Date): Promise<void>
+  /**
+   * Holds the site's name for `userId` from `at`, and deletes its row. Call it before the project or its owner is
+   * deleted, since the cascade would drop the name without holding it.
+   */
+  releaseAndForget(projectId: string, userId: number | null, at: Date): Promise<void>
   setBadge(projectId: string, show: boolean): Promise<SitePublish>
   /** Takes the site down, stopping any publish that's running. */
   suspend(projectId: string, suspension: { by: number; reason: string | null; at: Date }): Promise<SitePublish>
-  /** Back to ready when the site was live, else idle. Null when there's no suspended row. */
+  /** Back to ready when the site was live, else idle, with the last failure cleared. Null when there's no suspended row. */
   unsuspend(projectId: string): Promise<SitePublish | null>
   setVercelProject(projectId: string, vercelProjectId: string): Promise<void>
-  /** Counts one more publish for the person on `day` (YYYY-MM-DD), across all their projects. Returns the new count. */
+  /** Counts one more publish for the person on `day` (`publishDay`), across all their projects. Returns the new count. */
   countPublish(userId: number, day: string): Promise<number>
   /** Takes back one counted publish, never below zero, when the start it was counted for is refused. */
   uncountPublish(userId: number, day: string): Promise<void>
 }
 
+/** The UTC day publishes are counted on, as YYYY-MM-DD. */
+export function publishDay(at: Date): string {
+  return at.toISOString().slice(0, 10)
+}
+
 /** Whether `released` keeps `userId` from claiming the name at `at`. */
 export function nameIsHeld(released: Pick<ReleasedSiteName, "userId" | "releasedAt"> | null | undefined, userId: number, at: Date): boolean {
   return !!released && released.userId !== userId && at.getTime() - released.releasedAt.getTime() < RELEASED_NAME_HOLD_MS
+}
+
+/** Whether a publish starting at `startedAt` may take over `row`. */
+export function canBeginAttempt(row: Pick<SitePublish, "status" | "startedAt"> | null | undefined, startedAt: Date): boolean {
+  if (!row || row.status !== "deploying") return row?.status !== "suspended"
+  return !row.startedAt || row.startedAt.getTime() < startedAt.getTime() - PUBLISH_STALE_MS
+}
+
+/** Only the fields a running publish may change, whatever else the patch carries. */
+export function attemptPatch(patch: SitePublishAttemptPatch): SitePublishAttemptPatch {
+  return Object.fromEntries(ATTEMPT_FIELDS.filter((field) => field in patch).map((field) => [field, patch[field]]))
 }
 
 export function clipErrorOutput(output: string | null): string | null {
@@ -80,6 +115,54 @@ function isUniqueViolation(error: unknown): boolean {
     if ((current as { code?: unknown }).code === UNIQUE_VIOLATION) return true
   }
   return false
+}
+
+/** A unique violation aborts the transaction, so it's turned into `false` only once the transaction has rolled back. */
+async function falseOnUniqueViolation(run: () => Promise<boolean>): Promise<boolean> {
+  try {
+    return await run()
+  } catch (cause) {
+    if (isUniqueViolation(cause)) return false
+    throw cause
+  }
+}
+
+/** Every claim and release of `name` waits for the others, until the transaction ends. */
+async function lockName(tx: Transaction, name: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('site-name:' || ${name}::text))`)
+}
+
+function nameIs(name: string | null) {
+  return name === null ? isNull(sitePublishes.name) : eq(sitePublishes.name, name)
+}
+
+async function holdName(tx: Transaction, name: string, userId: number | null, at: Date) {
+  await tx
+    .insert(releasedSiteNames)
+    .values({ name, userId, releasedAt: at })
+    .onConflictDoUpdate({ target: releasedSiteNames.name, set: { userId, releasedAt: at } })
+}
+
+/**
+ * The claim itself, with `name` locked. With `from`, it changes the row only while its name is still `from`, the name
+ * the caller locked.
+ */
+async function claimLocked(tx: Transaction, projectId: string, name: string, userId: number, at: Date, from?: { name: string | null }) {
+  const [released] = await tx.select().from(releasedSiteNames).where(eq(releasedSiteNames.name, name))
+  if (nameIsHeld(released, userId, at)) return false
+  const free = notInArray(sitePublishes.status, BUSY)
+  const rows = await tx
+    .insert(sitePublishes)
+    .values({ projectId, name })
+    .onConflictDoUpdate({
+      target: sitePublishes.projectId,
+      set: { name, updatedAt: new Date() },
+      setWhere: from ? and(free, nameIs(from.name)) : free,
+    })
+    .returning({ projectId: sitePublishes.projectId })
+  if (rows.length === 0) return false
+  if (released) await tx.delete(releasedSiteNames).where(eq(releasedSiteNames.name, name))
+  return true
 }
 
 function attemptIs(projectId: string, attemptId: string) {
@@ -104,10 +187,14 @@ export const dbSitePublishStore: SitePublishStore = {
       errorOutput: null,
       updatedAt: new Date(),
     }
+    const stale = and(
+      eq(sitePublishes.status, "deploying"),
+      or(isNull(sitePublishes.startedAt), lt(sitePublishes.startedAt, new Date(startedAt.getTime() - PUBLISH_STALE_MS))),
+    )
     const [row] = await db
       .insert(sitePublishes)
       .values({ projectId, ...values })
-      .onConflictDoUpdate({ target: sitePublishes.projectId, set: values, setWhere: notInArray(sitePublishes.status, BUSY) })
+      .onConflictDoUpdate({ target: sitePublishes.projectId, set: values, setWhere: or(notInArray(sitePublishes.status, BUSY), stale) })
       .returning()
     return row ?? null
   },
@@ -115,7 +202,7 @@ export const dbSitePublishStore: SitePublishStore = {
   async updateAttempt(projectId, attemptId, patch) {
     const [row] = await db
       .update(sitePublishes)
-      .set({ ...patch, updatedAt: new Date() })
+      .set({ ...attemptPatch(patch), updatedAt: new Date() })
       .where(attemptIs(projectId, attemptId))
       .returning()
     return row ?? null
@@ -135,28 +222,53 @@ export const dbSitePublishStore: SitePublishStore = {
   },
 
   async claimName(projectId, name, userId, at) {
-    const [released] = await db.select().from(releasedSiteNames).where(eq(releasedSiteNames.name, name))
-    if (nameIsHeld(released, userId, at)) return false
-    try {
-      const rows = await db
-        .insert(sitePublishes)
-        .values({ projectId, name })
-        .onConflictDoUpdate({ target: sitePublishes.projectId, set: { name, updatedAt: new Date() }, setWhere: notInArray(sitePublishes.status, BUSY) })
-        .returning({ projectId: sitePublishes.projectId })
-      if (rows.length === 0) return false
-    } catch (cause) {
-      if (isUniqueViolation(cause)) return false
-      throw cause
-    }
-    if (released) await db.delete(releasedSiteNames).where(eq(releasedSiteNames.name, name))
-    return true
+    return falseOnUniqueViolation(() =>
+      db.transaction(async (tx) => {
+        await lockName(tx, name)
+        return claimLocked(tx, projectId, name, userId, at)
+      }),
+    )
+  },
+
+  async renameSite(projectId, newName, userId, at) {
+    return falseOnUniqueViolation(() =>
+      db.transaction(async (tx) => {
+        const [row] = await tx.select({ name: sitePublishes.name }).from(sitePublishes).where(eq(sitePublishes.projectId, projectId))
+        const oldName = row?.name ?? null
+        // Sorted, so two renames between the same names can't each hold the lock the other waits for.
+        for (const name of [...new Set([newName, oldName ?? newName])].sort()) await lockName(tx, name)
+        if (!(await claimLocked(tx, projectId, newName, userId, at, { name: oldName }))) return false
+        if (oldName !== null && oldName !== newName) await holdName(tx, oldName, userId, at)
+        return true
+      }),
+    )
   },
 
   async releaseName(name, userId, at) {
-    await db
-      .insert(releasedSiteNames)
-      .values({ name, userId, releasedAt: at })
-      .onConflictDoUpdate({ target: releasedSiteNames.name, set: { userId, releasedAt: at } })
+    await db.transaction(async (tx) => {
+      await lockName(tx, name)
+      await holdName(tx, name, userId, at)
+    })
+  },
+
+  async releaseAndForget(projectId, userId, at) {
+    for (let tries = 0; tries < FORGET_TRIES; tries++) {
+      // Each try is its own transaction, so a name lock taken for a name the site no longer has isn't kept.
+      const done = await db.transaction(async (tx) => {
+        const [row] = await tx.select({ name: sitePublishes.name }).from(sitePublishes).where(eq(sitePublishes.projectId, projectId))
+        if (!row) return true
+        if (row.name !== null) await lockName(tx, row.name)
+        const deleted = await tx
+          .delete(sitePublishes)
+          .where(and(eq(sitePublishes.projectId, projectId), nameIs(row.name)))
+          .returning({ projectId: sitePublishes.projectId })
+        if (deleted.length === 0) return false
+        if (row.name !== null) await holdName(tx, row.name, userId, at)
+        return true
+      })
+      if (done) return
+    }
+    throw new Error(`The name of the site of project ${projectId} kept changing while it was being released.`)
   },
 
   async setBadge(projectId, show) {
@@ -192,6 +304,8 @@ export const dbSitePublishStore: SitePublishStore = {
       .update(sitePublishes)
       .set({
         status: sql`case when ${sitePublishes.liveUrl} is not null then 'ready'::site_publish_status else 'idle'::site_publish_status end`,
+        error: null,
+        errorOutput: null,
         suspendedAt: null,
         suspendedBy: null,
         suspendedReason: null,

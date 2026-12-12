@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/db", async () => ({ ...(await vi.importActual<object>("@/db/schema")), db: {} }))
 
-import { ERROR_OUTPUT_MAX, RELEASED_NAME_HOLD_DAYS } from "@/lib/publish/site/store"
+import { ERROR_OUTPUT_MAX, PUBLISH_STALE_MS, RELEASED_NAME_HOLD_DAYS, publishDay } from "@/lib/publish/site/store"
 import { memorySitePublishStore } from "./fakes"
 
 const A = "11111111-1111-4111-8111-111111111111"
@@ -48,6 +48,28 @@ describe("site publish attempts", () => {
     expect(fresh?.attemptId).toBe("new")
 
     expect(await store.updateAttempt(A, "new", { step: "uploading", gateStep: "build" })).toMatchObject({ step: "uploading", gateStep: "build" })
+  })
+
+  it("takes over a publish that has been deploying for more than 30 minutes", async () => {
+    expect(PUBLISH_STALE_MS).toBe(30 * 60 * 1000)
+    await store.beginAttempt(A, { attemptId: "stuck", startedAt: T0 })
+    expect(await store.beginAttempt(A, { attemptId: "early", startedAt: at(PUBLISH_STALE_MS) })).toBeNull()
+    const taken = await store.beginAttempt(A, { attemptId: "late", startedAt: at(PUBLISH_STALE_MS + 1) })
+    expect(taken).toMatchObject({ status: "deploying", step: "checking", attemptId: "late", startedAt: at(PUBLISH_STALE_MS + 1) })
+    expect(await store.updateAttempt(A, "stuck", { step: "uploading" })).toBeNull()
+  })
+
+  it("never takes over a suspended row, however old", async () => {
+    await store.beginAttempt(A, { attemptId: "att-1", startedAt: T0 })
+    await store.suspend(A, { by: OWNER, reason: null, at: T0 })
+    expect(await store.beginAttempt(A, { attemptId: "att-2", startedAt: at(10 * PUBLISH_STALE_MS) })).toBeNull()
+  })
+
+  it("can't change the name through an attempt", async () => {
+    await store.beginAttempt(A, { attemptId: "att-1", startedAt: T0 })
+    // @ts-expect-error names change only through claimName and renameSite
+    const row = await store.updateAttempt(A, "att-1", { name: "sneaky", step: "uploading" })
+    expect(row).toMatchObject({ name: null, step: "uploading" })
   })
 
   it("answers null for an attempt on a row that isn't deploying, so a run stops", async () => {
@@ -157,6 +179,56 @@ describe("site names", () => {
     expect(await store.claimName(B, "physio", OWNER, at(1000))).toBe(false)
   })
 
+  it("renames a site, holding the old name for its owner", async () => {
+    await store.claimName(A, "first", OWNER, T0)
+    expect(await store.renameSite(A, "second", OWNER, at(1000))).toBe(true)
+    expect(store.rows.get(A)?.name).toBe("second")
+    expect(store.released.get("first")).toEqual({ name: "first", userId: OWNER, releasedAt: at(1000) })
+
+    expect(await store.claimName(B, "first", OTHER, at(2000))).toBe(false)
+    expect(await store.renameSite(B, "first", OTHER, at(2000))).toBe(false)
+    // Its owner can take it back at once, and that ends the hold on it.
+    expect(await store.renameSite(A, "first", OWNER, at(3000))).toBe(true)
+    expect(store.released.has("first")).toBe(false)
+    expect(store.released.get("second")).toMatchObject({ userId: OWNER, releasedAt: at(3000) })
+  })
+
+  it("renames with the same checks as a claim", async () => {
+    await store.claimName(A, "taken", OWNER, T0)
+    await store.claimName(B, "mine", OTHER, T0)
+    expect(await store.renameSite(B, "taken", OTHER, T0)).toBe(false)
+    expect(store.rows.get(B)?.name).toBe("mine")
+    expect(store.released.has("mine")).toBe(false)
+
+    await store.beginAttempt(B, { attemptId: "att-1", startedAt: T0 })
+    expect(await store.renameSite(B, "free", OTHER, T0)).toBe(false)
+    expect(store.rows.get(B)?.name).toBe("mine")
+  })
+
+  it("renames a project with no name yet, or to the name it has, without releasing anything", async () => {
+    expect(await store.renameSite(A, "fresh", OWNER, T0)).toBe(true)
+    expect(store.rows.get(A)).toMatchObject({ name: "fresh", status: "idle" })
+    expect(await store.renameSite(A, "fresh", OWNER, T0)).toBe(true)
+    expect(store.released.size).toBe(0)
+  })
+
+  it("releases the name and forgets the site before the project goes", async () => {
+    await store.claimName(A, "physio", OWNER, T0)
+    await store.releaseAndForget(A, OWNER, at(1000))
+    expect(store.rows.has(A)).toBe(false)
+    expect(store.released.get("physio")).toEqual({ name: "physio", userId: OWNER, releasedAt: at(1000) })
+    expect(await store.claimName(B, "physio", OTHER, at(2000))).toBe(false)
+    expect(await store.claimName(B, "physio", OWNER, at(2000))).toBe(true)
+  })
+
+  it("forgets a site with no name, or none at all, without releasing anything", async () => {
+    await store.setBadge(A, false)
+    await store.releaseAndForget(A, OWNER, T0)
+    await store.releaseAndForget(B, OWNER, T0)
+    expect(store.rows.size).toBe(0)
+    expect(store.released.size).toBe(0)
+  })
+
   it("restarts the hold when a name is released again", async () => {
     await store.releaseName("physio", OWNER, T0)
     await store.releaseName("physio", OTHER, at(80 * DAY_MS))
@@ -203,6 +275,13 @@ describe("badge and suspension", () => {
     expect(await store.unsuspend(B)).toMatchObject({ status: "idle", suspendedAt: null })
   })
 
+  it("clears the last failure when it unsuspends", async () => {
+    await store.beginAttempt(A, { attemptId: "att-1", startedAt: T0 })
+    await store.finishAttempt(A, "att-1", { status: "failed", error: "e", errorOutput: "Type error" })
+    await store.suspend(A, { by: OWNER, reason: null, at: T0 })
+    expect(await store.unsuspend(A)).toMatchObject({ status: "idle", error: null, errorOutput: null })
+  })
+
   it("only unsuspends a suspended row", async () => {
     expect(await store.unsuspend(A)).toBeNull()
     await store.beginAttempt(A, { attemptId: "att-1", startedAt: T0 })
@@ -212,6 +291,13 @@ describe("badge and suspension", () => {
 })
 
 describe("publish counts", () => {
+  it("counts by the UTC day", () => {
+    expect(publishDay(new Date("2026-12-01T23:59:59.999Z"))).toBe("2026-12-01")
+    expect(publishDay(new Date("2026-12-02T00:00:00.000Z"))).toBe("2026-12-02")
+    // 01:30 in UTC+3 is still the day before in UTC.
+    expect(publishDay(new Date("2026-12-02T01:30:00+03:00"))).toBe("2026-12-01")
+  })
+
   it("counts each person's publishes per day, across projects", async () => {
     expect(await store.countPublish(OWNER, "2026-12-01")).toBe(1)
     expect(await store.countPublish(OWNER, "2026-12-01")).toBe(2)
