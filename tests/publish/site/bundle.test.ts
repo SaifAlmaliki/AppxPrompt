@@ -35,6 +35,25 @@ const template = [
 ]
 const tree = [layout]
 
+/** Tracked template files the walk never reads, and why. */
+const UNREAD_TRACKED: Record<string, string> = {
+  ".env.example": "`.env*` files may hold real secrets, so the walk never reads one",
+}
+
+// `git` run in the repo, as paths relative to site-template/, or null when git or the repo isn't there.
+const git = (() => {
+  const run = (args: string[]) =>
+    execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+      .split("\n")
+      .filter(Boolean)
+      .map((p) => p.slice("site-template/".length))
+  try {
+    return run(["ls-files", "site-template/package.json"]).length === 1 ? run : null
+  } catch {
+    return null
+  }
+})()
+
 function reasonOf(run: () => unknown): string | undefined {
   try {
     run()
@@ -121,6 +140,57 @@ describe("publishFiles", () => {
     expect(() => parse(real, { sourceType: "module", plugins: ["jsx", "typescript"] })).not.toThrow()
   })
 
+  it.each([
+    ["a function on the import's line", 'import "./g.css"; export default function L(props) {\n  return (\n    <html>\n      <body>{props.children}</body>\n    </html>\n  );\n}\n'],
+    ["a statement spanning lines after it", 'import "./g.css"; const x = {\n  a: 1,\n};\nexport default function L(props) {\n  return <html><body className="b">{props.children}</body></html>;\n}\n'],
+    ["no line break at all", 'import "./g.css"; export default (p) => <html><body>{p.children}</body></html>'],
+  ])("puts the import right after the last import, even with %s", (_, content) => {
+    const injected = publishFiles(SITE_PLAN, [{ path: "app/layout.tsx", content }], { badge: true, template }).find((f) => f.path === "app/layout.tsx")!.content
+    expect(() => parse(injected, { sourceType: "module", plugins: ["jsx", "typescript"] })).not.toThrow()
+    expect(injected.startsWith('import "./g.css";\nimport { AppxBadge } from "@/components/appx-badge";')).toBe(true)
+    expect(injected.indexOf("<AppxBadge />")).toBeLessThan(injected.indexOf("</body>"))
+    expect(injected.indexOf("<AppxBadge />")).toBeGreaterThan(injected.indexOf("<body"))
+    expect(injected.replace('\nimport { AppxBadge } from "@/components/appx-badge";', "").replace("<AppxBadge />", "")).toBe(content)
+  })
+
+  it("says so when the body is self-closing", () => {
+    const selfClosing = { path: "app/layout.tsx", content: "export default () => <html><body /></html>\n" }
+    expect(reasonOf(() => publishFiles(SITE_PLAN, [selfClosing], { badge: true, template }))).toBe("no-body")
+    expect(() => publishFiles(SITE_PLAN, [selfClosing], { badge: true, template })).toThrow(/self-closing/)
+  })
+
+  it("drops the scripts that need the preview's appx/ folder from package.json, and nothing else", () => {
+    const real = siteTemplateFiles().find((f) => f.path === "package.json")!.content
+    expect(real).toContain("appx/vitest.kit.config.ts")
+    const published = publishFiles(SITE_PLAN, tree, { badge: false }).find((f) => f.path === "package.json")!.content
+    expect(published).not.toMatch(/appx\//)
+    expect(JSON.parse(published).scripts["test:kit"]).toBeUndefined()
+    expect(JSON.parse(published).scripts.build).toBe("next build")
+    const original = JSON.parse(real)
+    delete original.scripts["test:kit"]
+    expect(published).toBe(JSON.stringify(original, null, 2) + "\n")
+    // Only the dropped line changes, and the comma before it.
+    const lines = (json: string) => json.split("\n").map((line) => line.replace(/,$/, ""))
+    expect(lines(real).filter((line) => !lines(published).includes(line))).toEqual([expect.stringContaining('"test:kit"')])
+
+    const pkg = (scripts: Record<string, string>) => JSON.stringify({ name: "x", scripts, private: true }, null, 2) + "\n"
+    const keep = pkg({ build: "next build", "lint:apps": "biome lint components/appx/ app/api/appx/" })
+    expect(publishFiles(SITE_PLAN, tree, { badge: false, template: [{ path: "package.json", content: keep }] }).find((f) => f.path === "package.json")!.content).toBe(keep)
+    const drop = pkg({ a: "node ./appx/launcher.mjs", build: "next build" })
+    expect(publishFiles(SITE_PLAN, tree, { badge: false, template: [{ path: "package.json", content: drop }] }).find((f) => f.path === "package.json")!.content).toBe(
+      pkg({ build: "next build" }),
+    )
+    expect(publishFiles(SITE_PLAN, tree, { badge: false, template }).find((f) => f.path === "package.json")!.content).toBe("{}")
+  })
+
+  it("leaves out the template's README, but ships a project's own", () => {
+    const withReadme = [...template, { path: "README.md", content: "# next-starter" }]
+    expect(publishFiles(SITE_PLAN, tree, { badge: false, template: withReadme }).some((f) => f.path === "README.md")).toBe(false)
+    expect(publishFiles(SITE_PLAN, tree, { badge: false }).some((f) => f.path === "README.md")).toBe(false)
+    const own = publishFiles(SITE_PLAN, [...tree, { path: "README.md", content: "# Physio Clinic" }], { badge: false, template: withReadme })
+    expect(own.find((f) => f.path === "README.md")?.content).toBe("# Physio Clinic")
+  })
+
   it("refuses a layout without exactly one body", () => {
     expect(() => publishFiles(SITE_PLAN, [{ path: "app/layout.tsx", content: "export default () => null" }], { badge: true })).toThrow(PublishBundleError)
     expect(reasonOf(() => publishFiles(SITE_PLAN, [{ path: "app/layout.tsx", content: "export default () => null" }], { badge: true }))).toBe("no-body")
@@ -178,6 +248,7 @@ describe("publishFiles", () => {
       "export const hide = AppxBadge",
       "<p>Made with AppxPrompt</p>",
       "<p>صُنع باستخدام AppxPrompt</p>",
+      '<div style={{ position: "fixed", zIndex: 2147483000 }} />',
     ]) {
       for (const badge of [true, false]) {
         expect(reasonOf(() => publishFiles(SITE_PLAN, [layout, { path: "app/x.tsx", content }], { badge, template })), content).toBe("badge-tamper")
@@ -272,6 +343,28 @@ describe("isPublishedPath", () => {
       ".superpowers/x.md",
       "coverage/index.html",
       "test-results/x.json",
+      "out/index.html",
+      "build/x.js",
+      "playwright-report/index.html",
+      "blob-report/x.zip",
+      "playwright/.cache/x",
+      ".pnp",
+      ".pnp.js",
+      ".pnp.cjs",
+      ".idea/workspace.xml",
+      "components/.idea/x.xml",
+      ".DS_Store",
+      "public/.DS_Store",
+      "key.pem",
+      "lib/cert.pem",
+      "npm-debug.log",
+      "yarn-error.log",
+      "npm-debug.log.1",
+      ".env.production.local",
+      ".next-before-sample/x",
+      "public/robots.txt",
+      "public/sitemap.xml",
+      "public/sitemap-0.xml",
     ])
       expect(isPublishedPath(path), path).toBe(false)
     for (const path of [
@@ -281,6 +374,11 @@ describe("isPublishedPath", () => {
       "components/appx/owner-bar.tsx",
       "app/api/appx/owner/route.ts",
       "app/coverage/page.tsx",
+      "app/build/page.tsx",
+      "app/catalog/page.tsx",
+      "public/logo.svg",
+      "public/x.logo.svg",
+      "playwright/tests/x.ts",
       ".gitignore",
     ])
       expect(isPublishedPath(path), path).toBe(true)
@@ -298,19 +396,22 @@ describe("siteTemplateFiles", () => {
     for (const p of paths) expect(/(^|\/)(node_modules|\.git)\/|^\.next|\.tsbuildinfo$|^next-env\.d\.ts$|^AGENTS\.md$|(^|\/)\.env/.test(p), p).toBe(false)
   })
 
-  it("holds only files git tracks in site-template", () => {
-    let tracked: string[]
-    try {
-      tracked = execFileSync("git", ["ls-files", "site-template"], { encoding: "utf8" })
-        .split("\n")
-        .filter(Boolean)
-        .map((p) => p.slice("site-template/".length))
-    } catch {
-      return
+  it.skipIf(!git)("reads every file git tracks in site-template, but for the documented ones", () => {
+    const read = new Set([...siteTemplateFiles(), ...siteTemplateBinaryFiles()].map((f) => f.path))
+    for (const p of git!(["ls-files", "site-template"])) {
+      if (read.has(p)) continue
+      expect(UNREAD_TRACKED, p).toHaveProperty([p])
+      expect(isPublishedPath(p), p).toBe(false)
     }
-    const ignored = new Set([".env.example"]) // `.env*` is never read
+  })
+
+  it.skipIf(!git)("skips everything git ignores in site-template", () => {
     const read = [...siteTemplateFiles(), ...siteTemplateBinaryFiles()].map((f) => f.path)
-    for (const p of read) expect(tracked, p).toContain(p)
-    for (const p of tracked) if (!ignored.has(p)) expect(read, p).toContain(p)
+    // --directory lists an ignored folder once, with a trailing slash, rather than every file in it.
+    for (const p of git!(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "site-template"])) {
+      if (p.endsWith("/")) expect(read.filter((r) => r.startsWith(p)), p).toEqual([])
+      else expect(read, p).not.toContain(p)
+      expect(isPublishedPath(p.replace(/\/$/, "/x")), p).toBe(false)
+    }
   })
 })

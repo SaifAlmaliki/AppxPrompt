@@ -256,6 +256,7 @@ describe("the brief's cases", () => {
       "AppxBadge",
       "Made with AppxPrompt",
       "صُنع باستخدام AppxPrompt",
+      "z-[2147483000]",
     ]) {
       const tampered = { ...goodMarketingPage, content: goodMarketingPage.content.replace("</section>", `<p>{${JSON.stringify(code)}}</p></section>`) }
       expect(tampered.content, code).not.toBe(goodMarketingPage.content)

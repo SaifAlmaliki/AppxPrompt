@@ -863,7 +863,7 @@ export const STAMPED_PROBLEM =
   "It has data-af-source or data-af-version attributes, which only the preview adds to its own copy, so remove every one of them."
 
 export const BADGE_PROBLEM =
-  'It names the published site\'s "Made with AppxPrompt" badge (appx-badge, AppxBadge, ref=badge or its text), which only publishing adds, so leave the badge out of the code entirely.'
+  'It names the published site\'s "Made with AppxPrompt" badge (appx-badge, AppxBadge, ref=badge, its text or its z-index 2147483000), which only publishing adds, so leave the badge out of the code entirely.'
 
 function unparsedProblem(error: unknown): string {
   const reason = error instanceof Error ? error.message : String(error)

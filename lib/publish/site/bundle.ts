@@ -5,12 +5,12 @@ import path from "node:path"
 
 import { parse } from "@babel/parser"
 
-import { BADGE_PATH, BADGE_TEXT, mentionsBadge } from "@/lib/generated-site/badge-marks"
+import { BADGE_PATH, BADGE_TEXT, BADGE_Z_INDEX, mentionsBadge } from "@/lib/generated-site/badge-marks"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { siteAppOrigin, siteHostsFile } from "@/lib/generated-site/generate/server"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { isStamped } from "@/lib/generated-site/stamp-marks"
-import { isTemplateLeftover, siteTemplateFiles } from "@/lib/generated-site/template-files"
+import { isTemplateLeftover, siteTemplateBinaryFiles, siteTemplateFiles } from "@/lib/generated-site/template-files"
 import type { SitePlan } from "@/lib/site-protocol"
 
 export { BADGE_PATH, BADGE_TEXT }
@@ -20,8 +20,11 @@ export const PUBLISH_STUBS: Record<string, string> = {}
 
 const LAYOUT_PATH = "app/layout.tsx"
 const HOSTS_PATH = "lib/site-hosts.json"
+const PACKAGE_PATH = "package.json"
+/** The template's README is about the template, so only a project's own one ships. */
+const README_PATH = "README.md"
 const BADGE_ORIGIN = "https://appxprompt.com"
-const BADGE_IMPORT = 'import { AppxBadge } from "@/components/appx-badge";\n'
+const BADGE_IMPORT = 'import { AppxBadge } from "@/components/appx-badge";'
 
 /** The preview gate and the inspector's dev-only loader. */
 const PREVIEW_FILES: ReadonlySet<string> = new Set(["proxy.ts", "instrumentation-client.ts"])
@@ -146,7 +149,7 @@ function badgeFile(plan: SitePlan, origin: string): SiteFile {
         position: "fixed",
         insetBlockEnd: 16,
         insetInlineEnd: 16,
-        zIndex: 2147483000,
+        zIndex: ${BADGE_Z_INDEX},
         minHeight: 28,
         padding: "6px 12px",
         borderRadius: 999,
@@ -164,13 +167,7 @@ function badgeFile(plan: SitePlan, origin: string): SiteFile {
   return { path: BADGE_PATH, content }
 }
 
-/** Where a line inserted after `end` starts: the next line, or a new one at the end of the file. */
-function lineAfter(code: string, end: number): { at: number; prefix: string } {
-  const newline = code.indexOf("\n", end)
-  return newline === -1 ? { at: code.length, prefix: "\n" } : { at: newline + 1, prefix: "" }
-}
-
-/** The layout with the badge rendered last in its one `<body>`, and imported after its imports. */
+/** The layout with the badge rendered last in its one `<body>`, and imported right after its imports. */
 function injectBadge(layout: string): string {
   const program = parseCode(LAYOUT_PATH, layout)
   if (!program) throw new PublishBundleError("no-body", LAYOUT_PATH, "the layout doesn't parse")
@@ -178,17 +175,44 @@ function injectBadge(layout: string): string {
   walk(program, (node) => {
     if (node.type === "JSXElement" && node.openingElement?.name?.type === "JSXIdentifier" && node.openingElement.name.name === "body") bodies.push(node)
   })
-  if (bodies.length !== 1 || !bodies[0].closingElement)
-    throw new PublishBundleError("no-body", LAYOUT_PATH, `the layout needs exactly one <body>…</body>, and has ${bodies.length}`)
+  if (bodies.length !== 1) throw new PublishBundleError("no-body", LAYOUT_PATH, `the layout needs exactly one <body>, and has ${bodies.length}`)
+  const [body] = bodies
+  if (!body.closingElement)
+    throw new PublishBundleError("no-body", LAYOUT_PATH, "the layout's <body /> is self-closing, so it has no children for the badge to join")
+  // Spliced at the last import's (or directive's) end, never at a line break, which may be inside a statement.
   const imports = (program.body as Node[]).filter((node) => node.type === "ImportDeclaration")
-  const directives = (program.directives as Node[] | undefined) ?? []
-  const after = imports.at(-1) ?? directives.at(-1)
-  const line = after ? lineAfter(layout, after.end) : { at: 0, prefix: "" }
+  const after = imports.at(-1) ?? ((program.directives as Node[] | undefined) ?? []).at(-1)
   const splices = [
-    { at: bodies[0].closingElement.start as number, text: "<AppxBadge />" },
-    { at: line.at, text: line.prefix + BADGE_IMPORT },
+    { at: body.closingElement.start as number, text: "<AppxBadge />" },
+    after ? { at: after.end, text: `\n${BADGE_IMPORT}` } : { at: 0, text: `${BADGE_IMPORT}\n` },
   ].sort((a, b) => b.at - a.at)
-  return splices.reduce((code, splice) => code.slice(0, splice.at) + splice.text + code.slice(splice.at), layout)
+  const injected = splices.reduce((code, splice) => code.slice(0, splice.at) + splice.text + code.slice(splice.at), layout)
+  if (!parseCode(LAYOUT_PATH, injected)) throw new PublishBundleError("no-body", LAYOUT_PATH, "the layout doesn't parse with the badge added")
+  return injected
+}
+
+/** A script that runs something in the preview-only root appx/ folder, such as the kit's tests. */
+const PREVIEW_SCRIPT = /(?<![\w.@/-])(?:\.\/)?appx\//
+
+/** package.json without the scripts that need appx/, written as the template writes it. Anything else is left alone. */
+function publishedPackageJson(content: string): string {
+  let pkg: { scripts?: Record<string, unknown> }
+  try {
+    pkg = JSON.parse(content)
+  } catch {
+    return content
+  }
+  const scripts = pkg?.scripts
+  if (!scripts || typeof scripts !== "object") return content
+  const kept = Object.entries(scripts).filter(([, script]) => !(typeof script === "string" && PREVIEW_SCRIPT.test(script)))
+  if (kept.length === Object.keys(scripts).length) return content
+  // The template's is JSON.stringify(…, null, 2) and a line break, so only the dropped lines change.
+  return JSON.stringify({ ...pkg, scripts: Object.fromEntries(kept) }, null, 2) + (content.endsWith("\n") ? "\n" : "")
+}
+
+/** The template's binary files that ship with a published site, sorted by path. isPublishedPath leaves out the leftovers too. */
+export function publishedBinaryFiles(): { path: string; data: Buffer }[] {
+  return siteTemplateBinaryFiles().filter((file) => isPublishedPath(file.path))
 }
 
 const LOOPBACK_HOST = /^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|\[::1?\]|0\.0\.0\.0)$/i
@@ -229,12 +253,15 @@ const byPath = (a: SiteFile, b: SiteFile) => (a.path < b.path ? -1 : a.path > b.
 export function publishFiles(plan: SitePlan, files: SiteFile[], opts: { badge: boolean; template?: SiteFile[] }): SiteFile[] {
   const merged = new Map<string, string>()
   for (const file of opts.template ?? siteTemplateFiles()) merged.set(file.path, file.content)
+  if (!files.some((file) => file.path === README_PATH)) merged.delete(README_PATH)
   for (const file of files) merged.set(file.path, file.content)
   // A stored generated file may come from an older plan or env, such as a local AppxPrompt's address.
   if (plan.buildSteps?.shell) for (const file of generatedSiteFiles(plan)) merged.set(file.path, file.content)
 
   for (const file of [...merged.keys()]) if (!isPublishedPath(file) || file === BADGE_PATH) merged.delete(file)
   for (const [file, content] of Object.entries(PUBLISH_STUBS)) merged.set(file, content)
+  const pkg = merged.get(PACKAGE_PATH)
+  if (pkg !== undefined) merged.set(PACKAGE_PATH, publishedPackageJson(pkg))
 
   for (const [file, content] of merged) {
     if (mentionsBadge(content)) throw new PublishBundleError("badge-tamper", file, "only publishing may add or style the AppxPrompt badge")

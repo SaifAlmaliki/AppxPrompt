@@ -5,10 +5,13 @@ export const BADGE_PATH = "components/appx-badge.tsx"
 
 export const BADGE_TEXT = { en: "Made with AppxPrompt", ar: "صُنع باستخدام AppxPrompt" } as const
 
-// BADGE_TEXT.en, written out so the whole check is one case-blind pattern.
-const MARKS = /appx-badge|AppxBadge|\bref=badge|Made with AppxPrompt/i
+/** The badge's z-index, which code stacking something over the badge would name. */
+export const BADGE_Z_INDEX = 2147483000
 
-/** Whether `code` names the badge: its file, component, link or text. */
+// BADGE_TEXT.en, written out so the whole check is one case-blind pattern.
+const MARKS = /appx-badge|AppxBadge|\bref=badge|Made with AppxPrompt|2147483000/i
+
+/** Whether `code` names the badge: its file, component, link, text or z-index. */
 export function mentionsBadge(code: string): boolean {
   return MARKS.test(code) || code.includes(BADGE_TEXT.ar)
 }
