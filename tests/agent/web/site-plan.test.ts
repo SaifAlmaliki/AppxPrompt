@@ -239,7 +239,13 @@ describe("normalizeSitePlan", () => {
     expect(normalizeSitePlan(administrator, opts)).toMatch(/\/admin/)
     const appOwner = input()
     appOwner.pages.push(inputPage("account", "/account", { kind: "app", access: "owner" }))
-    expect(normalizeSitePlan(appOwner, opts)).toBe(`"/account" is an admin page, so its path must be "/admin" or start with "/admin/".`)
+    expect(normalizeSitePlan(appOwner, opts)).toBe(
+      `"/account" is marked for the owner, and owner pages are admin pages at "/admin" or a path starting "/admin/". Move it there, or, if it's a customer's own page such as their bookings, give it access "signed-in".`,
+    )
+    // A page planned as an admin page gets the path rule itself.
+    const adminAccount = input()
+    adminAccount.pages.push(inputPage("account", "/account", { kind: "admin", access: "owner" }))
+    expect(normalizeSitePlan(adminAccount, opts)).toBe(`"/account" is an admin page, so its path must be "/admin" or start with "/admin/".`)
     const ok = input()
     ok.pages.push(inputPage("booking", "/booking", { kind: "app", access: "public" }))
     ok.pages.push(inputPage("bookings", "/admin/bookings", { kind: "admin", access: "owner" }))

@@ -103,6 +103,8 @@ const proposePlan = tool<typeof sitePlanSchema, WebPlannerContext>({
     const plan = normalizeSitePlan(input, { maxPages: maxScreens, locale: ctx.locale })
     if (typeof plan === "string") return `Plan not saved: ${plan} Fix it and call propose_plan again.`
     if (ctx.plan?.backendNeeded || ctx.backendRequested) plan.backendNeeded = true
+    // The saved plan's backend is the site's connection to CloudHike, which a new proposal never drops.
+    if (ctx.plan?.backend) plan.backend = ctx.plan.backend
 
     // A name the owner chose is theirs. Otherwise each plan names the project after its site.
     const named = ctx.project.titleByOwner ? null : sitePlanTitle(plan)

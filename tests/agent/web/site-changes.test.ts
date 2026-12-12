@@ -196,7 +196,10 @@ describe("planSiteChanges", () => {
     expect(refused({ path: "/Team" })).toMatch(/lowercase kebab-case/)
     expect(refused({ kind: "admin", access: "owner" })).toMatch(/must be "\/admin" or start with "\/admin\/"/)
     // An owner page is an admin page, so it lives under "/admin".
-    expect(refused({ kind: "app", access: "owner" })).toMatch(/must be "\/admin" or start with "\/admin\/"/)
+    expect(refused({ kind: "app", access: "owner" })).toBe(
+      `"/x" is marked for the owner, and owner pages are admin pages at "/admin" or a path starting "/admin/". Move it there, or, if it's a customer's own page such as their bookings, give it access "signed-in".`,
+    )
+    expect(planSiteChanges(plan, files, req({ editPages: [{ ...book, access: "owner", request: "" }] }), 5)).toMatch(/is marked for the owner/)
     expect(planSiteChanges(plan, files, req({ editPages: [{ ...about, path: "/book", request: "" }] }), 5)).toBe(
       'Two pages have the path "/book". Give each page its own path.'
     )

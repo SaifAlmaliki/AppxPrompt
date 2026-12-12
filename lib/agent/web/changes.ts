@@ -4,7 +4,7 @@
 import { db } from "@/db"
 import { componentLabel, COMPONENT_NAME } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
-import { normalizePageAccess } from "@/lib/agent/web/page-access"
+import { normalizePageAccess, ownerPageProblem } from "@/lib/agent/web/page-access"
 import { rewritePreviousCode } from "@/lib/agent/web/pages-store"
 import { mergeSitePlan, normalizeSitePlan, siteComponentProblem, type SitePlanInput, sitePlanTitle } from "@/lib/agent/web/site-plan"
 import type { SiteFile } from "@/lib/generated-site/files"
@@ -166,6 +166,11 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
 
   // ---- Pages ----
   const removedIds = new Set(removePageIds)
+  // Asked before the kind and access are made to agree, which would make such a page an admin page.
+  for (const page of [...editPages.filter((page) => !removedIds.has(page.id)), ...addPages]) {
+    const problem = ownerPageProblem(page)
+    if (problem) return problem
+  }
   const removed = plan.pages.filter((page) => removedIds.has(page.id))
   // A page's kind and access are made to agree first, so an owner page moves into the admin group with its file.
   const edited = new Map(editPages.filter((page) => !removedIds.has(page.id)).map((page) => [page.id, normalizePageAccess(page)]))

@@ -401,6 +401,14 @@ describe("propose_plan", () => {
     expect(savedPlan().navigation.signIn).toBe(true)
   })
 
+  it("keeps the saved plan's backend when the plan is proposed again", async () => {
+    const backend = { apiPath: `/api/apps/${PROJECT_ID}`, authUrl: "https://auth.example", authKey: "pk", services: ["postgres" as const, "auth" as const] }
+    const { ctx } = context({ plan: proposed({ backend }) })
+    expect(await callTool("propose_plan", planInput({ siteName: "Harbour Physio Leith" }), ctx)).toMatch(/^Plan saved\./)
+    expect(savedPlan().backend).toEqual(backend)
+    expect(ctx.proposedPlan?.backend).toEqual(backend)
+  })
+
   it("refuses before the interview is done", async () => {
     const { ctx, emit } = context({ priorAssistantReplies: 0 })
     const answer = await callTool("propose_plan", planInput(), ctx)

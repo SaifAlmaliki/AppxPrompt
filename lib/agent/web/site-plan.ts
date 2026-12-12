@@ -7,7 +7,7 @@ import { z } from "zod"
 import { db, projects } from "@/db"
 import { COMPONENT_NAME, type DataCollection } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
-import { normalizePageAccess } from "@/lib/agent/web/page-access"
+import { normalizePageAccess, ownerPageProblem } from "@/lib/agent/web/page-access"
 import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/generated-site/directions"
 import { isSafeSitePath } from "@/lib/generated-site/files"
 import { SITE_SIGN_IN_PATH } from "@/lib/generated-site/generate/backend"
@@ -225,8 +225,8 @@ export function normalizeSitePlan(input: SitePlanInput, opts: { maxPages: number
     if (paths.has(page.path)) return `Two pages have the path "${page.path}". Give each page its own path.`
     paths.add(page.path)
   }
-  for (const page of proposed) {
-    const problem = accessProblem(page)
+  for (const [i, page] of proposed.entries()) {
+    const problem = ownerPageProblem(input.pages[i]) ?? accessProblem(page)
     if (problem) return problem
   }
   // The header's sign-in link and SignedInOnly both lead to the sign-in page.

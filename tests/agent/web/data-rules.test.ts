@@ -228,6 +228,36 @@ describe("siteDataProblems", () => {
     expect(read(`await data.asCaller(request).collection("bookings").list();`)).toEqual([])
   })
 
+  it("refuses an exported asApp() value, since other files use it unchecked", () => {
+    const exported = `import { data } from "@/server/data";\nexport const app = data.asApp();\nexport default function P() { return null; }\n`
+    const problems = siteDataProblems(file("app/(marketing)/services/page.tsx", exported), ctx)
+    expect(problems.some((problem) => /written out/.test(problem))).toBe(true)
+    expect(siteFileCheck(file("components/booking/booking-form.tsx", exported.replace("export default function P", "export function BookingForm")), ctx).fatal).toEqual(
+      expect.arrayContaining([expect.stringMatching(/written out/)]),
+    )
+  })
+
+  it.each([
+    ["destructured", `const { asApp } = data; await asApp().collection("services").list();`],
+    ["a string key", `await data["asApp"]().collection("services").list();`],
+    ["a template key", "await data[`asApp`]().collection(\"services\").list();"],
+    ["a computed key", `const key = "x"; await data[asApp]().collection("services").list();`],
+    ["renamed", `const { asApp: all } = data; await all().collection("services").list();`],
+  ])("refuses asApp %s, which the check can't follow", (_label, body) => {
+    const code = `import { data } from "@/server/data";\nexport default async function P() { ${body} return null; }\n`
+    const problems = siteDataProblems(file("app/(marketing)/services/page.tsx", code), ctx)
+    expect(problems.some((problem) => /written out/.test(problem))).toBe(true)
+  })
+
+  it("asks a non-admin file not to use the admin's components", () => {
+    const table = `import { BookingsTable } from "@/components/admin/bookings-table";\nexport function BookingForm() { return <BookingsTable />; }\n`
+    expect(siteDataProblems(file("components/booking/booking-form.tsx", table), ctx)).toEqual(["Admin components show owner data; use them only on admin pages."])
+    expect(siteFileCheck(file("app/(app)/book/page.tsx", `import { BookingsTable } from "@/components/admin/bookings-table";\n`), ctx).style).toContain(
+      "Admin components show owner data; use them only on admin pages.",
+    )
+    expect(siteDataProblems(file("app/(admin)/admin/page.tsx", `import { BookingsTable } from "@/components/admin/bookings-table";\n`), ctx)).toEqual([])
+  })
+
   it("refuses uploads for now", () => {
     const upload = `"use client";\nimport { uploadFile } from "@/lib/backend";\nexport function X() { return <input type="file" onChange={(e) => uploadFile(e.target.files![0])} />; }\n`
     expect(siteDataProblems(file("components/booking/booking-form.tsx", upload), ctx)).toEqual([SITE_UPLOADS_LATER])

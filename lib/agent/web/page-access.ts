@@ -8,3 +8,14 @@ export function normalizePageAccess<T extends Pick<PlannedPage, "kind" | "access
   if (page.kind === "admin" && page.access !== "owner") return { ...page, access: "owner" }
   return page
 }
+
+const isAdminPath = (path: string) => path === "/admin" || path.startsWith("/admin/")
+
+/**
+ * Why a page that wasn't planned as an admin page can't be the owner's, before normalizePageAccess makes it one: it's
+ * outside "/admin", and it's most likely a customer's own page. Null otherwise.
+ */
+export function ownerPageProblem(page: Pick<PlannedPage, "kind" | "access" | "path">): string | null {
+  if (page.access !== "owner" || page.kind === "admin" || isAdminPath(page.path)) return null
+  return `"${page.path}" is marked for the owner, and owner pages are admin pages at "/admin" or a path starting "/admin/". Move it there, or, if it's a customer's own page such as their bookings, give it access "signed-in".`
+}

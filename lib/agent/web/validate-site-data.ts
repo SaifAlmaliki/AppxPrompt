@@ -24,8 +24,10 @@ export const ADMIN_COLLECTION_PROBLEM = `Admin pages see every customer's record
 export const ADMIN_SERVER_DATA_PROBLEM = `Admin pages read data only through useAdminCollection from "${ADMIN_HOOK_MODULE}"; they can't import ${SERVER_DATA_MODULE}.`
 export const ADMIN_HOOK_PROBLEM = "useAdminCollection is for admin pages only; other pages use useCollection."
 export const SERVER_KEY_PROBLEM = `Reach the backend only through "${SERVER_DATA_MODULE}"; never use the server key directly.`
+export const ADMIN_COMPONENT_PROBLEM = "Admin components show owner data; use them only on admin pages."
 
 const ADMIN_FOLDERS = [`app/${ROUTE_GROUPS.admin}/`, `components/${ADMIN_COMPONENT_FEATURE}/`]
+const ADMIN_COMPONENTS_MODULE = `@/components/${ADMIN_COMPONENT_FEATURE}/`
 
 /** An admin page, or one of the admin's own components. */
 const isAdminFile = (path: string) => ADMIN_FOLDERS.some((folder) => path.startsWith(folder))
@@ -157,6 +159,18 @@ function outerOf(node: Node, ancestors: Node[]): { node: Node; ancestors: Node[]
   return { node: current, ancestors: rest }
 }
 
+/** An identifier, string or no-expression template literal that names asApp. */
+function isAsAppName(node: Node): boolean {
+  if (node.type === "Identifier" || node.type === "StringLiteral") return (node.type === "Identifier" ? node.name : node.value) === "asApp"
+  return node.type === "TemplateLiteral" && node.expressions.length === 0 && node.quasis[0]?.value.cooked === "asApp"
+}
+
+/** Whether this `asApp` is the property of a `<x>.asApp(...)` call's callee, the one shape the check follows. */
+function isAsAppCallee(node: Node, ancestors: Node[]): boolean {
+  const [member, call] = ancestors
+  return node.type === "Identifier" && isMember(member, "asApp") && member.property === node && isCall(call) && call.callee === member
+}
+
 /**
  * The problems of reading collections as the app. A page or component may call `data.asApp()` only as
  * `data.asApp().collection("<shared name>")`, directly or through a const that holds `data.asApp()`.
@@ -183,10 +197,17 @@ function appReadProblems(program: Node, plan: SitePlan): string[] {
   const held = new Set<string>()
   const declarators = new Set<Node>()
   walk(program, (node, ancestors) => {
+    // Any other way of naming asApp, such as `const { asApp } = data` or `data["asApp"]()`, can't be followed.
+    if (isAsAppName(node) && !isAsAppCallee(node, ancestors)) {
+      problems.add(NAME_NOT_WRITTEN)
+      return
+    }
     if (!isCall(node) || !isMember(node.callee, "asApp")) return
     const outer = outerOf(node, ancestors)
     const [parent] = outer.ancestors
-    if (parent?.type === "VariableDeclarator" && parent.init === outer.node && parent.id.type === "Identifier") {
+    // An exported value is used by other files, out of this check's sight.
+    const exported = outer.ancestors.slice(1, 3).some((ancestor) => ancestor.type === "ExportNamedDeclaration")
+    if (parent?.type === "VariableDeclarator" && parent.init === outer.node && parent.id.type === "Identifier" && !exported) {
       held.add(parent.id.name)
       declarators.add(parent.id)
     } else follow(outer.node, outer.ancestors)
@@ -242,7 +263,9 @@ export function siteDataCheck(file: SiteFile, ctx: { plan: SitePlan; existing: S
     else if (hasUseServer(program)) fatal.push(ADMIN_SERVER_DATA_PROBLEM)
   } else {
     fatal.push(...appReadProblems(program, ctx.plan))
-    if (importSources(program).some((source) => moduleName(source) === ADMIN_HOOK_MODULE)) style.push(ADMIN_HOOK_PROBLEM)
+    const sources = importSources(program).map(moduleName)
+    if (sources.includes(ADMIN_HOOK_MODULE)) style.push(ADMIN_HOOK_PROBLEM)
+    if (sources.some((source) => source.startsWith(ADMIN_COMPONENTS_MODULE))) style.push(ADMIN_COMPONENT_PROBLEM)
   }
   if (usesName(program, "uploadFile")) fatal.push(SITE_UPLOADS_LATER)
   if (isSignedInPage(file.path, ctx.plan) && !rendersSignedInOnly(program)) style.push(SIGNED_IN_ONLY_PROBLEM)
