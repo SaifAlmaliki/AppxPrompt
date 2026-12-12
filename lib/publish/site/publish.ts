@@ -1,7 +1,8 @@
 // The website publisher. `start` begins a publish, and each Jobs delivery then runs one stage of it (`advance`): open
 // the VM, run `next build` in it, then upload to the site's Vercel project and create the production deployment.
-// Later looks (`refresh`) follow that deployment and, once it's READY, move the domains and the live address. Every
-// dependency is injected. Server only.
+// Jobs delivers at least once and drops a delivery that times out, so each stage is claimed by compare-and-set before
+// it runs, and later looks (`refresh`) queue a stage again whose delivery died. Those looks also follow the deployment
+// and, once it's READY, move the domains and the live address. Every dependency is injected. Server only.
 
 import { randomUUID } from "node:crypto"
 
@@ -9,15 +10,22 @@ import type { Project, SitePublish } from "@/db"
 import type { GateResult } from "@/lib/agent/web/quality-gate"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ErrorKey, ErrorValues, Translator } from "@/lib/i18n/server"
-import { CHECK_EVERY_MS, NEVER_STARTED_AFTER_MS, PublishBlockedError } from "@/lib/publish/builds"
+import { PublishBlockedError } from "@/lib/publish/builds"
 import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
 import { isPublishedPath, publishFiles } from "@/lib/publish/site/bundle"
 import { siteHost, siteProjectName, type SitesConfig } from "@/lib/publish/site/config"
 import { envRequirements, scrubSecrets, siteEnvVars, type SiteEnvContext } from "@/lib/publish/site/env"
 import { normalizeSiteName, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
 import { reconcileSiteDomains } from "@/lib/publish/site/reconcile"
-import { publishDay, type SitePublishAttemptPatch, type SitePublishStore } from "@/lib/publish/site/store"
-import { VercelError, type SiteDeploymentFile, type VercelSites } from "@/lib/publish/site/vercel"
+import {
+  checkIsDue,
+  PUBLISH_STALE_MS,
+  publishDay,
+  type SitePublishAttemptPatch,
+  type SitePublishStore,
+  type StageExpectation,
+} from "@/lib/publish/site/store"
+import type { SiteDeploymentFile, VercelSites } from "@/lib/publish/site/vercel"
 import { PLANS, type PlanId } from "@/lib/plans"
 import type { SessionUser } from "@/lib/session"
 import type { SitePublishSummary } from "@/lib/site-publish-protocol"
@@ -31,6 +39,15 @@ export const RETRY_DELAY_MS = 15_000
 export const VM_POLL_MS = 5_000
 /** How long after the publish began a VM may still be starting. */
 export const VM_WAIT_MS = 10 * 60_000
+/**
+ * How long a delivery's claim on a stage holds: Jobs' 300 s timeout and some slack. After it, the delivery is taken
+ * to have died, and the stage may be claimed again.
+ */
+export const STAGE_LEASE_MS = 6 * 60_000
+/** How often a later look queues a stage again whose delivery died or never came, before the publish fails. */
+export const MAX_WATCHDOG_KICKS = 3
+/** Looks in a row on which moving the domains failed for a reason other than Vercel's side, before the publish fails. */
+export const MAX_LIVE_FAILURES = 3
 const UPLOAD_CONCURRENCY = 8
 const NAME_TRIES = 5
 const ENV_PATH = "lib/env.ts"
@@ -63,42 +80,61 @@ export type SitePublishDeps = {
   credentials(projectId: string): Promise<Record<string, string>>
   ownerPlan(projectId: string): Promise<PlanId | null>
   agentBusy(projectId: string): Promise<boolean>
-  /** Has `advance(projectId, attemptId)` called by a Jobs delivery, after `delayMs`. */
+  /**
+   * Has `advance(projectId, attemptId)` called by a Jobs delivery, after `delayMs`. A failure should carry the HTTP
+   * `status` it got, so a 429 or 5xx counts as passing.
+   */
   enqueue(projectId: string, attemptId: string, delayMs?: number): Promise<void>
   now(): number
   randomSuffix(): string
 }
 
-/**
- * Where a running publish is within its step, kept in `gate_step`, and how often that stage was tried again. While
- * checking, "open" (null, or `open:<tries>`) waits for the VM and "build" (`build` or `build:<tries>`) runs `next build`.
- * While uploading, `upload:<tries>:<since>` also keeps when the upload began.
- */
-export type SitePublishStage =
-  | { stage: "open"; tries: number }
-  | { stage: "build"; tries: number }
-  | { stage: "upload"; tries: number; since: number }
+// ── The stage token ──
+//
+// Where a running publish is within its step lives in `gate_step`, the one place this grammar is written and read:
+//
+//   token  := stage ":" tries ":" kicks mark at
+//   stage  := "open" | "build" | "upload" | "live"
+//   mark   := "~"   queued: waiting for a delivery since <at>
+//           | "@"   claimed: a delivery has been running the stage since <at>
+//   tries, kicks, at := decimal integers; <at> is milliseconds since the epoch
+//
+// - While checking, "open" waits for the VM and "build" runs `next build`. While uploading, the stage is "upload".
+//   Null, what beginAttempt writes, is "open:0:0~<startedAt>", and so is anything unreadable while checking.
+// - `tries`: how often the stage ran again after the gate couldn't check or Vercel was down (MAX_STAGE_RETRIES).
+//   For "live", set while building or going live: the looks in a row on which moving the domains failed
+//   (MAX_LIVE_FAILURES).
+// - `kicks`: how often a later look queued the stage again after its delivery died (MAX_WATCHDOG_KICKS).
+// - A delivery runs a stage only once it has moved the token from what it read to "@<now>" by compare-and-set, and
+//   every write it then makes expects that claimed token. A claim older than STAGE_LEASE_MS may be taken over.
 
-const STAGE_PATTERN = /^(open|build|upload)(?::(\d+))?(?::(\d+))?$/
+export type StageName = "open" | "build" | "upload" | "live"
+export type StageToken = { stage: StageName; tries: number; kicks: number; claimed: boolean; at: number }
 
-export function readStage(row: Pick<SitePublish, "step" | "gateStep" | "startedAt">): SitePublishStage | null {
-  const match = row.gateStep ? STAGE_PATTERN.exec(row.gateStep) : null
-  const tries = match?.[2] ? Number(match[2]) : 0
-  if (row.step === "checking") return match?.[1] === "build" ? { stage: "build", tries } : { stage: "open", tries: match?.[1] === "open" ? tries : 0 }
-  if (row.step === "uploading") {
-    if (match?.[1] === "upload" && match[3]) return { stage: "upload", tries, since: Number(match[3]) }
-    return { stage: "upload", tries: 0, since: row.startedAt?.getTime() ?? 0 }
-  }
+const TOKEN_PATTERN = /^(open|build|upload|live):(\d+):(\d+)([~@])(\d+)$/
+
+export function parseStageToken(text: string | null): StageToken | null {
+  const match = text ? TOKEN_PATTERN.exec(text) : null
+  if (!match) return null
+  return { stage: match[1] as StageName, tries: Number(match[2]), kicks: Number(match[3]), claimed: match[4] === "@", at: Number(match[5]) }
+}
+
+export function stageTokenText(token: StageToken): string {
+  return `${token.stage}:${token.tries}:${token.kicks}${token.claimed ? "@" : "~"}${token.at}`
+}
+
+const queued = (stage: StageName, at: number, tries = 0, kicks = 0) => stageTokenText({ stage, tries, kicks, claimed: false, at })
+
+/** The stage `advance` runs for the row, or null when none does (building, going live). */
+export function readStage(row: Pick<SitePublish, "step" | "gateStep" | "startedAt">): StageToken | null {
+  const token = parseStageToken(row.gateStep)
+  const fromStart = (stage: StageName): StageToken => ({ stage, tries: 0, kicks: 0, claimed: false, at: row.startedAt?.getTime() ?? 0 })
+  if (row.step === "checking") return token && (token.stage === "open" || token.stage === "build") ? token : fromStart("open")
+  if (row.step === "uploading") return token?.stage === "upload" ? token : fromStart("upload")
   return null
 }
 
-export function stageText(stage: SitePublishStage): string | null {
-  if (stage.stage === "upload") return `upload:${stage.tries}:${stage.since}`
-  if (stage.tries === 0) return stage.stage === "open" ? null : "build"
-  return `${stage.stage}:${stage.tries}`
-}
-
-const STAGE_STEP = { open: "checking", build: "checking", upload: "uploading" } as const
+const STAGE_STEP = { open: "checking", build: "checking", upload: "uploading", live: "going-live" } as const
 
 /** A site that saves data, or has pages only a signed-in visitor or the owner may see, can't go live without a backend. */
 export function siteNeedsBackend(plan: SitePlan): boolean {
@@ -106,17 +142,22 @@ export function siteNeedsBackend(plan: SitePlan): boolean {
   return plan.collections.length > 0 || plan.pages.some((page) => page.access !== "public")
 }
 
-/** Worth running again: Vercel failing on its side, or the network. */
+const statusOf = (error: unknown): number | null =>
+  error && typeof error === "object" && typeof (error as { status?: unknown }).status === "number" ? (error as { status: number }).status : null
+
+/** Worth running again: Vercel or Jobs failing on their side or asking to slow down, or the network. */
 function isTransient(error: unknown): boolean {
-  if (error instanceof VercelError) return error.status >= 500 || error.status === 429
+  const status = statusOf(error)
+  if (status !== null) return status >= 500 || status === 429
   if (!(error instanceof Error)) return false
   return error.name === "TimeoutError" || error.name === "AbortError" || (error instanceof TypeError && error.message === "fetch failed")
 }
 
 /** An error's name and status, never its message, which may quote a value. */
 function describeError(error: unknown): string {
-  if (error instanceof VercelError) return `${error.name} ${error.status}`
-  return error instanceof Error ? error.name : typeof error
+  const name = error instanceof Error ? error.name : typeof error
+  const status = statusOf(error)
+  return status === null ? name : `${name} ${status}`
 }
 
 function logFailure(projectId: string, what: string, error: unknown) {
@@ -139,21 +180,44 @@ async function uploadAll(vercel: VercelSites, files: { path: string; data: Buffe
   return out
 }
 
+/** A stage this delivery has claimed. `claimed` is the token every write of it expects. */
 type Run = {
   projectId: string
   attemptId: string
+  token: StageToken
+  claimed: string
   row: SitePublish & { name: string }
   project: Project
   plan: SitePlan
   sites: SiteSites
 }
 
-export function createSitePublisher(deps: SitePublishDeps) {
-  const fail = (projectId: string, attemptId: string, key: ErrorKey, values?: ErrorValues, errorOutput: string | null = null) =>
-    deps.store.finishAttempt(projectId, attemptId, { status: "failed", error: storeFailure(applicationFailure(key, values)), errorOutput })
+/** What a stage leaves to do once its transition is saved: queue the next delivery after this delay, or nothing. */
+type Next = number | null
 
-  const update = (run: Pick<Run, "projectId" | "attemptId">, patch: SitePublishAttemptPatch) =>
-    deps.store.updateAttempt(run.projectId, run.attemptId, patch)
+const stopAfter = async (write: Promise<unknown>): Promise<Next> => {
+  await write
+  return null
+}
+
+export function createSitePublisher(deps: SitePublishDeps) {
+  const fail = (
+    projectId: string,
+    attemptId: string,
+    key: ErrorKey,
+    opts: { values?: ErrorValues; errorOutput?: string | null; expect?: StageExpectation } = {},
+  ) =>
+    deps.store.finishAttempt(
+      projectId,
+      attemptId,
+      { status: "failed", error: storeFailure(applicationFailure(key, opts.values)), errorOutput: opts.errorOutput ?? null },
+      opts.expect,
+    )
+
+  /** A write of the claimed stage, which applies only while the claim is still this delivery's. */
+  const move = (run: Run, patch: SitePublishAttemptPatch) => deps.store.updateAttempt(run.projectId, run.attemptId, patch, { gateStep: run.claimed })
+  const failRun = (run: Run, key: ErrorKey, opts: { values?: ErrorValues; errorOutput?: string | null } = {}) =>
+    fail(run.projectId, run.attemptId, key, { ...opts, expect: { gateStep: run.claimed } })
 
   async function envContext(projectId: string, name: string, config: SitesConfig): Promise<SiteEnvContext> {
     const [runtimeSecrets, credentials] = await Promise.all([deps.runtimeSecrets(projectId), deps.credentials(projectId)])
@@ -186,36 +250,33 @@ export function createSitePublisher(deps: SitePublishDeps) {
 
   // ── The stages, one per Jobs delivery ──
 
-  async function openStage(run: Run) {
+  async function openStage(run: Run): Promise<Next> {
     await deps.refreshGenerated(run.projectId)
     const vm = await deps.openVm(run.projectId, run.project.userId)
-    if (vm === "unavailable") return void (await fail(run.projectId, run.attemptId, "sitePublishCheckUnavailable"))
+    if (vm === "unavailable") return stopAfter(failRun(run, "sitePublishCheckUnavailable"))
+    const now = deps.now()
     if (vm === "starting") {
-      if (deps.now() - (run.row.startedAt?.getTime() ?? 0) > VM_WAIT_MS) return void (await fail(run.projectId, run.attemptId, "sitePublishCheckUnavailable"))
-      if (await update(run, {})) await deps.enqueue(run.projectId, run.attemptId, VM_POLL_MS)
-      return
+      if (now - (run.row.startedAt?.getTime() ?? 0) > VM_WAIT_MS) return stopAfter(failRun(run, "sitePublishCheckUnavailable"))
+      return (await move(run, { gateStep: queued("open", now, run.token.tries, run.token.kicks) })) ? VM_POLL_MS : null
     }
-    if (await update(run, { gateStep: stageText({ stage: "build", tries: 0 }) })) await deps.enqueue(run.projectId, run.attemptId)
+    return (await move(run, { gateStep: queued("build", now) })) ? 0 : null
   }
 
-  async function buildStage(run: Run, stage: Extract<SitePublishStage, { stage: "build" }>) {
+  async function buildStage(run: Run): Promise<Next> {
     const result = await deps.gate(run.projectId, run.plan)
-    if (result.ok) {
-      const next = stageText({ stage: "upload", tries: 0, since: deps.now() })
-      if (await update(run, { step: "uploading", gateStep: next })) await deps.enqueue(run.projectId, run.attemptId)
-      return
-    }
+    const now = deps.now()
+    if (result.ok) return (await move(run, { step: "uploading", gateStep: queued("upload", now) })) ? 0 : null
     if (result.retry) {
-      if (stage.tries >= MAX_STAGE_RETRIES) return void (await fail(run.projectId, run.attemptId, "sitePublishCheckUnavailable"))
-      const tries = stage.tries + 1
-      if (await update(run, { gateStep: stageText({ stage: "build", tries }) })) await deps.enqueue(run.projectId, run.attemptId, RETRY_DELAY_MS * tries)
-      return
+      if (run.token.tries >= MAX_STAGE_RETRIES) return stopAfter(failRun(run, "sitePublishCheckUnavailable"))
+      const tries = run.token.tries + 1
+      return (await move(run, { gateStep: queued("build", now, tries, run.token.kicks) })) ? RETRY_DELAY_MS * tries : null
     }
-    const output = await scrubbed(run.projectId, run.row.name, run.sites.config, result.output)
-    await fail(run.projectId, run.attemptId, "sitePublishBuildFailed", undefined, output)
+    const errorOutput = await scrubbed(run.projectId, run.row.name, run.sites.config, result.output)
+    await failRun(run, "sitePublishBuildFailed", { errorOutput })
+    return null
   }
 
-  async function uploadStage(run: Run) {
+  async function uploadStage(run: Run): Promise<Next> {
     const { projectId, attemptId, row, plan } = run
     const { vercel, config } = run.sites
     // Read after the gate, which may have rewritten files.
@@ -225,13 +286,13 @@ export function createSitePublisher(deps: SitePublishDeps) {
     const bundled = publishFiles(plan, files, { badge, template: template.text })
     const required = envRequirements(bundled.find((file) => file.path === ENV_PATH)?.content ?? "")
     const { vars, missing } = siteEnvVars(required, await envContext(projectId, row.name, config))
-    if (missing.length > 0) return void (await fail(projectId, attemptId, "sitePublishMissingEnv", { names: missing.join(", ") }))
+    if (missing.length > 0) return stopAfter(failRun(run, "sitePublishMissingEnv", { values: { names: missing.join(", ") } }))
 
     // A publish that was stopped or taken over makes no Vercel call at all.
-    if (!(await update(run, {}))) return
+    if (!(await move(run, {}))) return null
     const name = siteProjectName(projectId)
     const { id: vercelProjectId } = await vercel.ensureProject(name)
-    if (!(await update(run, { vercelProjectId }))) return
+    if (!(await move(run, { vercelProjectId }))) return null
     await vercel.upsertEnv(vercelProjectId, vars)
 
     // A delivery that died after creating the deployment left it behind: it's adopted, never made twice.
@@ -241,51 +302,67 @@ export function createSitePublisher(deps: SitePublishDeps) {
       for (const file of template.binary) if (isPublishedPath(file.path)) byPath.set(file.path, file.data)
       for (const file of bundled) byPath.set(file.path, Buffer.from(file.content, "utf8"))
       const deployed = await uploadAll(vercel, [...byPath].map(([path, data]) => ({ path, data })))
-      if (!(await update(run, {}))) return
+      if (!(await move(run, {}))) return null
       const meta = { appxAttempt: attemptId, appxProject: projectId }
       deploymentId = (await vercel.createDeployment({ projectId: vercelProjectId, name, files: deployed, meta })).id
     }
-    await update(run, { deploymentId, step: "building", gateStep: null })
+    await move(run, { deploymentId, step: "building", gateStep: null })
+    return null
   }
 
-  /** Runs the publish's current stage, when `attemptId` is still the one running. */
+  const STAGES: Record<Exclude<StageName, "live">, (run: Run) => Promise<Next>> = { open: openStage, build: buildStage, upload: uploadStage }
+
+  /**
+   * Claims the publish's current stage and runs it, when `attemptId` is still the one running and no other delivery
+   * holds the stage. A delivery that loses the claim, or finds a fresh one, does nothing.
+   */
   async function advance(projectId: string, attemptId: string): Promise<void> {
     const row = await deps.store.get(projectId)
     if (!row || row.status !== "deploying" || row.attemptId !== attemptId) return
-    const stage = readStage(row)
-    if (!stage) return
+    const token = readStage(row)
+    if (!token || token.stage === "live") return
+    const now = deps.now()
+    if (token.claimed && now - token.at < STAGE_LEASE_MS) return
+    const claimed = stageTokenText({ ...token, claimed: true, at: now })
+    if (!(await deps.store.updateAttempt(projectId, attemptId, { gateStep: claimed }, { gateStep: row.gateStep }))) return
+
     const sites = deps.sites()
     const project = await deps.loadProject(projectId)
     if (!sites || row.name === null || !project || !isSitePlan(project.plan)) {
-      await fail(projectId, attemptId, "sitePublishStartFailed")
+      await fail(projectId, attemptId, "sitePublishStartFailed", { expect: { gateStep: claimed } })
       return
     }
-    const run: Run = { projectId, attemptId, row: { ...row, name: row.name }, project, plan: project.plan, sites }
+    const run: Run = { projectId, attemptId, token, claimed, row: { ...row, name: row.name }, project, plan: project.plan, sites }
+    let next: Next = null
     try {
-      if (stage.stage === "open") await openStage(run)
-      else if (stage.stage === "build") await buildStage(run, stage)
-      else await uploadStage(run)
+      next = await STAGES[token.stage](run)
     } catch (error) {
-      logFailure(projectId, `its ${stage.stage} stage`, error)
-      if (isTransient(error) && stage.tries < MAX_STAGE_RETRIES) {
-        const again = { ...stage, tries: stage.tries + 1 }
-        if (await update(run, { step: STAGE_STEP[stage.stage], gateStep: stageText(again) })) {
-          await deps.enqueue(projectId, attemptId, RETRY_DELAY_MS * again.tries)
-        }
-        return
+      logFailure(projectId, `its ${token.stage} stage`, error)
+      if (isTransient(error) && token.tries < MAX_STAGE_RETRIES) {
+        const tries = token.tries + 1
+        const again = queued(token.stage, deps.now(), tries, token.kicks)
+        if (await move(run, { step: STAGE_STEP[token.stage], gateStep: again })) next = RETRY_DELAY_MS * tries
+      } else {
+        await failRun(run, "sitePublishStartFailed")
       }
-      await fail(projectId, attemptId, "sitePublishStartFailed")
+    }
+    if (next === null) return
+    // The transition is saved. If this fails, a later look queues the stage again.
+    try {
+      await deps.enqueue(projectId, attemptId, next)
+    } catch (error) {
+      logFailure(projectId, "queueing its next stage", error)
     }
   }
 
-  // ── Following the deployment ──
+  // ── Following the publish ──
 
-  /** An upload that's taken too long: its deployment, when the delivery that made it died before saving it. */
-  async function adoptOrphan(row: SitePublish, vercel: VercelSites, now: number): Promise<SitePublish | null> {
-    const stage = readStage(row)
-    if (row.step !== "uploading" || stage?.stage !== "upload" || now - stage.since <= NEVER_STARTED_AFTER_MS) return row
+  /** A stage whose publish has run too long, or whose deliveries kept dying: an upload's deployment is adopted. */
+  async function giveUp(row: SitePublish, token: StageToken, vercel: VercelSites, now: number): Promise<SitePublish | null> {
     const attemptId = row.attemptId!
-    await deps.store.markChecked(row.projectId, new Date(now))
+    const expect = { gateStep: row.gateStep }
+    if (token.stage !== "upload") return (await fail(row.projectId, attemptId, "sitePublishCheckUnavailable", { expect })) ?? deps.store.get(row.projectId)
+    if (!(await deps.store.markChecked(row.projectId, new Date(now)))) return row
     let found: string | null = null
     if (row.vercelProjectId) {
       try {
@@ -296,13 +373,37 @@ export function createSitePublisher(deps: SitePublishDeps) {
       }
     }
     const next = found
-      ? await deps.store.updateAttempt(row.projectId, attemptId, { deploymentId: found, step: "building", gateStep: null })
-      : await fail(row.projectId, attemptId, "sitePublishNeverReached")
+      ? await deps.store.updateAttempt(row.projectId, attemptId, { deploymentId: found, step: "building", gateStep: null }, expect)
+      : await fail(row.projectId, attemptId, "sitePublishNeverReached", { expect })
     return next ?? deps.store.get(row.projectId)
   }
 
-  async function goLive(row: SitePublish & { deploymentId: string }, sites: SiteSites, now: number): Promise<SitePublish | null> {
+  /**
+   * The watchdog for a publish with no deployment yet. A stage claimed longer than STAGE_LEASE_MS ago, or queued that
+   * long with no delivery, is queued again, up to MAX_WATCHDOG_KICKS times. Past those, or once the publish is older
+   * than PUBLISH_STALE_MS, it fails.
+   */
+  async function watch(row: SitePublish, sites: SiteSites, now: number): Promise<SitePublish | null> {
+    const token = readStage(row)
+    if (!token) return row
+    const stale = row.startedAt !== null && now - row.startedAt.getTime() > PUBLISH_STALE_MS
+    if (!stale && now - token.at < STAGE_LEASE_MS) return row
+    if (stale || token.kicks >= MAX_WATCHDOG_KICKS) return giveUp(row, token, sites.vercel, now)
+    const kicked = stageTokenText({ ...token, kicks: token.kicks + 1, claimed: false, at: now })
+    const moved = await deps.store.updateAttempt(row.projectId, row.attemptId!, { gateStep: kicked }, { gateStep: row.gateStep })
+    if (!moved) return deps.store.get(row.projectId)
+    try {
+      await deps.enqueue(row.projectId, row.attemptId!)
+    } catch (error) {
+      logFailure(row.projectId, "queueing a stage again", error)
+    }
+    return moved
+  }
+
+  async function goLive(row: SitePublish, sites: SiteSites, now: number): Promise<SitePublish | null> {
     const attemptId = row.attemptId!
+    const previous = parseStageToken(row.gateStep)
+    const failures = previous?.stage === "live" ? previous.tries : 0
     const going = await deps.store.updateAttempt(row.projectId, attemptId, { step: "going-live" })
     if (!going) return deps.store.get(row.projectId)
     if (!going.vercelProjectId || !going.name) return (await fail(row.projectId, attemptId, "sitePublishStartFailed")) ?? deps.store.get(row.projectId)
@@ -311,9 +412,11 @@ export function createSitePublisher(deps: SitePublishDeps) {
     try {
       outcome = await reconcileSiteDomains(sites.vercel, sites.config, { vercelProjectId: going.vercelProjectId, name: going.name, customDomain: going.customDomain }, plan)
     } catch (error) {
-      // Tried again on the next look.
       logFailure(row.projectId, "its domains", error)
-      return going
+      // Vercel's side is tried again on every look; anything else only a few times.
+      if (isTransient(error)) return going
+      if (failures + 1 >= MAX_LIVE_FAILURES) return (await fail(row.projectId, attemptId, "sitePublishNeverReached")) ?? deps.store.get(row.projectId)
+      return (await deps.store.updateAttempt(row.projectId, attemptId, { gateStep: queued("live", now, failures + 1) })) ?? deps.store.get(row.projectId)
     }
     const finished =
       outcome === "in-use"
@@ -323,19 +426,20 @@ export function createSitePublisher(deps: SitePublishDeps) {
   }
 
   /**
-   * The site's row, after asking Vercel about its deployment when one is running and it's been CHECK_EVERY_MS since
-   * the last look. Only a READY deployment changes the live address.
+   * The site's row, after looking after a running publish: the watchdog before there's a deployment, then, at most
+   * every CHECK_EVERY_MS (whichever look wins `markChecked`), Vercel's word on the deployment. Only a READY
+   * deployment changes the live address.
    */
   async function refresh(projectId: string): Promise<SitePublish | null> {
     const row = await deps.store.get(projectId)
     if (!row || row.status !== "deploying" || !row.attemptId) return row
-    const now = deps.now()
-    if (row.checkedAt && now - row.checkedAt.getTime() < CHECK_EVERY_MS) return row
     const sites = deps.sites()
     if (!sites) return row
-    if (!row.deploymentId) return adoptOrphan(row, sites.vercel, now)
+    const now = deps.now()
+    if (!row.deploymentId) return watch(row, sites, now)
+    if (!checkIsDue(row.checkedAt, new Date(now))) return row
+    if (!(await deps.store.markChecked(projectId, new Date(now)))) return row
 
-    await deps.store.markChecked(projectId, new Date(now))
     let deployment: Awaited<ReturnType<VercelSites["getDeployment"]>>
     try {
       deployment = await sites.vercel.getDeployment(row.deploymentId)
@@ -344,7 +448,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
       return row
     }
     if (deployment.state === "building") return row
-    if (deployment.state === "ready") return goLive({ ...row, deploymentId: row.deploymentId }, sites, now)
+    if (deployment.state === "ready") return goLive(row, sites, now)
     if (deployment.state === "canceled") return (await fail(projectId, row.attemptId, "sitePublishCancelled")) ?? deps.store.get(projectId)
 
     let tail = ""
@@ -353,8 +457,8 @@ export function createSitePublisher(deps: SitePublishDeps) {
     } catch (error) {
       logFailure(projectId, "reading its build log", error)
     }
-    const output = row.name ? await scrubbed(projectId, row.name, sites.config, `${deployment.errorMessage ?? ""}\n${tail}`.trim()) : null
-    return (await fail(projectId, row.attemptId, "sitePublishBuildFailed", undefined, output)) ?? deps.store.get(projectId)
+    const errorOutput = row.name ? await scrubbed(projectId, row.name, sites.config, `${deployment.errorMessage ?? ""}\n${tail}`.trim()) : null
+    return (await fail(projectId, row.attemptId, "sitePublishBuildFailed", { errorOutput })) ?? deps.store.get(projectId)
   }
 
   // ── Starting ──
@@ -371,29 +475,38 @@ export function createSitePublisher(deps: SitePublishDeps) {
     return plan
   }
 
-  /** Counts the publish for today, or takes it back and refuses past the plan's daily limit. */
-  async function countPublish(user: SessionUser, day: string) {
+  /**
+   * Counts a publish for today and runs `work`, which answers the begun row or null. The count is taken back unless
+   * `work` begins an attempt: past the daily limit, when it refuses or throws, and when another start won.
+   */
+  async function counted<T>(user: SessionUser, work: (day: string) => Promise<{ begun: SitePublish | null; result: T }>): Promise<T> {
+    const day = publishDay(new Date(deps.now()))
     const count = await deps.store.countPublish(user.id, day)
-    if (count > PLANS[user.plan].sitePublishDailyLimit) {
-      await deps.store.uncountPublish(user.id, day)
-      throw new PublishBlockedError("sitePublishLimit", undefined, 429)
+    let keep = false
+    try {
+      if (count > PLANS[user.plan].sitePublishDailyLimit) throw new PublishBlockedError("sitePublishLimit", undefined, 429)
+      const { begun, result } = await work(day)
+      keep = begun !== null
+      return result
+    } finally {
+      if (!keep) await deps.store.uncountPublish(user.id, day)
     }
   }
 
-  /** Begins the counted publish and queues its first stage. */
-  async function begin(projectId: string, user: SessionUser, day: string): Promise<SitePublish> {
+  /**
+   * Begins an attempt and queues its first stage. Null when another publish is running. A Jobs failure on its side
+   * keeps the attempt, which the watchdog queues; any other fails it.
+   */
+  async function begin(projectId: string): Promise<SitePublish | null> {
     const attemptId = randomUUID()
     const row = await deps.store.beginAttempt(projectId, { attemptId, startedAt: new Date(deps.now()) })
-    if (!row) {
-      await deps.store.uncountPublish(user.id, day)
-      throw new PublishBlockedError("sitePublishRunning", undefined, 409)
-    }
+    if (!row) return null
     try {
       await deps.enqueue(projectId, attemptId)
     } catch (error) {
       logFailure(projectId, "queueing its first stage", error)
+      if (isTransient(error)) return row
       await fail(projectId, attemptId, "sitePublishStartFailed")
-      await deps.store.uncountPublish(user.id, day)
       throw new PublishBlockedError("sitePublishStartFailed", undefined, 503)
     }
     return row
@@ -416,12 +529,22 @@ export function createSitePublisher(deps: SitePublishDeps) {
     // A publish whose request died finishes or fails here, so it doesn't block this one.
     await refresh(project.id)
     await ensureName(project, plan, user)
-    const day = publishDay(new Date(deps.now()))
-    await countPublish(user, day)
-    return begin(project.id, user, day)
+    return counted(user, async () => {
+      const begun = await begin(project.id)
+      if (!begun) throw new PublishBlockedError("sitePublishRunning", undefined, 409)
+      return { begun, result: begun }
+    })
   }
 
   // ── Owner settings ──
+
+  /** Why a name the store refused couldn't be taken: the row changed under the rename, or another site has it. */
+  async function nameRefusal(projectId: string): Promise<PublishBlockedError> {
+    const row = await deps.store.get(projectId)
+    if (row?.status === "deploying") return new PublishBlockedError("siteNameBusy", undefined, 409)
+    if (row?.status === "suspended") return new PublishBlockedError("siteSuspended", undefined, 403)
+    return new PublishBlockedError("siteNameTaken", undefined, 409)
+  }
 
   /**
    * A site's new address. A site that isn't live just takes the name. A live one republishes, refused like a publish
@@ -436,22 +559,20 @@ export function createSitePublisher(deps: SitePublishDeps) {
     if (row?.status === "deploying") throw new PublishBlockedError("siteNameBusy", undefined, 409)
     if (row?.name === name) return row
     const at = new Date(deps.now())
-    const taken = () => new PublishBlockedError("siteNameTaken", undefined, 409)
 
     if (!row?.name || !row.liveUrl) {
       const claimed = row?.name ? await deps.store.renameSite(project.id, name, user.id, at) : await deps.store.claimName(project.id, name, user.id, at)
-      if (!claimed) throw taken()
+      if (!claimed) throw await nameRefusal(project.id)
       return (await deps.store.get(project.id))!
     }
 
     await refuseToPublish(project)
-    const day = publishDay(at)
-    await countPublish(user, day)
-    if (!(await deps.store.renameSite(project.id, name, user.id, at))) {
-      await deps.store.uncountPublish(user.id, day)
-      throw taken()
-    }
-    return begin(project.id, user, day)
+    return counted(user, async () => {
+      if (!(await deps.store.renameSite(project.id, name, user.id, at))) throw await nameRefusal(project.id)
+      const begun = await begin(project.id)
+      // Another start won: its publish has the new name, and moves the site to it.
+      return { begun, result: begun ?? (await deps.store.get(project.id))! }
+    })
   }
 
   /** The owner's badge preference, for the next publish. Hiding it is Pro's. */
@@ -462,8 +583,9 @@ export function createSitePublisher(deps: SitePublishDeps) {
   }
 
   /**
-   * Takes the site offline: a suspended site's custom domain off the holding project, then its Vercel project, by
-   * name so a project whose id was never saved goes too. The row is the caller's (`releaseAndForget`).
+   * Takes the site offline: stops a running publish, so its next guarded write fails and it can't make the project
+   * again, then frees a suspended site's custom domain from the holding project and deletes its Vercel project, by
+   * name so a project whose id was never saved goes too. Deleting the row is the caller's (`releaseAndForget`).
    */
   async function teardown(projectId: string): Promise<void> {
     const row = await deps.store.get(projectId)
@@ -472,6 +594,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
       if (!row?.vercelProjectId) return
       throw new Error("The sites team isn't configured, so the website's Vercel project can't be deleted.")
     }
+    await deps.store.stopAttempt(projectId)
     if (row?.status === "suspended" && row.customDomain) await sites.vercel.removeDomain(sites.config.holdingProject, row.customDomain)
     await sites.vercel.deleteProject(siteProjectName(projectId))
   }

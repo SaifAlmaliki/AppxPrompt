@@ -3,7 +3,15 @@
 import { createHash } from "node:crypto"
 
 import type { ReleasedSiteName, SitePublish } from "@/db/schema"
-import { attemptPatch, canBeginAttempt, nameIsHeld, outcomeValues, type SitePublishStore } from "@/lib/publish/site/store"
+import {
+  attemptPatch,
+  canBeginAttempt,
+  checkIsDue,
+  nameIsHeld,
+  outcomeValues,
+  stageIs,
+  type SitePublishStore,
+} from "@/lib/publish/site/store"
 import type { DeploymentState, SiteDeploymentFile, SiteEnvVar, VercelSites } from "@/lib/publish/site/vercel"
 
 type VercelMethod = keyof VercelSites
@@ -259,17 +267,26 @@ export function memorySitePublishStore(): SitePublishStore & {
         errorOutput: null,
       })
     },
-    async updateAttempt(projectId, attemptId, patch) {
-      if (!attempt(projectId, attemptId)) return null
+    async updateAttempt(projectId, attemptId, patch, expect) {
+      const row = attempt(projectId, attemptId)
+      if (!row || !stageIs(row, expect)) return null
       return upsert(projectId, attemptPatch(patch))
     },
-    async finishAttempt(projectId, attemptId, outcome) {
-      if (!attempt(projectId, attemptId)) return null
+    async finishAttempt(projectId, attemptId, outcome, expect) {
+      const row = attempt(projectId, attemptId)
+      if (!row || !stageIs(row, expect)) return null
       return upsert(projectId, outcomeValues(outcome))
     },
     async markChecked(projectId, at) {
       const row = rows.get(projectId)
-      if (row) rows.set(projectId, { ...row, checkedAt: at })
+      if (!row || !checkIsDue(row.checkedAt, at)) return false
+      rows.set(projectId, { ...row, checkedAt: at })
+      return true
+    },
+    async stopAttempt(projectId) {
+      const row = rows.get(projectId)
+      if (row?.status !== "deploying") return
+      upsert(projectId, { status: row.liveUrl ? "ready" : "idle", attemptId: null, step: null, gateStep: null, deploymentId: null })
     },
     async claimName(projectId, name, userId, at) {
       const current = rows.get(projectId)?.name ?? null

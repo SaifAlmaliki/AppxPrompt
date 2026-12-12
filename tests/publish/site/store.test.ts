@@ -123,10 +123,40 @@ describe("site publish attempts", () => {
     expect(failed?.errorOutput).toBe("b".repeat(ERROR_OUTPUT_MAX))
   })
 
-  it("marks when the row was last checked", async () => {
+  it("marks when the row was last checked, at most every 15 seconds", async () => {
+    expect(await store.markChecked(A, at(0))).toBe(false)
     await store.beginAttempt(A, { attemptId: "att-1", startedAt: T0 })
-    await store.markChecked(A, at(5000))
+    expect(await store.markChecked(A, at(5000))).toBe(true)
     expect(store.rows.get(A)?.checkedAt).toEqual(at(5000))
+    expect(await store.markChecked(A, at(19_999))).toBe(false)
+    expect(store.rows.get(A)?.checkedAt).toEqual(at(5000))
+    expect(await store.markChecked(A, at(20_000))).toBe(true)
+    expect(store.rows.get(A)?.checkedAt).toEqual(at(20_000))
+  })
+
+  it("writes a stage only while it's still the expected one", async () => {
+    await store.beginAttempt(A, { attemptId: "att-1", startedAt: T0 })
+    expect(await store.updateAttempt(A, "att-1", { gateStep: "open:0:0@1" }, { gateStep: "build:0:0~1" })).toBeNull()
+    expect(await store.updateAttempt(A, "att-1", { gateStep: "open:0:0@1" }, { gateStep: null })).toMatchObject({ gateStep: "open:0:0@1" })
+    expect(await store.updateAttempt(A, "att-1", { gateStep: "open:0:0@2" }, { gateStep: null })).toBeNull()
+    expect(await store.finishAttempt(A, "att-1", { status: "failed", error: "e", errorOutput: null }, { gateStep: "open:0:0@2" })).toBeNull()
+    expect(await store.finishAttempt(A, "att-1", { status: "failed", error: "e", errorOutput: null }, { gateStep: "open:0:0@1" })).toMatchObject({ status: "failed" })
+  })
+
+  it("stops a running publish, back to ready when the site is live", async () => {
+    await store.beginAttempt(A, { attemptId: "att-1", startedAt: T0 })
+    await store.updateAttempt(A, "att-1", { step: "uploading", gateStep: "upload:0:0~1", deploymentId: "dpl_1" })
+    await store.stopAttempt(A)
+    expect(store.rows.get(A)).toMatchObject({ status: "idle", attemptId: null, step: null, gateStep: null, deploymentId: null })
+    expect(await store.updateAttempt(A, "att-1", {})).toBeNull()
+
+    store.rows.set(B, { ...store.rows.get(A)!, projectId: B, status: "deploying", attemptId: "att-2", liveUrl: "https://b.appxprompt.com" })
+    await store.stopAttempt(B)
+    expect(store.rows.get(B)).toMatchObject({ status: "ready", attemptId: null })
+
+    await store.suspend(B, { by: OWNER, reason: null, at: T0 })
+    await store.stopAttempt(B)
+    expect(store.rows.get(B)?.status).toBe("suspended")
   })
 })
 

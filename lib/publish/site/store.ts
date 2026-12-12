@@ -1,8 +1,9 @@
 // The only module that reads or writes the `site_publishes`, `released_site_names` and `site_publish_usage` tables. Server only.
 
-import { and, eq, isNull, lt, notInArray, or, sql } from "drizzle-orm"
+import { and, eq, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm"
 
 import { db, releasedSiteNames, sitePublishUsage, sitePublishes, type ReleasedSiteName, type SitePublish } from "@/db"
+import { CHECK_EVERY_MS } from "@/lib/publish/builds"
 import type { SitePublishStatus } from "@/lib/site-publish-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -42,13 +43,23 @@ export interface SitePublishStore {
    */
   beginAttempt(projectId: string, attempt: { attemptId: string; startedAt: Date }): Promise<SitePublish | null>
   /**
-   * Applies only while `attemptId` is the running publish. Null otherwise, which tells a stale run to stop; an empty
-   * patch is the check alone.
+   * Applies only while `attemptId` is the running publish and, with `expect`, while `gate_step` is still
+   * `expect.gateStep` (a compare-and-set). Null otherwise, which tells a stale run to stop; an empty patch is the
+   * check alone.
    */
-  updateAttempt(projectId: string, attemptId: string, patch: SitePublishAttemptPatch): Promise<SitePublish | null>
-  /** Ends the running publish `attemptId`, with the same guard. A failure leaves the live address as it was. */
-  finishAttempt(projectId: string, attemptId: string, outcome: SitePublishOutcome): Promise<SitePublish | null>
-  markChecked(projectId: string, at: Date): Promise<void>
+  updateAttempt(projectId: string, attemptId: string, patch: SitePublishAttemptPatch, expect?: StageExpectation): Promise<SitePublish | null>
+  /** Ends the running publish `attemptId`, with the same guards. A failure leaves the live address as it was. */
+  finishAttempt(projectId: string, attemptId: string, outcome: SitePublishOutcome, expect?: StageExpectation): Promise<SitePublish | null>
+  /**
+   * Sets `checked_at` to `at` only when it's null or at least CHECK_EVERY_MS before `at`. True when it wrote: only
+   * then may the caller ask Vercel.
+   */
+  markChecked(projectId: string, at: Date): Promise<boolean>
+  /**
+   * Stops the publish running on the row, if any, so its next guarded write fails: no attempt, step or stage, and
+   * ready when the site is live, else idle. Rows that aren't deploying are left as they are.
+   */
+  stopAttempt(projectId: string): Promise<void>
   /**
    * Gives the project `name`, making an idle row when there's none. False when another project has it, when someone
    * other than `userId` released it less than 90 days before `at`, or when the row is deploying or suspended (the
@@ -75,6 +86,18 @@ export interface SitePublishStore {
   countPublish(userId: number, day: string): Promise<number>
   /** Takes back one counted publish, never below zero, when the start it was counted for is refused. */
   uncountPublish(userId: number, day: string): Promise<void>
+}
+
+/** What `gate_step` must still be for a guarded write to apply. */
+export type StageExpectation = { gateStep: string | null }
+
+export function stageIs(row: Pick<SitePublish, "gateStep">, expect: StageExpectation | undefined): boolean {
+  return !expect || row.gateStep === expect.gateStep
+}
+
+/** Whether a row last checked at `checkedAt` may be checked again at `at`. */
+export function checkIsDue(checkedAt: Date | null, at: Date): boolean {
+  return checkedAt === null || checkedAt.getTime() <= at.getTime() - CHECK_EVERY_MS
 }
 
 /** The UTC day publishes are counted on, as YYYY-MM-DD. */
@@ -166,8 +189,10 @@ async function claimLocked(tx: Transaction, projectId: string, name: string, use
   return true
 }
 
-function attemptIs(projectId: string, attemptId: string) {
-  return and(eq(sitePublishes.projectId, projectId), eq(sitePublishes.attemptId, attemptId), eq(sitePublishes.status, "deploying"))
+function attemptIs(projectId: string, attemptId: string, expect?: StageExpectation) {
+  const running = and(eq(sitePublishes.projectId, projectId), eq(sitePublishes.attemptId, attemptId), eq(sitePublishes.status, "deploying"))
+  if (!expect) return running
+  return and(running, expect.gateStep === null ? isNull(sitePublishes.gateStep) : eq(sitePublishes.gateStep, expect.gateStep))
 }
 
 export const dbSitePublishStore: SitePublishStore = {
@@ -200,26 +225,50 @@ export const dbSitePublishStore: SitePublishStore = {
     return row ?? null
   },
 
-  async updateAttempt(projectId, attemptId, patch) {
+  async updateAttempt(projectId, attemptId, patch, expect) {
     const [row] = await db
       .update(sitePublishes)
       .set({ ...attemptPatch(patch), updatedAt: new Date() })
-      .where(attemptIs(projectId, attemptId))
+      .where(attemptIs(projectId, attemptId, expect))
       .returning()
     return row ?? null
   },
 
-  async finishAttempt(projectId, attemptId, outcome) {
+  async finishAttempt(projectId, attemptId, outcome, expect) {
     const [row] = await db
       .update(sitePublishes)
       .set({ ...outcomeValues(outcome), updatedAt: new Date() })
-      .where(attemptIs(projectId, attemptId))
+      .where(attemptIs(projectId, attemptId, expect))
       .returning()
     return row ?? null
   },
 
   async markChecked(projectId, at) {
-    await db.update(sitePublishes).set({ checkedAt: at }).where(eq(sitePublishes.projectId, projectId))
+    const rows = await db
+      .update(sitePublishes)
+      .set({ checkedAt: at })
+      .where(
+        and(
+          eq(sitePublishes.projectId, projectId),
+          or(isNull(sitePublishes.checkedAt), lte(sitePublishes.checkedAt, new Date(at.getTime() - CHECK_EVERY_MS))),
+        ),
+      )
+      .returning({ projectId: sitePublishes.projectId })
+    return rows.length > 0
+  },
+
+  async stopAttempt(projectId) {
+    await db
+      .update(sitePublishes)
+      .set({
+        status: sql`case when ${sitePublishes.liveUrl} is not null then 'ready'::site_publish_status else 'idle'::site_publish_status end`,
+        attemptId: null,
+        step: null,
+        gateStep: null,
+        deploymentId: null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(sitePublishes.projectId, projectId), eq(sitePublishes.status, "deploying")))
   },
 
   async claimName(projectId, name, userId, at) {

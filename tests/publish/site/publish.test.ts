@@ -10,13 +10,17 @@ import { BADGE_PATH } from "@/lib/publish/site/bundle"
 import type { SitesConfig } from "@/lib/publish/site/config"
 import {
   createSitePublisher,
+  MAX_LIVE_FAILURES,
   MAX_STAGE_RETRIES,
+  MAX_WATCHDOG_KICKS,
+  parseStageToken,
   siteNeedsBackend,
+  STAGE_LEASE_MS,
   toSiteSummary,
   VM_WAIT_MS,
   type SitePublishDeps,
 } from "@/lib/publish/site/publish"
-import { publishDay } from "@/lib/publish/site/store"
+import { PUBLISH_STALE_MS, publishDay } from "@/lib/publish/site/store"
 import { VercelError } from "@/lib/publish/site/vercel"
 import { SERVER_KEY_NAME } from "@/lib/services/protocol"
 import { siteRuntimeSecrets } from "@/lib/site-sandbox/secrets"
@@ -319,10 +323,12 @@ describe("start and advance", () => {
     await c.publisher.start(SITE_PROJECT, FREE_USER)
     await c.jobs.drain(async (projectId, attemptId) => {
       await advance(projectId, attemptId)
-      seen.push((await c.store.get(ID))!.gateStep)
+      const token = parseStageToken((await c.store.get(ID))!.gateStep)
+      seen.push(token && `${token.stage}:${token.tries}${token.claimed ? "@" : "~"}`)
     })
     expect(c.deps.gate).toHaveBeenCalledTimes(MAX_STAGE_RETRIES + 1)
-    expect(seen).toEqual(["build", "build:1", "build:2", "build:3", null])
+    expect(seen).toEqual(["build:0~", "build:1~", "build:2~", "build:3~", null])
+    expect(c.jobs.delivered.map((job) => job.delayMs)).toEqual([0, 0, 15_000, 30_000, 45_000])
     const row = (await c.store.get(ID))!
     expect(row.status).toBe("failed")
     expect(failureText(row.error, t)).toBe(text("sitePublishCheckUnavailable"))
@@ -467,6 +473,97 @@ describe("start and advance", () => {
   })
 })
 
+describe("stage claims", () => {
+  it("runs each stage once when two deliveries of it come at the same time", async () => {
+    const c = setup()
+    const row = await c.publisher.start(SITE_PROJECT, FREE_USER)
+    const twice = () => Promise.all([c.publisher.advance(ID, row.attemptId!), c.publisher.advance(ID, row.attemptId!)])
+    await twice()
+    expect(c.deps.openVm).toHaveBeenCalledTimes(1)
+    await twice()
+    expect(c.deps.gate).toHaveBeenCalledTimes(1)
+    await twice()
+    expect(c.vercel.calls.ensureProject).toHaveLength(1)
+    expect(c.vercel.calls.createDeployment).toHaveLength(1)
+    expect(await c.store.get(ID)).toMatchObject({ step: "building", deploymentId: "dpl_1" })
+  })
+
+  it("leaves a stage claimed by a delivery still within its lease", async () => {
+    const c = setup()
+    const row = await c.publisher.start(SITE_PROJECT, FREE_USER)
+    const claimed = `open:0:0@${c.clock.now() - 60_000}`
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, gateStep: claimed })
+    await c.publisher.advance(ID, row.attemptId!)
+    expect(c.deps.openVm).not.toHaveBeenCalled()
+    expect((await c.store.get(ID))!.gateStep).toBe(claimed)
+  })
+
+  it("takes over a stage whose claim is older than the lease", async () => {
+    const c = setup()
+    const row = await c.publisher.start(SITE_PROJECT, FREE_USER)
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, gateStep: `open:0:0@${c.clock.now() - STAGE_LEASE_MS}` })
+    await c.publisher.advance(ID, row.attemptId!)
+    expect(c.deps.openVm).toHaveBeenCalledTimes(1)
+    expect(parseStageToken((await c.store.get(ID))!.gateStep)).toMatchObject({ stage: "build", claimed: false })
+  })
+
+  it("ignores a stale delivery that finishes after another took its stage over", async () => {
+    const c = setup()
+    const row = await c.publisher.start(SITE_PROJECT, FREE_USER)
+    let release!: (state: "running") => void
+    const slow = new Promise<"running">((resolve) => (release = resolve))
+    c.openResults.length = 0
+    let calls = 0
+    c.deps.openVm = vi.fn(async () => (calls++ === 0 ? slow : "running"))
+    const publisher = createSitePublisher(c.deps)
+    const first = publisher.advance(ID, row.attemptId!)
+    await vi.waitFor(() => expect(c.deps.openVm).toHaveBeenCalledTimes(1))
+    // The first delivery's lease runs out; a second takes the stage over and moves the publish on.
+    c.clock.advance(STAGE_LEASE_MS + 1)
+    await publisher.advance(ID, row.attemptId!)
+    const moved = (await c.store.get(ID))!
+    expect(parseStageToken(moved.gateStep)).toMatchObject({ stage: "build", claimed: false })
+    c.jobs.queue.length = 0
+    release("running")
+    await first
+    expect(await c.store.get(ID)).toEqual(moved)
+    expect(c.jobs.queue).toEqual([])
+  })
+
+  it("keeps a saved transition when queueing the next stage fails, for the watchdog to queue again", async () => {
+    const c = setup()
+    const row = await c.publisher.start(SITE_PROJECT, FREE_USER)
+    c.deps.enqueue = async () => {
+      throw Object.assign(new Error("Too Many Requests"), { status: 429 })
+    }
+    const publisher = createSitePublisher(c.deps)
+    await publisher.advance(ID, row.attemptId!)
+    const after = (await c.store.get(ID))!
+    expect(after).toMatchObject({ status: "deploying", step: "checking" })
+    expect(parseStageToken(after.gateStep)).toMatchObject({ stage: "build", tries: 0, claimed: false })
+    expect(errorLog.mock.calls.flat().join(" ")).toContain("queueing its next stage (Error 429)")
+
+    c.deps.enqueue = c.jobs.enqueue
+    c.clock.advance(STAGE_LEASE_MS)
+    await createSitePublisher(c.deps).refresh(ID)
+    await c.jobs.drain(createSitePublisher(c.deps).advance)
+    expect(c.vercel.calls.createDeployment).toHaveLength(1)
+  })
+
+  it("never moves a claimed stage backwards from a delivery that lost its claim", async () => {
+    const c = setup()
+    const row = await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.publisher.advance(ID, row.attemptId!)
+    // The build stage is claimed; meanwhile the publish is stopped and begun again by another start.
+    c.deps.gate = vi.fn(async () => {
+      c.store.rows.set(ID, { ...c.store.rows.get(ID)!, gateStep: "build:0:0@1" })
+      throw new VercelError("GET", "/x", 503, null, null)
+    })
+    await createSitePublisher(c.deps).advance(ID, row.attemptId!)
+    expect((await c.store.get(ID))!.gateStep).toBe("build:0:0@1")
+  })
+})
+
 describe("refresh", () => {
   it("returns null without a row, and an idle row as it is", async () => {
     const c = setup()
@@ -523,47 +620,101 @@ describe("refresh", () => {
     expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "building" })
   })
 
-  const uploading = (c: ReturnType<typeof setup>, minutesAgo: number) => {
-    const since = START - minutesAgo * 60_000
+  const ATTEMPT = "33333333-3333-4333-8333-333333333333"
+  /** A deploying row whose `stage` token was written `minutesAgo`, in a publish begun `startedMinutesAgo`. */
+  const stuck = (c: ReturnType<typeof setup>, step: "checking" | "uploading", token: string | null, startedMinutesAgo: number) => {
     c.seed({
       name: "physio-clinic-x7k2",
       status: "deploying",
-      step: "uploading",
-      attemptId: "33333333-3333-4333-8333-333333333333",
-      startedAt: new Date(since - 5 * 60_000),
-      gateStep: `upload:0:${since}`,
-      vercelProjectId: "prj_1",
+      step,
+      attemptId: ATTEMPT,
+      startedAt: new Date(c.clock.now() - startedMinutesAgo * 60_000),
+      gateStep: token,
+      vercelProjectId: step === "uploading" ? "prj_1" : null,
     })
   }
+  const minutesAgo = (c: ReturnType<typeof setup>, minutes: number) => c.clock.now() - minutes * 60_000
 
-  it("resumes after a request died: adopts the deployment it made", async () => {
+  it("queues a checking stage again once its delivery died, and the publish carries on", async () => {
     const c = setup()
-    uploading(c, 11)
-    c.vercel.addDeployment("dpl_orphan", {
-      projectId: "prj_1",
-      name: `site-${ID}`,
-      files: [],
-      meta: { appxAttempt: "33333333-3333-4333-8333-333333333333", appxProject: ID },
-    })
+    stuck(c, "checking", `open:0:0@${minutesAgo(c, 7)}`, 8)
+    const row = (await c.publisher.refresh(ID))!
+    expect(parseStageToken(row.gateStep)).toMatchObject({ stage: "open", kicks: 1, claimed: false, at: c.clock.now() })
+    expect(c.jobs.queue).toEqual([{ projectId: ID, attemptId: ATTEMPT, delayMs: 0 }])
+    await c.settle()
+    expect(c.vercel.calls.createDeployment).toHaveLength(1)
+  })
+
+  it("queues a stage again that sat unclaimed past the lease, as when its first delivery never came", async () => {
+    const c = setup()
+    stuck(c, "checking", null, 7)
+    await c.publisher.refresh(ID)
+    expect(c.jobs.queue).toHaveLength(1)
+    // A second look straight after finds the fresh token and leaves it.
+    await c.publisher.refresh(ID)
+    expect(c.jobs.queue).toHaveLength(1)
+  })
+
+  it("leaves a stage alone while its lease holds", async () => {
+    const c = setup()
+    stuck(c, "checking", `build:2:0@${minutesAgo(c, 5)}`, 20)
+    expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "checking" })
+    stuck(c, "uploading", `upload:0:0~${minutesAgo(c, 2)}`, 20)
+    expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "uploading" })
+    expect(c.jobs.queue).toEqual([])
+    expect(c.vercel.vercelCalls()).toBe(0)
+  })
+
+  it("fails a checking stage after the watchdog's last try", async () => {
+    const c = setup()
+    stuck(c, "checking", `open:0:${MAX_WATCHDOG_KICKS}~${minutesAgo(c, 7)}`, 25)
+    const row = (await c.publisher.refresh(ID))!
+    expect(row.status).toBe("failed")
+    expect(failureText(row.error, t)).toBe(text("sitePublishCheckUnavailable"))
+    expect(c.jobs.queue).toEqual([])
+  })
+
+  it("fails a publish stuck checking past the stale time, even with a fresh claim", async () => {
+    const c = setup()
+    stuck(c, "checking", `build:0:0@${minutesAgo(c, 1)}`, PUBLISH_STALE_MS / 60_000 + 1)
+    const row = (await c.publisher.refresh(ID))!
+    expect(row.status).toBe("failed")
+    expect(failureText(row.error, t)).toBe(text("sitePublishCheckUnavailable"))
+  })
+
+  it("adopts the deployment of an upload stuck past the stale time", async () => {
+    const c = setup()
+    stuck(c, "uploading", `upload:0:0@${minutesAgo(c, 7)}`, 31)
+    c.vercel.addDeployment("dpl_orphan", { projectId: "prj_1", name: `site-${ID}`, files: [], meta: { appxAttempt: ATTEMPT, appxProject: ID } })
     expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", deploymentId: "dpl_orphan", step: "building" })
     expect(c.vercel.calls.createDeployment).toEqual([])
   })
 
-  it("fails a publish that never reached Vercel after 10 minutes of uploading", async () => {
+  it("fails an upload stuck past the stale time that never reached Vercel", async () => {
     const c = setup()
-    uploading(c, 11)
+    stuck(c, "uploading", `upload:1:2~${minutesAgo(c, 7)}`, 31)
     const row = (await c.publisher.refresh(ID))!
     expect(row.status).toBe("failed")
     expect(failureText(row.error, t)).toBe(text("sitePublishNeverReached"))
   })
 
-  it("leaves an upload that started recently, and a long check, alone", async () => {
+  it("resumes a died upload: the stage runs again and adopts the deployment it made", async () => {
     const c = setup()
-    uploading(c, 2)
-    expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "uploading" })
-    c.seed({ name: "physio-clinic-x7k2", status: "deploying", step: "checking", gateStep: "build:2", attemptId: "33333333-3333-4333-8333-333333333333", startedAt: new Date(START - 20 * 60_000) })
-    expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "checking" })
-    expect(c.vercel.vercelCalls()).toBe(0)
+    stuck(c, "uploading", `upload:0:0@${minutesAgo(c, 7)}`, 12)
+    c.vercel.projects.set(`site-${ID}`, "prj_1")
+    c.vercel.addDeployment("dpl_orphan", { projectId: "prj_1", name: `site-${ID}`, files: [], meta: { appxAttempt: ATTEMPT, appxProject: ID } })
+    await c.publisher.refresh(ID)
+    await c.settle()
+    expect(await c.store.get(ID)).toMatchObject({ status: "deploying", deploymentId: "dpl_orphan", step: "building" })
+    expect(c.vercel.calls.createDeployment).toEqual([])
+  })
+
+  it("asks Vercel once when two looks come at the same time", async () => {
+    const c = setup()
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    await Promise.all([c.publisher.refresh(ID), c.publisher.refresh(ID)])
+    expect(c.vercel.calls.getDeployment).toHaveLength(1)
   })
 
   it("removes the custom domain at the next publish after a downgrade", async () => {
@@ -586,6 +737,25 @@ describe("refresh", () => {
     expect(failureText(row.error, t)).toBe(text("siteNameStillInUse"))
   })
 
+  it("fails going live after three looks on which Vercel refused a domain", async () => {
+    const c = setup()
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    c.vercel.state("dpl_1", "ready")
+    const refused = () => new VercelError("POST", "/v10/projects/prj_1/domains", 400, "invalid_domain", null)
+    c.vercel.failNext("addDomain", refused(), refused(), refused())
+    for (let look = 1; look < MAX_LIVE_FAILURES; look++) {
+      const row = (await c.publisher.refresh(ID))!
+      expect(row).toMatchObject({ status: "deploying", step: "going-live" })
+      expect(parseStageToken(row.gateStep)).toMatchObject({ stage: "live", tries: look })
+      c.clock.advance(15_000)
+    }
+    const row = (await c.publisher.refresh(ID))!
+    expect(row).toMatchObject({ status: "failed", liveUrl: null })
+    expect(failureText(row.error, t)).toBe(text("sitePublishNeverReached"))
+    expect(c.vercel.calls.addDomain).toHaveLength(MAX_LIVE_FAILURES)
+  })
+
   it("retries going live on the next look after another domain error", async () => {
     const c = setup()
     await c.publisher.start(SITE_PROJECT, FREE_USER)
@@ -595,6 +765,59 @@ describe("refresh", () => {
     expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "going-live" })
     c.clock.advance(15_000)
     expect(await c.publisher.refresh(ID)).toMatchObject({ status: "ready", liveUrl: `https://${HOST}` })
+  })
+})
+
+describe("counted publishes", () => {
+  const key = `${FREE_USER.id}:${publishDay(new Date(START))}`
+
+  it("takes the count back when beginning the attempt throws", async () => {
+    const c = setup()
+    c.store.beginAttempt = async () => {
+      throw new Error("connection reset")
+    }
+    await expect(c.publisher.start(SITE_PROJECT, FREE_USER)).rejects.toThrow("connection reset")
+    expect(c.store.usage.get(key)).toBe(0)
+  })
+
+  it("takes the count back when queueing fails and failing the attempt throws too", async () => {
+    const c = setup({
+      enqueue: async () => {
+        throw Object.assign(new Error("Bad Request"), { status: 400 })
+      },
+    })
+    c.store.finishAttempt = async () => {
+      throw new Error("connection reset")
+    }
+    await expect(c.publisher.start(SITE_PROJECT, FREE_USER)).rejects.toThrow("connection reset")
+    expect(c.store.usage.get(key)).toBe(0)
+  })
+
+  it("fails the attempt and takes the count back when Jobs refuses the first stage", async () => {
+    const c = setup({
+      enqueue: async () => {
+        throw Object.assign(new Error("Bad Request"), { status: 400 })
+      },
+    })
+    expect(await refusal(c.publisher.start(SITE_PROJECT, FREE_USER))).toMatchObject({ key: "sitePublishStartFailed", status: 503 })
+    expect((await c.store.get(ID))!.status).toBe("failed")
+    expect(c.store.usage.get(key)).toBe(0)
+  })
+
+  it("keeps the attempt and its count when Jobs is busy, for the watchdog to queue", async () => {
+    const c = setup({
+      enqueue: async () => {
+        throw Object.assign(new Error("Too Many Requests"), { status: 429 })
+      },
+    })
+    expect(await c.publisher.start(SITE_PROJECT, FREE_USER)).toMatchObject({ status: "deploying", step: "checking" })
+    expect(c.store.usage.get(key)).toBe(1)
+    c.deps.enqueue = c.jobs.enqueue
+    c.clock.advance(STAGE_LEASE_MS)
+    const publisher = createSitePublisher(c.deps)
+    await publisher.refresh(ID)
+    await c.jobs.drain(publisher.advance)
+    expect(c.vercel.calls.createDeployment).toHaveLength(1)
   })
 })
 
@@ -678,6 +901,34 @@ describe("rename", () => {
     expect((await busy.store.get(ID))!.name).toBe("physio-clinic-x7k2")
   })
 
+  it("returns the row with its new name when another start won the publish", async () => {
+    const c = setup()
+    await c.goLive()
+    c.store.beginAttempt = async () => null
+    const row = await c.publisher.rename(SITE_PROJECT, FREE_USER, "physio-new")
+    expect(row).toMatchObject({ name: "physio-new", status: "ready" })
+    expect(c.store.usage.get(`${FREE_USER.id}:${publishDay(new Date(c.clock.now()))}`)).toBe(1)
+  })
+
+  it("says the site is busy when a publish began while it was being renamed", async () => {
+    const c = setup()
+    await c.goLive()
+    const beginAttempt = c.store.beginAttempt
+    c.store.renameSite = async () => {
+      await beginAttempt(ID, { attemptId: "44444444-4444-4444-8444-444444444444", startedAt: new Date(c.clock.now()) })
+      return false
+    }
+    expect(await refusal(c.publisher.rename(SITE_PROJECT, FREE_USER, "physio-new"))).toMatchObject({ key: "siteNameBusy", status: 409 })
+
+    const idle = setup()
+    idle.seed({ name: "physio-clinic-x7k2" })
+    idle.store.renameSite = async () => {
+      await idle.store.beginAttempt(ID, { attemptId: "44444444-4444-4444-8444-444444444444", startedAt: new Date(START) })
+      return false
+    }
+    expect(await refusal(idle.publisher.rename(SITE_PROJECT, FREE_USER, "physio-new"))).toMatchObject({ key: "siteNameBusy" })
+  })
+
   it("takes the count back when the new name of a live site is taken", async () => {
     const c = setup()
     await c.goLive()
@@ -717,6 +968,24 @@ describe("teardown", () => {
     expect(c.vercel.calls.removeDomain).toEqual([["prj_holding", "physio.com"]])
     expect(c.vercel.calls.deleteProject).toEqual([`site-${ID}`])
     expect(c.store.rows.has(ID)).toBe(true)
+  })
+
+  it("stops a running upload first, so it can't make the Vercel project again", async () => {
+    const c = setup()
+    let tornDown = false
+    c.deps.siteFiles = async () => {
+      if (!tornDown) {
+        tornDown = true
+        await publisher.teardown(ID)
+      }
+      return c.files
+    }
+    const publisher = createSitePublisher(c.deps)
+    await publisher.start(SITE_PROJECT, FREE_USER)
+    await c.jobs.drain(publisher.advance)
+    expect(c.vercel.calls.deleteProject).toEqual([`site-${ID}`])
+    expect(c.vercel.calls.ensureProject).toEqual([])
+    expect(await c.store.get(ID)).toMatchObject({ status: "idle", attemptId: null, step: null, gateStep: null })
   })
 
   it("refuses when the sites team isn't configured but a project exists", async () => {

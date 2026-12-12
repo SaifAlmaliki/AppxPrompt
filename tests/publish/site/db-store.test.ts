@@ -7,6 +7,7 @@ const fake = await vi.hoisted(async () => {
   const dialect = new PgDialect()
   const state = {
     log: [] as string[],
+    wheres: [] as string[],
     respond: (_label: string): unknown => [],
   }
   const defaultRespond = (label: string): unknown => (label === "insert site_publishes" || label === "delete site_publishes" ? [{ projectId: "p1" }] : [])
@@ -28,6 +29,10 @@ const fake = await vi.hoisted(async () => {
           }
           return (...args: unknown[]) => {
             if (key === "from" && is(args[0], PgTable)) name = getTableName(args[0])
+            if (key === "where" && is(args[0], SQL)) {
+              const { sql, params } = dialect.sqlToQuery(args[0])
+              state.wheres.push(`${sql} ${JSON.stringify(params)}`)
+            }
             return link
           }
         },
@@ -83,6 +88,7 @@ function respond(answers: Record<string, unknown>) {
 
 beforeEach(() => {
   fake.state.log = []
+  fake.state.wheres = []
   fake.state.respond = fake.defaultRespond
 })
 
@@ -238,5 +244,36 @@ describe("dbSitePublishStore.releaseAndForget", () => {
     fake.state.respond = (label) => (label === "select site_publishes" ? [{ name: `name-${reads++}` }] : [])
     await expect(dbSitePublishStore.releaseAndForget("p1", 7, T0)).rejects.toThrow("kept changing")
     expect(fake.state.log).not.toContain("insert released_site_names")
+  })
+})
+
+describe("dbSitePublishStore stage guards", () => {
+  it("adds the expected gate_step to an attempt's writes", async () => {
+    await dbSitePublishStore.updateAttempt("p1", "att-1", { gateStep: "open:0:0@1" }, { gateStep: "open:0:0~0" })
+    await dbSitePublishStore.updateAttempt("p1", "att-1", { gateStep: "open:0:0@1" }, { gateStep: null })
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "failed", error: "e", errorOutput: null }, { gateStep: "build:0:0@1" })
+    await dbSitePublishStore.updateAttempt("p1", "att-1", {})
+    const [cas, casNull, finish, plain] = fake.state.wheres
+    expect(cas).toContain('"site_publishes"."gate_step" = $')
+    expect(cas).toContain('"open:0:0~0"')
+    expect(casNull).toContain('"site_publishes"."gate_step" is null')
+    expect(finish).toContain('"build:0:0@1"')
+    expect(plain).not.toContain("gate_step")
+  })
+
+  it("marks a row checked only when it's due, and says whether it did", async () => {
+    expect(await dbSitePublishStore.markChecked("p1", new Date(T0.getTime() + 15_000))).toBe(false)
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."checked_at" is null')
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."checked_at" <= $')
+    expect(fake.state.wheres[0]).toContain(JSON.stringify(T0.toISOString()))
+    fake.state.respond = (label) => (label === "update site_publishes" ? [{ projectId: "p1" }] : [])
+    expect(await dbSitePublishStore.markChecked("p1", T0)).toBe(true)
+  })
+
+  it("stops only a deploying row", async () => {
+    await dbSitePublishStore.stopAttempt("p1")
+    expect(fake.state.log).toEqual(["update site_publishes"])
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."status" = $')
+    expect(fake.state.wheres[0]).toContain('"deploying"')
   })
 })
