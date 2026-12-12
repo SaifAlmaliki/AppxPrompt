@@ -6,8 +6,8 @@ import { db, projects } from "@/db"
 import { mergeSitePlan } from "@/lib/agent/web/site-plan"
 import { DESIGN_DIRECTIONS, normalizeSiteDesign } from "@/lib/generated-site/directions"
 import type { SiteFile } from "@/lib/generated-site/files"
-import { generatedSiteFiles } from "@/lib/generated-site/site-files"
-import { putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
+import { changedGeneratedSiteFiles } from "@/lib/generated-site/refresh"
+import { putSiteFiles } from "@/lib/generated-site/store"
 import { isWebPlatform } from "@/lib/projects"
 import { getSiteRunner } from "@/lib/site-sandbox/runner"
 import { isSitePlan, type SiteDesign, type SitePlan } from "@/lib/site-protocol"
@@ -31,9 +31,7 @@ export async function saveSiteDesign(projectId: string, design: Pick<SiteDesign,
   // against what's stored rather than against an earlier plan.
   const plan = await mergeSitePlan(projectId, { design: normalizeSiteDesign(design) })
   if (!plan.buildSteps?.shell) return { plan, files: [], synced: false }
-  const next = generatedSiteFiles(plan)
-  const stored = new Map((await readSiteFiles(projectId, next.map((file) => file.path))).map((file) => [file.path, file.content]))
-  const files = next.filter((file) => stored.get(file.path) !== file.content)
+  const files = await changedGeneratedSiteFiles(projectId, plan)
   if (files.length === 0) return { plan, files, synced: true }
   await putSiteFiles(projectId, files)
   // A stopped VM gets the stored files when it next starts.

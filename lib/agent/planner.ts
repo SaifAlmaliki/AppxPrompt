@@ -386,7 +386,7 @@ const setupBackend = tool<typeof backendSchema, PlannerContext>({
     const result = await setUpBackend(ctx.project, { services, acceptEmailPolicy, emit: (event) => ctx.run.emit(event) })
     ctx.backend = await getBackendStatus(ctx.projectId, ctx.project.userId)
     if (!result.ok) return `The backend wasn't set up: ${result.message}`
-    ctx.plan = result.plan
+    ctx.plan = mobilePlanOf({ platform: ctx.project.platform, plan: result.plan })
     return `Done. The app now saves to CloudHike, and these are running: ${result.services.map((service) => service.type).join(", ")}. Data people saved on the device isn't moved over.`
   },
 })

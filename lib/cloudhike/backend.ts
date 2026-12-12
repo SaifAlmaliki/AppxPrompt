@@ -6,6 +6,7 @@ import { and, eq, inArray, lt, ne, sql } from "drizzle-orm"
 import { cloudhikeConnections, db, projectBackends, projects, screens, type Project, type ProjectBackend } from "@/db"
 import { statusEvent, type AgentEvent, type AppPlan } from "@/lib/agent-protocol"
 import { mergePlan } from "@/lib/agent/changes"
+import { mergeSitePlan } from "@/lib/agent/web/site-plan"
 import type { AppBackend, BackendService, BackendServiceStatus, BackendStatus } from "@/lib/backend-protocol"
 import {
   CloudHikeAuthError,
@@ -17,9 +18,14 @@ import {
 } from "@/lib/cloudhike/client"
 import { seal, unseal } from "@/lib/cloudhike/crypto"
 import { closeAppConnection, prepareAppDatabase } from "@/lib/cloudhike/gateway"
+import { isTemplateOwned } from "@/lib/generated-site/files"
+import { siteBackendChanged } from "@/lib/generated-site/refresh"
+import { GENERATED_SITE_PATHS } from "@/lib/generated-site/site-files"
+import { listSiteFiles } from "@/lib/generated-site/store"
 import { chatLocale, translatorFor, type Translator } from "@/lib/i18n/server"
-import { mobilePlanOf } from "@/lib/projects"
+import { isWebPlatform, mobilePlanOf } from "@/lib/projects"
 import { rotateServerKey } from "@/lib/services/server-key"
+import { isSitePlan, type SitePlan } from "@/lib/site-protocol"
 
 const DEPLOY_WAIT_MS = 3 * 60_000
 const DEPLOY_POLL_MS = 3_000
@@ -111,14 +117,27 @@ export async function disconnectProject(projectId: string, userId: number) {
 
 // --- Deploying ---------------------------------------------------------------
 
-/** What the app's code needs, on top of the database that everything is stored in. */
-async function servicesTheCodeNeeds(projectId: string) {
-  const rows = await db.select({ code: screens.code }).from(screens).where(eq(screens.projectId, projectId))
-  const code = rows.map((row) => row.code ?? "").join("\n")
+/** What this code needs, on top of the database that everything is stored in. A website also signs in with `SignedInOnly`. */
+export function servicesNeededBy(sources: string[], web: boolean): BackendService[] {
+  const code = sources.join("\n")
   const needed: BackendService[] = ["postgres"]
-  if (/\buseAuth\b/.test(code)) needed.push("auth")
+  if ((web ? /\b(useAuth|SignedInOnly)\b/ : /\buseAuth\b/).test(code)) needed.push("auth")
   if (/\buploadFile\b/.test(code)) needed.push("storage")
   return needed
+}
+
+/**
+ * What the app's code needs: a mobile app's screens, or a website's own files. A website's generated files and its
+ * template's are left out, as the generated hooks themselves have `useAuth` and `uploadFile` in them.
+ */
+export async function servicesTheCodeNeeds(project: Project) {
+  if (isWebPlatform(project.platform)) {
+    const files = await listSiteFiles(project.id)
+    const own = files.filter((file) => !GENERATED_SITE_PATHS(file.path) && !isTemplateOwned(file.path))
+    return servicesNeededBy(own.map((file) => file.content), true)
+  }
+  const rows = await db.select({ code: screens.code }).from(screens).where(eq(screens.projectId, project.id))
+  return servicesNeededBy(rows.map((row) => row.code ?? ""), false)
 }
 
 function toAppBackend(projectId: string, services: BackendServiceStatus[], env: Record<string, string>): AppBackend {
@@ -130,9 +149,15 @@ function toAppBackend(projectId: string, services: BackendServiceStatus[], env: 
   }
 }
 
+/** The name the plan gives the app or website, if it has one. */
+function plannedName(project: Project) {
+  if (isWebPlatform(project.platform)) return isSitePlan(project.plan) ? project.plan.siteName : null
+  return mobilePlanOf(project)?.appName
+}
+
 /** A CloudHike project's name: readable, and always the same for this app, so a retry finds it again. */
 function cloudhikeProjectName(project: Project) {
-  const title = (mobilePlanOf(project)?.appName || project.title).replace(/\s+/g, " ").trim().slice(0, 30)
+  const title = (plannedName(project) || project.title).replace(/\s+/g, " ").trim().slice(0, 30)
   return `${title} ${project.id.slice(0, 8)}`
 }
 
@@ -145,7 +170,7 @@ export type SetUpBackendOptions = {
 }
 
 export type SetUpBackendResult =
-  | { ok: true; plan: AppPlan; services: BackendServiceStatus[] }
+  | { ok: true; plan: AppPlan | SitePlan; services: BackendServiceStatus[] }
   | { ok: false; message: string }
 
 /**
@@ -195,7 +220,7 @@ export async function setUpBackend(project: Project, { services = [], acceptEmai
     const current = await client.getProject(cloudhikeId)
     slug = current.project.slug ?? slug
     const deployed = new Set(current.services.map((service) => service.type))
-    const wanted = new Set<BackendService>([...(await servicesTheCodeNeeds(project.id)), ...deployed, ...services])
+    const wanted = new Set<BackendService>([...(await servicesTheCodeNeeds(project)), ...deployed, ...services])
     if (wanted.has("email") && !deployed.has("email") && !acceptEmailPolicy) wanted.delete("email")
 
     const missing = [...wanted].filter((type) => !deployed.has(type))
@@ -224,6 +249,16 @@ export async function setUpBackend(project: Project, { services = [], acceptEmai
     const env = await client.getEnvironment(cloudhikeId)
     const [fresh] = await db.select({ plan: projects.plan }).from(projects).where(eq(projects.id, project.id))
     await prepareAppDatabase(env, fresh?.plan?.collections ?? [])
+
+    if (isWebPlatform(project.platform)) {
+      const plan = await mergeSitePlan(project.id, { backend: toAppBackend(project.id, latest, env) })
+      await report({ state: "ready", services: latest, environment: seal(JSON.stringify(env)), cloudhikeProjectSlug: slug, error: null })
+      emit({ type: "site-plan", plan })
+      const files = await siteBackendChanged(project.id, "set-up")
+      if (files.length > 0) emit({ type: "site-files", put: files, removed: [] })
+      emit({ type: "status", label: null })
+      return { ok: true, plan, services: latest }
+    }
 
     const plan = await mergePlan(project.id, { backend: toAppBackend(project.id, latest, env) })
     await report({ state: "ready", services: latest, environment: seal(JSON.stringify(env)), cloudhikeProjectSlug: slug, error: null })

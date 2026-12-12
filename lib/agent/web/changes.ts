@@ -7,7 +7,7 @@ import { slugify } from "@/lib/agent/changes"
 import { rewritePreviousCode } from "@/lib/agent/web/pages-store"
 import { mergeSitePlan, normalizeSitePlan, siteComponentProblem, type SitePlanInput, sitePlanTitle } from "@/lib/agent/web/site-plan"
 import type { SiteFile } from "@/lib/generated-site/files"
-import { generatedSiteFiles } from "@/lib/generated-site/site-files"
+import { changedGeneratedSiteFiles } from "@/lib/generated-site/refresh"
 import { deleteSiteFiles, putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
 import { getSiteRunner, type SiteRunner } from "@/lib/site-sandbox/runner"
 import {
@@ -453,11 +453,7 @@ export async function applySiteChanges(projectId: string, changes: SiteChanges, 
     if (links.size > 0) await rewritePreviousCode(projectId, (code) => rewriteSiteLinks(code, links), tx)
     const merged = await mergeSitePlan(projectId, savedPlanValues(plan), tx)
     // As a theme save does: compared against what's stored, and only once the build has written the shell.
-    if (merged.buildSteps?.shell) {
-      const generated = generatedSiteFiles(merged)
-      const current = new Map((await readSiteFiles(projectId, generated.map((file) => file.path), tx)).map((file) => [file.path, file.content]))
-      put.push(...generated.filter((file) => current.get(file.path) !== file.content))
-    }
+    put.push(...(await changedGeneratedSiteFiles(projectId, merged, tx)))
     await putSiteFiles(projectId, put, tx)
     return { plan: merged, put, removed }
   })

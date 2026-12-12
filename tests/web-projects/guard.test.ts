@@ -20,7 +20,6 @@ const MOBILE_ONLY_ROUTES = [
   "app/api/projects/[projectId]/session/route.ts",
   "app/api/projects/[projectId]/server-key/route.ts",
   "app/api/projects/[projectId]/sandbox-token/route.ts",
-  "app/api/projects/[projectId]/backend/connect/route.ts",
 ]
 
 // Routes with a web branch of their own, which took them off the list above.
@@ -28,6 +27,8 @@ const PLATFORM_BRANCHED_ROUTES = [
   "app/api/projects/[projectId]/agent/route.ts",
   "app/api/jobs/build-step/route.ts",
   "app/api/projects/[projectId]/images/route.ts",
+  "app/api/projects/[projectId]/backend/connect/route.ts",
+  "app/api/projects/[projectId]/backend/route.ts",
 ]
 
 // Routes only a website's owner may use.
