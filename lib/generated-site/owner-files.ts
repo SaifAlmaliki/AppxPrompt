@@ -209,7 +209,8 @@ export async function GET(request: Request): Promise<Response> {
   const userId = token.split(".")[1];
   const session = await signSiteToken(projectId, userId, now + OWNER_SESSION_SECONDS, secret, "owner-session");
   const headers = new Headers(PRIVATE);
-  headers.set("location", new URL(safeAdminPath(url.searchParams.get("to"), ADMIN_PATH), request.url).toString());
+  // Relative: behind the preview's proxy, request.url is next dev's internal address, not the one the browser used.
+  headers.set("location", safeAdminPath(url.searchParams.get("to"), ADMIN_PATH));
   // Written by hand, since Response.redirect's headers can't take a cookie.
   headers.append(
     "set-cookie",

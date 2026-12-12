@@ -141,7 +141,7 @@ describe("the owner route", () => {
   it("sets the owner cookie and redirects to the admin path", async () => {
     const response = await route().GET(enter({ t: createSiteOwnerToken(A, 7, "preview", NOW), to: "/admin" }))
     expect(response.status).toBe(303)
-    expect(response.headers.get("location")).toBe(`${SITE}/admin`)
+    expect(response.headers.get("location")).toBe("/admin")
     const cookie: string = response.headers.get("set-cookie") ?? ""
     expect(cookie.startsWith("__Host-appx_owner=")).toBe(true)
     const attributes = cookie.split(";").slice(1).map((part) => part.trim())
@@ -156,13 +156,26 @@ describe("the owner route", () => {
 
   it("goes to the admin page asked for, or the plan's admin path", async () => {
     const t = createSiteOwnerToken(A, 7, "preview", NOW)
-    expect((await route().GET(enter({ t, to: "/admin/bookings" }))).headers.get("location")).toBe(`${SITE}/admin/bookings`)
-    expect((await route().GET(enter({ t }))).headers.get("location")).toBe(`${SITE}/admin`)
+    expect((await route().GET(enter({ t, to: "/admin/bookings" }))).headers.get("location")).toBe("/admin/bookings")
+    expect((await route().GET(enter({ t }))).headers.get("location")).toBe("/admin")
     const elsewhere: SitePlan = {
       ...plan,
       pages: plan.pages.map((page) => (page.id === "admin" ? { ...page, path: "/admin/enquiries" } : page)),
     }
-    expect((await route(elsewhere).GET(enter({ t }))).headers.get("location")).toBe(`${SITE}/admin/enquiries`)
+    expect((await route(elsewhere).GET(enter({ t }))).headers.get("location")).toBe("/admin/enquiries")
+  })
+
+  it("redirects with a relative location, never next dev's internal address", async () => {
+    // Under next dev in the VM, a route handler's request.url is the internal address the front gate proxies to.
+    const t = createSiteOwnerToken(A, 7, "preview", NOW)
+    const request = new Request(`http://127.0.0.1:41234/api/appx/owner?${new URLSearchParams({ t, to: "/admin" })}`, {
+      headers: { host: "sb-x.vercel.run" },
+    })
+    const response = await route().GET(request)
+    expect(response.status).toBe(303)
+    expect(response.headers.get("location")).toBe("/admin")
+    expect(response.headers.get("location")).not.toContain("127.0.0.1")
+    expect(file(siteOwnerFiles(plan), "app/api/appx/owner/route.ts")).not.toMatch(/new URL\([^)]*,\s*request\.url\)/)
   })
 
   it("never names the cookie without its prefix", () => {
@@ -173,7 +186,7 @@ describe("the owner route", () => {
   it.each(["//evil.com", "https://evil.com", "/\\evil.com"])("redirects to /admin for to=%s", async (to) => {
     const response = await route().GET(enter({ t: createSiteOwnerToken(A, 7, "preview", NOW), to }))
     expect(response.status).toBe(303)
-    expect(response.headers.get("location")).toBe(`${SITE}/admin`)
+    expect(response.headers.get("location")).toBe("/admin")
   })
 
   it("answers 401 for an expired or foreign link and sets no cookie", async () => {

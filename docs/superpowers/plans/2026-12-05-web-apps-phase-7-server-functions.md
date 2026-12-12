@@ -619,7 +619,7 @@ git commit -m "feat(web): website server builder with unit tests and a self-test
   - `siteServerInput(projectId: string): Promise<SiteServerInput>` — from `listServiceDefinitions`: field names (secret unless `kind === "public"`) and OAuth refresh-token names (secret). Names `siteEnvNameProblem` refuses are left out.
   - `siteServiceHosts(services: Pick<ServiceSummary, "allowedHosts" | "status">[], backend: SiteBackend | null, appUrl: string | undefined): string[]` — the hosts of connected services, the app host, and the `authUrl` host. https only, no IP or `localhost`, lowercase, sorted, unique.
   - `siteServiceCredentials(projectId: string): Promise<Record<string, string>>` — `loadProjectEnvironment(projectId).env` without names `siteEnvNameProblem` refuses (the server key stays), plus `APPX_APP_URL` and `APPX_ALLOWED_HOSTS` (comma-joined `siteServiceHosts`). `{}` when `integrationsEnabled()` is off.
-- Changes (`lib/site-sandbox/secrets.ts`): Phase 5's `siteRuntimeSecrets(projectId)` keeps its name, signature and its two entries, and adds `siteServiceCredentials(projectId)`. It stays the production `SiteRunnerDeps.credentials`, so the VM gets everything over stdin.
+- Changes (`lib/site-sandbox/secrets.ts`): Phase 5's `siteRuntimeSecrets(projectId, target: "preview" | "live")` keeps its name, signature and its two entries, and adds `siteServiceCredentials(projectId)`. It stays the production `SiteRunnerDeps.credentials` as `siteRuntimeSecrets(id, "preview")`, so the VM gets everything over stdin; Phase 6's publish calls it with `"live"`. *(Updated 2026-12-12, P5-R14b: the live `APPX_OWNER_SECRET` differs from the preview's; the service credentials are the same for both targets.)*
   - `siteVmAllowedHosts(projectId: string): Promise<string[]>` — Phase 1's hosts ∪ `siteServiceHosts`.
   - `onSiteCredentialsChanged(projectId: string): Promise<void>` — does nothing for a non-web project. Otherwise it calls `getSiteRunner().stop(projectId)`, so the next open starts with the new values and network policy. Task 10 adds the redeploy. It never throws: failures are logged by name only.
 - Produces (`files.ts`):
@@ -642,7 +642,8 @@ expect(siteServiceHosts([{ status: "connected", allowedHosts: ["API.OpenAI.com",
   { apiPath: "/api/apps/P", authUrl: "https://auth.cloudhike.dev", authKey: "pk", services: [] }, "https://appxprompt.com"))
   .toEqual(["api.openai.com", "appxprompt.com", "auth.cloudhike.dev"])
 // siteRuntimeSecrets (mock loadProjectEnvironment → { env: { APPXPROMPT_SERVER_KEY: "k", OPENAI_API_KEY: "sk", NEXT_PUBLIC_X: "leak" } })
-expect(Object.keys(await siteRuntimeSecrets(P)).sort()).toEqual(["APPXPROMPT_SERVER_KEY", "APPX_ALLOWED_HOSTS", "APPX_APP_URL", "APPX_OWNER_SECRET", "OPENAI_API_KEY"])
+expect(Object.keys(await siteRuntimeSecrets(P, "preview")).sort()).toEqual(["APPXPROMPT_SERVER_KEY", "APPX_ALLOWED_HOSTS", "APPX_APP_URL", "APPX_OWNER_SECRET", "OPENAI_API_KEY"])
+expect((await siteRuntimeSecrets(P, "live")).APPX_OWNER_SECRET).toBe(siteOwnerSecret(P, "live"))   // 2026-12-12: not the preview's
 // with integrations off → exactly Phase 5's two keys
 it("starts a VM whose self-check count matches, with no value outside stdin", ...) // createSiteRunner with the real siteRuntimeSecrets output: VM accepted when envKeys === Object.keys(credentials).length; JSON of create() options and every writeFiles call contains no credential value
 expect(mergeSiteFiles([{ path: "lib/env.ts", content: "old" }], [{ path: "lib/env.ts", content: "new" }])).toEqual([{ path: "lib/env.ts", content: "new" }])

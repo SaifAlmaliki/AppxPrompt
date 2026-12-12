@@ -621,7 +621,7 @@ git commit -m "feat(web): clean production bundle for published sites, with the 
 
 **Interfaces:**
 - Consumes:
-  - `siteRuntimeSecrets(projectId): Promise<Record<string, string>>` (Phase 5, `lib/site-sandbox/secrets.ts`). In this phase it holds `APPX_OWNER_SECRET` and `APPXPROMPT_SERVER_KEY`, the same values the preview VM gets, so publishing doesn't re-derive the owner secret or read the server key itself. `SITE_ENV_SOURCES` picks only the names it lists from it.
+  - `siteRuntimeSecrets(projectId, "live"): Promise<Record<string, string>>` (Phase 5, `lib/site-sandbox/secrets.ts`). In this phase it holds `APPX_OWNER_SECRET` and `APPXPROMPT_SERVER_KEY`, so publishing doesn't derive the owner secret or read the server key itself. *(Updated 2026-12-12, Phase 5 ruling P5-R14b.)* The live site's `APPX_OWNER_SECRET` is `siteOwnerSecret(projectId, "live")`, which differs from the preview VM's (`"preview"`), so model code in the preview never holds the live site's owner secret. The server key is the same value the preview gets. `SITE_ENV_SOURCES` picks only the names it lists from it.
   - `SERVER_KEY_NAME` from `lib/services/protocol`.
 - Phase 5's generated `lib/env.ts` declares `APPX_PROJECT_ID`, `APPX_OWNER_SECRET`, `APPX_PREVIEW_SECRET` and `APPXPROMPT_SERVER_KEY`, all `.optional()`. Optional means the build passes without them, but the live site's admin pages and server data wouldn't work. Production therefore sets every sourced variable whether or not the schema requires it, and must **never** set `APPX_PREVIEW_SECRET`: Phase 5's `ownerFromCookies` would then accept preview cookies on the live site.
 - Produces:
@@ -711,7 +711,7 @@ export type SitePublishDeps = {
   builtPages(projectId: string): Promise<number>                       // site_pages rows with status "done" (Phase 3's listSitePages)
   template(): { text: SiteFile[]; binary: { path: string; data: Buffer }[] }   // siteTemplateFiles + siteTemplateBinaryFiles
   gate(projectId: string, userId: number): Promise<GateResult>  // openForBuild, poll every 2 s up to SITE_PREVIEW_LIMITS.startWaitMs, sync, runQualityGate({ build: true })
-  runtimeSecrets(projectId: string): Promise<Record<string, string>>  // siteRuntimeSecrets (Phase 5)
+  runtimeSecrets(projectId: string): Promise<Record<string, string>>  // siteRuntimeSecrets(projectId, "live") (Phase 5)
   credentials(projectId: string): Promise<Record<string, string>>  // publishedSiteCredentials
   ownerPlan(projectId: string): Promise<PlanId | null>
   agentBusy(projectId: string): Promise<boolean>
@@ -783,6 +783,8 @@ it("publishes: gate, project, env, upload, production deployment; the address go
   expect(vercel.calls.addDomain).toEqual([["prj_1", "physio-clinic-x7k2.appxprompt.com"]])
   expect(vercel.calls.removeDomain).toContainEqual(["prj_1", `site-${SITE_PROJECT.id}.vercel.app`])
 })
+// Added 2026-12-12 (P5-R14b): the live site gets the live owner secret, never the preview's.
+it("sets the live owner secret in the publish env", ...)                 // runtimeSecrets wired as in productionSiteDeps (siteRuntimeSecrets(id, "live"), loadProjectEnvironment mocked): upsertEnv vars' APPX_OWNER_SECRET === siteOwnerSecret(id, "live") and !== siteOwnerSecret(id, "preview")
 it("adds the badge on Free even when the preference is off", ...)          // uploaded files include BADGE_PATH
 it("leaves the badge off for a Pro owner who turned it off", ...)
 it("refuses a second publish while one runs, with one deployment", ...)   // second start rejects PublishBlockedError key sitePublishRunning, status 409
@@ -811,7 +813,7 @@ it("teardown refuses when the sites team isn't configured but a project exists",
 - [ ] **Step 3: Implement `reconcile.ts` and `publish.ts`; add the messages.** `productionSitePublisher()` wires:
   - `dbSitePublishStore`, `createVercelSites(sitesConfig())`, `listSiteFiles`, `siteTemplateFiles` / `siteTemplateBinaryFiles`
   - the gate through `getSiteRunner()` and `runQualityGate`
-  - `siteRuntimeSecrets` (Phase 5), `publishedSiteCredentials`
+  - `(id) => siteRuntimeSecrets(id, "live")` (Phase 5), `publishedSiteCredentials`
   - `ownerPlan` from `users.plan` joined through `projects.user_id`
   - `agentBusy` = `Boolean(await activeBuild(projectId))`
   - `keepAlive` = `after` from `next/server`
@@ -849,7 +851,7 @@ git commit -m "feat(web): publish sites to the sites team, follow deployments, r
   - `POST /publish/site` → `{ site: SitePublishSummary }`. `PublishBlockedError` → `{ error, code }` with its status. Anything else → 500 `sitePublishStartFailed`. No plan check: Free can publish.
   - `PUT /publish/site/name` `{ name: string }` → `{ site }`; errors as in Task 8's `rename`.
   - `PUT /publish/site/badge` `{ show: boolean }` → `{ site }`. `show: false` on Free → 403 `siteBadgeLocked` with `code: "remove-badge"`.
-  - Phase 5's `POST /site-admin-link` with `{ target: "live" }`: when the row isn't `suspended` and has a `liveUrl`, it answers 200 `{ url: siteLiveAdminUrl({ projectId, userId, adminPath: adminPathFor(plan), liveUrl, now }) }`, which is `${liveUrl}/api/appx/owner?t=<createSiteOwnerToken(...)>&to=<encodeURIComponent(adminPath)>` (no preview gate on the live site); otherwise 409 `siteNotPublished`. The access checks stay Phase 5's.
+  - Phase 5's `POST /site-admin-link` with `{ target: "live" }`: when the row isn't `suspended` and has a `liveUrl`, it answers 200 `{ url: siteLiveAdminUrl({ projectId, userId, adminPath: adminPathFor(plan), liveUrl, now }) }`, which is `${liveUrl}/api/appx/owner?t=<createSiteOwnerToken(projectId, userId, "live", now)>&to=<encodeURIComponent(adminPath)>` (no preview gate on the live site; the `"live"` target, updated 2026-12-12); otherwise 409 `siteNotPublished`. The access checks stay Phase 5's.
 
 - [ ] **Step 1: Write the failing tests** (pattern of `tests/sandbox/token-route.test.ts`; mock `@/lib/publish/site/publish`, `getCurrentUser`, `getProjectAccess`, `@/lib/i18n/server`)
 
@@ -865,7 +867,7 @@ it("PUT name passes the raw name to renameSite and maps its errors", ...) // "ww
 it("PUT name refuses a missing or non-string name with 400 invalidRequest", ...)
 it("PUT badge off on Free → 403 remove-badge; on Pro → 200", ...)
 // admin-link-route.test.ts
-it("answers the live admin link once the site is live", ...)    // row ready, liveUrl https://physio-clinic-x7k2.appxprompt.com → url starts with it + "/api/appx/owner?t="; the owner token verifies with siteOwnerSecret
+it("answers the live admin link once the site is live", ...)    // row ready, liveUrl https://physio-clinic-x7k2.appxprompt.com → url starts with it + "/api/appx/owner?t="; the owner token verifies with siteOwnerSecret(id, "live"), not "preview"
 it("409s siteNotPublished for target live before a publish, or while suspended", ...)
 ```
 
