@@ -49,7 +49,7 @@ Six specialized agents share the work. Generated code runs in a sandboxed frame,
 | Auth, storage, and jobs | CloudHike |
 | Generated apps | Expo, React Native, `react-native-web` for the preview, Expo Snack for phones |
 | Images | ImageKit |
-| Publishing | Expo Application Services (EAS) |
+| Publishing | Expo Application Services (EAS) for apps, and a separate Vercel team for websites |
 | Payments | Stripe |
 
 ## Getting started
@@ -83,7 +83,7 @@ Open [http://localhost:3000](http://localhost:3000).
 
 | Variables | Used for |
 |---|---|
-| `NEXT_PUBLIC_APP_URL` | This site's address |
+| `NEXT_PUBLIC_APP_URL` | This site's address. Publishing websites needs it to be the public https address |
 | `DATABASE_URL`, `DIRECT_URL` | PostgreSQL |
 | `AUTH_URL`, `AUTH_PUBLISHABLE_KEY`, `AUTH_SECRET_KEY` | Sign-in, through CloudHike Auth |
 | `AI_BASE_URL`, `AI_API_KEY` | The AI agents |
@@ -106,6 +106,9 @@ Open [http://localhost:3000](http://localhost:3000).
 | `SITE_TEMPLATE_SNAPSHOT_ID` | The template snapshot website previews start from. Without it, previews answer "unavailable". See "Deploying website previews" below |
 | `SITE_PREVIEW_MAX_RUNNING` | Most website previews running at once across the platform. Defaults to 100 |
 | `SESSION_COOKIE_LEGACY_UNTIL` | Until when (an ISO date) production still accepts the old `appxprompt_session` cookie. See "Deploying host-only cookies" below |
+| `APP_EXTRA_ORIGINS` | Other https origins this site is also served from, comma-separated, e.g. `https://www.appxprompt.com`. State-changing API requests from any origin other than `NEXT_PUBLIC_APP_URL` and these get 403 |
+| `SITES_VERCEL_TEAM_ID`, `SITES_VERCEL_TOKEN`, `SITES_DOMAIN`, `SITES_HOLDING_PROJECT` | Publishing websites, on a separate Vercel team. See "Hosting customer websites" below |
+| `SITE_ADMIN_USERS` | User ids that may suspend and restore published websites, e.g. `12,40`. Empty means nobody |
 
 Publishing doesn't need a server-side Expo key, because each person connects their own Expo access token.
 
@@ -170,8 +173,44 @@ Website data and sign-in (phase 5) needs nothing new in the environment and no n
 Published websites live on subdomains of AppxPrompt's own domain, and their code is written by the model, so AppxPrompt's cookies are host-only: in production they're named `__Host-appxprompt_session`, `__Host-appxprompt_oauth_state`, `__Host-appxprompt_service_oauth_state`, `__Host-appxprompt_github_state`, `__Host-appxprompt_cloudhike_state` and `__Host-appxprompt-locale`, all Secure, at `Path=/` and with no `Domain`. A sibling subdomain can't set or replace them. Local development on plain http keeps the unprefixed names.
 
 1. Deploy this to production with `SESSION_COOKIE_LEGACY_UNTIL` set to the deploy time + 7 days (a session's lifetime), e.g. `2026-12-20T00:00:00Z`. **The migration window starts at that production deploy.** Until the date, someone with only the old `appxprompt_session` cookie stays signed in, and their next page load (`GET /api/auth/session`) moves them to `__Host-appxprompt_session` and deletes the old cookie. After it, the old cookie is ignored and cleared, and they're shown as signed out with no error.
-2. **Don't open website publishing until at least 7 days after that deploy** (until the date has passed). While the old cookie is still accepted, a published site could plant one for anyone who has no `__Host-` cookie yet.
+2. **Website publishing stays off until that date has passed.** While the old cookie is still accepted, a published site could plant one for anyone who has no `__Host-` cookie yet. The code enforces this: `sitePublishingAvailable` (`lib/publish/site/config.ts`) is false while the old cookie is accepted, so the Publish dialog says publishing isn't set up and a publish is refused. When the date is more than 14 days away, the server logs `SESSION_COOKIE_LEGACY_UNTIL is more than 14 days away…` once per process, without the date. After the date, remove the variable.
 3. The sign-in, GitHub, CloudHike and service state cookies have no fallback. A flow that was in progress during the deploy shows its "link expired" or "error" result once, and starting it again works.
+4. **Rolling back** to a version from before host-only cookies signs migrated people out once: their old cookie was deleted, and the old code doesn't read `__Host-appxprompt_session`. Signing in again works.
+
+The same deploy adds an `Origin` check (`proxy.ts`, `lib/same-origin.ts`). A `POST`, `PUT`, `PATCH` or `DELETE` to `/api/...` from an origin other than `NEXT_PUBLIC_APP_URL`'s is refused with 403 `{"code":"cross-origin"}`. Signed callers (`/api/jobs/`, `/api/billing/webhook`) and the generated apps' gateway (`/api/apps/`) are exempt. If production is also served from another host, such as `www.` or an alias, list it in `APP_EXTRA_ORIGINS`, or writes from it are refused.
+
+### Hosting customer websites
+
+Published websites live on their own Vercel team, one Vercel project per site, at `<name>.<SITES_DOMAIN>` (`appxprompt.com` by default). The team's token can't touch AppxPrompt's own project. Set it up once, in this order:
+
+1. Create a separate Vercel team, "AppxPrompt Sites", on Pro, and turn on spend management. Traffic and build costs on hosted sites are bounded by the team's spend limit, not per site.
+2. Create a token scoped to that team only (`SITES_VERCEL_TOKEN`), and copy the team's id (`SITES_VERCEL_TEAM_ID`). Never reuse `VERCEL_TOKEN` or `VERCEL_TEAM_ID`, which belong to AppxPrompt's own team.
+3. Confirm that `appxprompt.com` is on Vercel's nameservers in AppxPrompt's team, so the wildcard certificate's DNS challenge can be answered.
+4. Run `node --env-file=.env scripts/setup-sites-domain.mjs` (with `--dry-run` first, to see the calls it will make). It refuses to run when `SITES_VERCEL_TEAM_ID` is the same team as `VERCEL_TEAM_ID`. Every step is safe to repeat:
+   - it creates the `appx-sites-holding` project and deploys the "This site is unavailable" page to it
+   - it adds `*.<SITES_DOMAIN>` to that project. When Vercel asks for a TXT record, it prints it and exits with code 2: create the record in the AppxPrompt team's DNS zone and run it again
+   - it checks that a site's own host attaches with no challenge of its own, on a scratch project it then deletes. If one needs its own verification, it stops with "Stop here and report it", because publishing assumes it doesn't
+   - once all that's done, it prints `SITES_HOLDING_PROJECT=prj_…`
+
+   Then set all four: `SITES_VERCEL_TEAM_ID`, `SITES_VERCEL_TOKEN`, `SITES_DOMAIN` and `SITES_HOLDING_PROJECT`.
+5. Keep explicit DNS records for every reserved name AppxPrompt uses, such as `www`. An explicit record takes precedence over the wildcard.
+6. Set `SITE_ADMIN_USERS` to the ids of the people who may suspend sites.
+7. Cookie migration order (see "Deploying host-only cookies" above):
+   - Deploy the host-only cookies and the Origin check first, with `SESSION_COOKIE_LEGACY_UNTIL` set to the deploy time + 7 days (a session's lifetime).
+   - Website publishing stays unavailable until then. The code holds it off by itself, so the rest of Phase 6 can go out in the same deploy.
+   - After that date, remove the variable.
+8. Add `appxprompt.com` to Google Search Console, so Safe Browsing reports about a customer site reach you early.
+9. Apply the migrations before deploying the code that reads them, in order: `drizzle/0024_*.sql`, `drizzle/0025_*.sql`, then `drizzle/0026_*.sql`. 0026 adds `site_publishes` (one row per website project, with the publish's `gate_step`), `released_site_names` (a renamed or deleted site's name, held for 90 days) and `site_publish_usage` (publishes per person per UTC day: Free 10, Pro 30). It only adds tables.
+10. Moving later is one setting: new publishes use the new `SITES_DOMAIN`, and the old wildcard should then answer with permanent redirects to the new addresses. Those redirects aren't built yet.
+
+Publishing also needs:
+
+- `WEB_PROJECTS=1`, `SANDBOX_PROVIDER=vercel` and `SITE_TEMPLATE_SNAPSHOT_ID`, because every publish first runs `next build` in the site's preview VM
+- `CLOUDHIKE_ENCRYPTION_KEY`
+- CloudHike Jobs with a public URL, because publishing runs as a Jobs chain (`POST /api/jobs/site-publish`)
+- a public https `NEXT_PUBLIC_APP_URL`. A published site bakes it in, so publishing is refused without it (`appOriginReady`)
+
+Until all of that is set, the Publish dialog says "Publishing websites isn't set up on this server yet." The end-to-end check and the production cookie audit are the owner checklist in "Website publishing (phase 6)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md).
 
 ## Project structure
 
@@ -189,7 +228,7 @@ lib/
   agent/             AI agents, prompts, and build steps
   generated-app/     Turns an agent's output into an Expo project
   cloudhike/         Backends for generated apps
-  publish/           Native builds and web publishing, through Expo
+  publish/           Native builds and web publishing through Expo, and websites through Vercel
   github/            Push to GitHub
   billing/           Credits and Stripe
 preview-runtime/     Runs generated apps in the browser

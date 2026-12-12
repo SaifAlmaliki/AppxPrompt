@@ -23,6 +23,8 @@
 
 - **Website projects, phase 5: data and sign-in.** A website keeps its data in CloudHike once its backend is connected, visitors can sign up and see their own records, and the owner opens an admin that lists everyone's. Unique fields stop double bookings, and the preview loads data again while the site builds. See "Website data and sign-in (phase 5)" below. No new migration.
 
+- **Website projects, phase 6: publishing.** A website publishes to its own Vercel project on a separate sites team, at `<name>.appxprompt.com`, after a `next build` in its VM. Free sites carry a "Made with AppxPrompt" badge. The owner can change the address, admins can suspend a site, and deleting the project takes the site down. AppxPrompt's cookies became host-only and its API checks `Origin`, because customer sites now share its domain. See "Website publishing (phase 6)" below. Migration 0026 must be applied first, after 0024 and 0025, and the sites team must be set up (README, "Hosting customer websites").
+
 - **Publish.** The Publish button exports `.aab`, `.apk`, or `.ipa` files. Nothing builds on Vercel, see "How publishing works" below.
 
 ## How plans and credits work
@@ -54,7 +56,7 @@
 - **Public or private** (`projects.is_public`). Off by default, and only the owner can change it, from the share dialog. It doesn't open the workspace to anyone: it only allows the list and the preview route.
 - **Previews.** There are no stored screenshots: a card runs the app itself in the same sandboxed frame as the workspace, not tappable, so it always shows the latest screens. Each frame is a whole running app, so a card loads its app when it gets near the screen and stops it once it's scrolled away.
 - **Sample data only.** `GET /api/projects/[id]/preview` removes `plan.backend`, which puts the app on the local provider. Strangers trying an app can't reach the owner's backend, and what they do stays in their browser (`demo:<id>` in localStorage, apart from the workspace's data).
-- **Duplicate and delete.** Both wait for the agent to finish. A copy gets the chat, screens, and files, but starts private and without a backend. Deleting removes the project's rows and uploaded files, but not its website, repository, or CloudHike backend, which the dialog says.
+- **Duplicate and delete.** Both wait for the agent to finish. A copy gets the chat, screens, and files, but starts private and without a backend. Deleting removes the project's rows and uploaded files, but not its Expo website, repository, or CloudHike backend, which the dialog says. A website project's published site is taken offline first (see "Website publishing (phase 6)"), and its dialog says that too.
 
 ## How builds run
 
@@ -304,8 +306,117 @@
   - A gateway 429 reaches visitors as a 500, not "unavailable".
   - During a build on CloudHike, every live canvas frame syncs every 5 seconds from the owner's browser. Revisit this if the gateway's per-IP limit bites.
 
+## Website publishing (phase 6)
+
+- **What the owner sees** (`components/workspace/site/site-publish-dialog.tsx`, `hooks/use-site-publish.ts`). Publish opens a dialog that walks through four steps: checking your site, uploading, building and going live. It can be closed while that runs. A live site shows its address, Copy link, when it was published and, on a plan with an owner page, Open admin. A failed publish shows the reason in plain words and what the build said, with Fix it, which sends that output to the website chat. The address row changes the name, and the badge row turns the badge off on Pro. The dialog asks again every 5 seconds while a publish runs and the tab is visible.
+- **Turning it on.** Publishing is open only when all of these hold (`sitePublishOpen()` in `lib/publish/site/config.ts`, which the dialog's `available` and `start` both use):
+  - the sites team is configured: `SITES_VERCEL_TOKEN`, `SITES_VERCEL_TEAM_ID` and `SITES_HOLDING_PROJECT`, plus `SITES_DOMAIN` (default `appxprompt.com`)
+  - `CLOUDHIKE_ENCRYPTION_KEY` is set
+  - the legacy session cookie is no longer accepted (`SESSION_COOKIE_LEGACY_UNTIL` has passed or is unset). A date more than 14 days away logs a warning once per process.
+  - `NEXT_PUBLIC_APP_URL` is a public https address (`appOriginReady`), because a published site bakes it into its hosts file and backend config
+
+  Website projects themselves need `WEB_PROJECTS=1` and `SANDBOX_PROVIDER=vercel`. `SITE_ADMIN_USERS` lists who may suspend sites. The one-time setup is in the README ("Hosting customer websites"), and it uses `scripts/setup-sites-domain.mjs`.
+- **Migration 0026** (`drizzle/0026_*.sql`) only adds tables. Apply it after 0024 and 0025 and before deploying:
+  - `site_publishes`: one row per website project, holding the name, status, step, `gate_step` (the stage token below), attempt, deployment, live URL, error and build output, the badge choice and the suspension
+  - `released_site_names`: a name a rename or delete let go, held for 90 days
+  - `site_publish_usage`: publishes per person per UTC day
+- **Why the domain needed mitigations.** Customer sites run model-written code on subdomains of `appxprompt.com`, the domain AppxPrompt itself runs on, so browsers treat them as the same site:
+  - **Host-only cookies** (`lib/cookies.ts`, `lib/session.ts`). In production every AppxPrompt cookie the server sets is `__Host-…`: Secure, `Path=/` and no `Domain`, so a sibling subdomain can't set or replace it. The old `appxprompt_session` is accepted until `SESSION_COOKIE_LEGACY_UNTIL` and moved to the new name on the next session check. Rolling back past this change signs migrated people out once. See the audit table below.
+  - **The Origin check** (`proxy.ts`, `lib/same-origin.ts`). Every `POST`, `PUT`, `PATCH` and `DELETE` to `/api/` must come from `NEXT_PUBLIC_APP_URL`'s exact origin, an `APP_EXTRA_ORIGINS` entry, or, outside Vercel production, the request's own origin. A request with no `Origin` passes only when `Sec-Fetch-Site` is absent or `same-origin`. Anything else gets 403 `{"code":"cross-origin"}`. There are three exemptions: `/api/apps/` (the generated apps' gateway, CORS `*`, which reads no AppxPrompt cookie), `/api/jobs/` (signed by CloudHike Jobs) and `/api/billing/webhook` (signed by Stripe). `tests/security/origin-coverage.test.ts` checks every route against them. A `www.` or alias host that serves AppxPrompt must be listed in `APP_EXTRA_ORIGINS`.
+  - **Names** (`lib/publish/site/names.ts`). An address is 3 to 40 lowercase letters, digits and single hyphens, never containing `appxprompt` or `--` (so no punycode). Reserved names (`www`, `app`, `api`, `auth`, `admin`, `mail`, the mail and DNS names such as `autodiscover` and `mta-sts`, `cloudhike`, `vercel` and others) are refused. The first publish names the site from its name plus a 4-character suffix, such as `physio-clinic-x7k2`. Names change under a Postgres advisory lock, so two claims of one free name can't both win. A name let go by a rename or delete is held for 90 days, and only its last owner can take it back in that time.
+  - Explicit DNS records in AppxPrompt's zone (such as `www`) take precedence over the wildcard, and Google Search Console on `appxprompt.com` catches Safe Browsing reports early.
+- **How a publish runs** (`lib/publish/site/publish.ts`). `POST /api/projects/[id]/publish/site` refuses in this order:
+  1. `sitePublishUnavailable` when publishing isn't open
+  2. `siteSuspended`
+  3. `sitePublishAgentBusy` while a build runs, or while the latest chat message is the owner's and under 10 minutes old
+  4. `sitePublishNothingBuilt`
+  5. `sitePublishNeedsBackend` when the plan has collections or signed-in or owner pages but no backend: a live booking form on the local provider would lose bookings
+
+  Then it claims a name if there's none, and counts the publish: over the daily limit (Free 10, Pro 30, `PLANS[plan].sitePublishDailyLimit`, per UTC day) it's refused with 429 `sitePublishLimit`, and a publish that doesn't begin gives its count back. It begins an attempt and queues the first Jobs delivery. Each delivery of `POST /api/jobs/site-publish` (signed, `maxDuration` 300) runs one stage:
+  - **Checking.** The generated files are rewritten from the current plan and env, and the VM is opened for the build. A VM that's starting is asked again every 5 seconds, for up to 10 minutes. Then the stored files are synced into the VM, and only the gate's `build` step (`next build`) runs on them. A sync that fails opens the VM again. A gate that can't check is retried up to 3 times. A failed build is `sitePublishBuildFailed`, with the output scrubbed of every value the site would be sent.
+  - **Uploading.** The stored files are read after the gate, and `publishFiles` (`lib/publish/site/bundle.ts`) builds the bundle (rules below). The env comes from the site's own `lib/env.ts`, and a missing required name is `sitePublishMissingEnv`. Then it ensures the site's Vercel project, upserts the env, uploads the files 8 at once and creates a production deployment marked with the attempt id. A delivery that died after creating it has its deployment adopted by that mark instead of making a second one.
+  - **Building.** Nothing is queued: `refresh` asks Vercel about the deployment, at most every 15 seconds, whenever someone looks (the dialog, the workspace while it follows a publish, or a refused edit).
+  - **Going live.** At READY, the site's domains are reconciled (`lib/publish/site/reconcile.ts`): its own host is added first, and then every other domain is removed, including `<project>.vercel.app`, a former name's host, and a custom domain the plan no longer allows. Only then do the live URL and the published time change. A host another project still holds is `siteNameStillInUse`. Three non-transient domain failures in a row, or transient ones still happening 30 minutes after the publish began, end in `sitePublishNeverReached`.
+  - **Stage claims.** Jobs delivers at least once. So a delivery runs a stage only after it has moved the stage token in `gate_step` (`open|build|upload|live:<tries>:<kicks>` with `~` queued or `@` claimed, and a time) by compare-and-set, and every write it makes expects that token. A claim older than `STAGE_LEASE_MS` (6 minutes, more than the route's 300 seconds) may be taken over. Two deliveries of one stage give one VM open, one gate, one project and one deployment.
+  - **The watchdog** is in `refresh`, so it's driven by whoever looks. A stage whose delivery died or never came is queued again, up to 3 times, and a publish still checking or uploading 30 minutes after it began fails (`PUBLISH_STALE_MS`). An upload that died after creating its deployment adopts it instead of failing. A new publish may also take over a row left deploying that long.
+  - **Owner edits wait for the snapshot.** While a publish is checking or uploading, everything that writes the site's files or plan answers 409 `sitePublishRunning`: hand edits and resyncs (`site-files` PUT and POST), `site-theme`, connecting and disconnecting the backend, chat messages, confirming a plan and resuming a build, the web planner's `propose_plan`, `set_theme`, `setup_backend` and `request_backend` tools, and deleting the project. A planner turn that ends during the snapshot saves "these changes weren't made" as its last message, so the owner can send them again.
+- **The bundle rules** (`publishFiles`). The template's files, then the project's, then the generated files again when the site has its shell, so a stale `lib/site-hosts.json` with a localhost host can't ship. It's regenerated for publishing in any case, and a loopback or plain-http host throws. Left out: `proxy.ts`, `instrumentation-client.ts`, the root `appx/` (`components/appx/**` and `app/api/appx/**` do ship), `.github/`, the template's README, `package.json` scripts that run `appx/`, and local leftovers such as `node_modules`, `.next*`, `.env*` and `*.tsbuildinfo`. A code file with a source stamp, or an import of the root `appx/` or `proxy`, stops the publish. So does any file other than the generated badge that mentions the badge (`appx-badge`, `AppxBadge`, `ref=badge`, its text or its z-index): that's the badge-tamper check, and the page validator flags the same as fatal. On Free, or when the owner keeps it, the badge is spliced into `app/layout.tsx`'s `<body>`, in the bottom-end corner, with its link baked in.
+- **The site's env** (`lib/publish/site/env.ts`). Only what the site's `lib/env.ts` declares and AppxPrompt can source: `SITE_URL` and `APPX_PROJECT_ID` as encrypted values, and `APPX_OWNER_SECRET` and `APPXPROMPT_SERVER_KEY` as sensitive ones, which Vercel never shows again. The owner secret is the live one (`siteRuntimeSecrets(id, "live")`), not the preview's. `APPX_PREVIEW_SECRET` and the other preview-only names are never sent, so a published site never accepts the preview cookie. There's no `NEXT_PUBLIC_APP_URL`: the site gets it baked in at generation.
+- **One Vercel project per site** (`site-<projectId>`, `lib/publish/site/vercel.ts`). Each has its own env, domains and deployments, so no site can read another's. Projects are created with Standard Protection (`ssoProtection: all_except_custom_domains`), so `site-<id>.vercel.app` and every deployment URL ask for a Vercel login, and only the site's own host is public. The client only ever uses the sites token and team.
+- **What "a failure keeps the old version" means.** Vercel serves a READY production deployment on the project's existing domains by itself. So the old version stays online through a failed build (`error` or `canceled`), but a deployment that reached READY is already live, even if moving the domains then fails. During a rename the old address briefly serves the new version, until the reconcile moves it.
+- **Changing the address** (`PUT …/publish/site/name`, body exactly `{ name }`). On a site that was never live it just renames. On a live site it checks what a publish checks, counts as one, renames, and publishes. The old host keeps serving until READY, then the reconcile adds the new host and removes the old one, which then falls through to the holding page. The old name is held for 90 days.
+- **The badge** (`PUT …/publish/site/badge`, body exactly `{ show }`). Turning it off is Pro only (`siteBadgeLocked`, with the upgrade dialog), and it takes effect at the next publish.
+- **Downgrade republish** (`lib/publish/site/republish.ts`). When Stripe ends someone's Pro, the webhook republishes each of their live sites that has the badge off (or a custom domain), so leaving Pro brings the badge back without waiting. These publishes don't count toward the daily limit, and a failure never fails the webhook. Sites that need a backend they don't have aren't republished. Neither is anything while publishing is off, such as during the cookie window. Those keep their badge-less deployment until their next publish.
+- **Suspension** (`POST /api/admin/sites/[projectId]/suspend` with `{ "suspended": true, "reason": "…" }`, `lib/publish/site/suspend.ts`). Only `SITE_ADMIN_USERS` may use it, and everyone else gets 404. Suspending marks the row first, which blocks publishing and stops a running attempt. Then it removes every domain from the site's project, so its host falls through to the holding page, and parks any custom domain on the holding project. Unsuspending reverses that and reconciles the domains again. A half-finished call can be repeated. The owner's dialog shows only "This site has been taken down".
+- **Deletion** (`DELETE /api/projects/[id]`). For a website, after the agent-busy and snapshot checks, it stops any attempt and deletes the `site-<id>` Vercel project, then releases the name, which is held for 90 days. If taking the site down fails, the answer is 502 `siteDeleteFailed` and nothing is deleted.
+- **The holding project** (`appx-sites-holding`, made by the setup script). It holds `*.<SITES_DOMAIN>` and serves one static page, "This site is unavailable / It may have been moved or taken down." in English and then Arabic, with `noindex`, no scripts and no cookies. Every name with no project of its own lands there: never published, renamed away, suspended or deleted.
+- **The trace config** (`next.config.ts`). The Jobs route reads the template at runtime, so `outputFileTracingIncludes` ships it with that route, using explicit globs: the root's `*.json`, `*.ts`, `*.mjs` and `*.md`, `.gitignore`, `.gitattributes`, and `app/`, `components/` and `lib/`. A root glob such as `site-template/*` or `site-template/**/*` pulled in the template's `node_modules` (about 30,000 files), and the excludes don't match on Windows builds. `tests/publish/site/tracing.test.ts` bans root globs and fails when a published template file isn't covered. A new top-level folder in the template needs its own include.
+- **Vercel's limits for the sites team** (Step 5, from https://vercel.com/docs/limits, last updated 2026-09-16, read 2026-12-13). Pro has no cap on projects ("Unlimited"; Hobby has 200), so one project per site doesn't hit one. A project-limit error from `ensureProject` would end that publish as `sitePublishStartFailed`. The team-wide caps a busy sites team can reach are these:
+  - 6,000 deployments a day, 450 an hour and 120 per five minutes
+  - 40,000 file uploads a day (`api-upload-paid`)
+  - 100 project domain changes a minute
+  - 120 environment variable creations a minute
+
+  A publish uploads every file of the bundle (the template alone is about 60, plus the project's own), so the upload cap allows a few hundred publishes a day across all sites. It's probably the first one reached. Whether an upload Vercel already has counts against it isn't documented. A 429 is retried up to 3 times (after 15, 30 and 45 seconds), and then the publish fails with `sitePublishStartFailed`. Pro builds run on demand, up to 500 at once, and are billed by CPU minute (https://vercel.com/docs/builds/managing-builds).
+- **Phase 7 builds on** `publishedSiteCredentials(projectId)` in `lib/publish/site/env.ts`. It returns `{}` today, and its values ship as sensitive variables. Credential names are refused when they aren't `[A-Z_][A-Z0-9_]*`, start with `NEXT_PUBLIC_`, or collide with a sourced or preview-only name. **Carry to Phase 7:** also refuse `NODE_ENV`, `VERCEL_*` and the other platform names.
+- **Deferred to Phase 8 (hardening).**
+  - A delayed Jobs self-check, so a died delivery recovers without a viewer.
+  - Files deleted from the store can linger in a long-lived VM (sync writes but never deletes), and the gate's `next build` would still see them. The upload ships stored files only.
+  - Teardown racing an in-flight `ensureProject` can leave an empty `site-<id>` project behind.
+  - `counted()`'s `finally` can mask the original error if taking the count back throws.
+  - The 30-minute stale bound is close to the worst healthy run (a slow VM start plus three gate retries plus a long Vercel build), so a rare slow publish could be failed.
+  - Also noted: a Vercel deployment that stays `building` forever has no bound of its own, and uploads could skip the files Vercel already has, which would ease the daily upload cap.
+- **Owner decision pending: the Next.js security upgrade.** The installed Next 16.4.3 reports a known vulnerability and recommends `next upgrade --agent=security`. Until then, `npm run build` stops on that notice every other run, and the retry passes. It wasn't upgraded in this phase.
+- **Not built yet.** Custom domains (the `custom_domain` columns, the reconcile and the downgrade republish already allow for them), the redirects from an old `SITES_DOMAIN`, and file uploads on websites.
+
+### Cookie audit (Step 4)
+
+What the code sets in production. The "Recorded" column is for the owner's audit after email and Google sign-in (devtools → Application → Cookies, on AppxPrompt's host and on `AUTH_URL`'s host). It hasn't been run yet.
+
+| Cookie | Set by | Domain | Path | Secure | HttpOnly | SameSite | Lifetime | Recorded |
+|---|---|---|---|---|---|---|---|---|
+| `__Host-appxprompt_session` | sign-in, sign-up, Google sign-in (`lib/session.ts`) | none (host-only) | `/` | yes | yes | Lax | 7 days | not yet |
+| `appxprompt_session` (legacy) | earlier versions; only read until `SESSION_COOKIE_LEGACY_UNTIL`, and deleted at the next session check | none | `/` | yes | yes | Lax | until deleted | not yet |
+| `__Host-appxprompt_oauth_state` | Google sign-in start | none | `/` | yes | yes | Lax | 10 minutes | not yet |
+| `__Host-appxprompt_service_oauth_state` | a service's OAuth start | none | `/` | yes | yes | Lax | 30 minutes | not yet |
+| `__Host-appxprompt_github_state` | GitHub connect | none | `/` | yes | yes | Lax | 30 minutes | not yet |
+| `__Host-appxprompt_cloudhike_state` | CloudHike connect | none | `/` | yes | yes | Lax | 30 minutes | not yet |
+| `__Host-appxprompt-locale` | the EN / ع toggle, from the browser | none | `/` | yes | no | Lax | 1 year | not yet |
+| `appxprompt-locale` (unprefixed) | the toggle on plain http; on https the toggle expires it. Read only when there's no `__Host-` locale cookie | none | `/` | no | no | Lax | 1 year | not yet |
+| `sidebar_state` | `components/ui/sidebar.tsx`, from the browser | none | `/` | no | no | browser default (Lax) | 7 days | not yet |
+| whatever `AUTH_URL`'s host sets during Google sign-in | CloudHike Auth | to record | | | | | | not yet |
+
+- **Expected:** every AppxPrompt cookie is `__Host-…` except `sidebar_state`, a UI preference the server never reads, so a planted value only opens or closes the sidebar.
+- **The unprefixed locale cookie** is the one a sibling site can plant (with `Domain=appxprompt.com`). It only switches the interface language, and only for someone with no `__Host-` locale cookie yet.
+- A published site's own `__Host-appx_owner` lives on the site's host, not AppxPrompt's, and is host-only too.
+
+### Owner checklist
+
+None of this has run yet: it needs the sites team, a public https `NEXT_PUBLIC_APP_URL`, migrations 0024 to 0026 applied, and `SESSION_COOKIE_LEGACY_UNTIL` passed. Do the README's "Hosting customer websites" steps 1–3 first.
+
+- [ ] **Step 2: Run the setup** against the real sites team: `node --env-file=.env scripts/setup-sites-domain.mjs --dry-run`, then the same without `--dry-run`. Create the TXT record if it prints one, and run it again until it finishes.
+  - Expected: it prints `check: appx-setup-check-….<SITES_DOMAIN> attached with verified: true, no challenge`, then `SITES_HOLDING_PROJECT=prj_…`.
+  - **If it says a subdomain needed its own verification, stop and report.** The publish flow assumes a site's host attaches with no challenge.
+  - Set the four `SITES_*` variables and `SITE_ADMIN_USERS`, and deploy. Check that an unclaimed name, such as `https://nothing-here-x7k2.<SITES_DOMAIN>`, shows the holding page.
+- [ ] **Step 3: Check end to end** with `WEB_PROJECTS=1`, a Free account and a built sample website:
+  - [ ] 1. Publish. The dialog walks through the four steps, and the address serves the site with the badge in the bottom-end corner. In the page source and response headers there's no `data-af-source` and no inspector, and `/appx-enter` returns 404. `curl -I https://site-<projectId>.vercel.app` doesn't answer 200 with the site.
+  - [ ] 2. In the Vercel dashboard, the project's sensitive variables (`APPX_OWNER_SECRET`, `APPXPROMPT_SERVER_KEY`) show no values.
+  - [ ] 3. Break a page by chat (for example with a type error) and publish. The status is failed, with plain text and the output, and the old version is still online. Fix it sends the output to the chat, the agent fixes it, and publishing again succeeds.
+  - [ ] 4. Change the address. Within a few minutes the new one works, and the old one shows "This site is unavailable". The old address may serve the new version for a moment first (see above).
+  - [ ] 5. As a Pro account, turn the badge off and publish: the badge is gone. Downgrade to Free and publish again: the badge is back. (The downgrade webhook should already have republished it with the badge on its own.)
+  - [ ] 6. Suspend with `curl -X POST -H "cookie: …" https://<app>/api/admin/sites/<id>/suspend -d '{"suspended":true}'`. The address shows "This site is unavailable" and Publish is refused. Unsuspend with `{"suspended":false}`, and the site is back.
+  - [ ] 7. Delete the project. The Vercel project is gone, and the address shows "This site is unavailable".
+  - [ ] 8. From the published site's console, `fetch("https://appxprompt.com/api/projects", { method: "POST", credentials: "include" })` gets 403, and `document.cookie = "__Host-appxprompt_session=x; domain=appxprompt.com; path=/; secure"` is ignored by the browser.
+  - [ ] 9. Mobile: publish a mobile project's Expo website. It's unchanged.
+- [ ] **Step 4: Audit cookies in production** after email sign-in and Google sign-in, on AppxPrompt's host and on `AUTH_URL`'s host, and fill in the table above.
+  - Expected: every AppxPrompt cookie is `__Host-…` except `sidebar_state`.
+  - **If `AUTH_URL`'s host is under `SITES_DOMAIN` and sets a cookie with a `Domain` attribute, stop and report.**
+- [x] **Step 5: Record Vercel's project limit** for the Pro sites team. Done from the docs above: no project cap on Pro.
+  - [ ] Confirm in the sites team's dashboard that it's on Pro, with on-demand concurrent builds and spend management on.
+
 ## Remaining
 
+- **Website publishing: the owner checklist and Phase 8 hardening.** See "Owner checklist" and "Deferred to Phase 8" under "Website publishing (phase 6)".
 - **Per-user daily sandbox cap and a platform-wide concurrency ceiling.** Today only the per-project caps above exist. Build these before opening server functions to many owners, and run the first production test as a normal user while watching sandbox usage in Vercel.
 - **Phase 4: AI agents inside generated apps** (Agent tab, instructions the owner edits and end users can't see). See `docs/superpowers/plans/2026-11-23-integrations-phase-4-agents.md`.
 - **Phase 5: publishing to the owner's own EAS Hosting**, so published apps call their own servers with the owner's keys. Published apps don't run server functions until then. See `docs/superpowers/plans/2026-11-23-integrations-phase-5-publishing.md`.
