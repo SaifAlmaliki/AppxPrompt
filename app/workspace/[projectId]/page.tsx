@@ -74,6 +74,8 @@ export default async function WorkspacePage({
     // The Code tab's files: a viewer never gets the server code, and never the agent stream, so this is all they see.
     const files = siteFilesForRole(await listSiteFiles(project.id), role)
     const codeByPath = new Map(files.map((file) => [file.path, file.content]))
+    // It's the owner's account that the backend runs on, whoever is looking.
+    const backend = await getBackendStatus(project.id, project.userId, await serverT("errors"))
     return (
       <div className="relative flex h-dvh flex-col overflow-hidden bg-background">
         <SiteWorkspace
@@ -90,6 +92,10 @@ export default async function WorkspacePage({
           imageTools={isImageKitEnabled()}
           imageHosts={siteImageHosts()}
           readOnly={role !== "owner"}
+          backend={backend}
+          backendConnectResult={
+            BACKEND_CONNECT_RESULTS.includes(connectResult as BackendConnectResult) ? (connectResult as BackendConnectResult) : null
+          }
         />
       </div>
     )

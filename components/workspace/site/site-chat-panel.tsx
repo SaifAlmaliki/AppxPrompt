@@ -8,6 +8,7 @@ import { useActivityText } from "@/hooks/use-activity-text"
 import type { useSiteAgent } from "@/hooks/use-site-agent"
 import { useSiteElementLabel, useSiteSentElementLabel, type SiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { findLeakedToolCall } from "@/lib/agent/leaked-tool-call"
+import { isBackendConnected } from "@/lib/backend-protocol"
 import { chatPieces, numberReply } from "@/lib/interview-choices"
 import { MAX_PROMPT_LENGTH } from "@/lib/projects"
 import { redactKeys } from "@/lib/services/key-patterns"
@@ -15,6 +16,7 @@ import type { ProjectPage, SiteChatMessage } from "@/lib/site-protocol"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import { BackendCard } from "@/components/workspace/backend-card"
 import { ActivityLine, AgentAvatar, MessageText, Reasoning, UserMessage } from "@/components/workspace/chat-panel"
 import type { PlanCardState } from "@/components/workspace/plan-card"
 import { PagePlanCard } from "@/components/workspace/site/page-plan-card"
@@ -32,6 +34,7 @@ export function SiteChatPanel({
   readOnly,
   onOpenPage,
   onOpenFile,
+  onOpenBackend,
 }: {
   agent: SiteAgent
   /** Sends the composer's message, with the element picked in the preview when it's attached. */
@@ -40,6 +43,7 @@ export function SiteChatPanel({
   readOnly: boolean
   onOpenPage: (page: ProjectPage) => void
   onOpenFile: (path: string) => void
+  onOpenBackend: () => void
 }) {
   const t = useTranslations("chat")
   const tSite = useTranslations("workspace.site")
@@ -189,6 +193,12 @@ export function SiteChatPanel({
                   <ActivityLine label={activity ? activityText(activity) : t("activity")} />
                 )}
               </div>
+            </li>
+          )}
+
+          {!readOnly && agent.plan?.backendNeeded && !isBackendConnected(agent.backend) && (
+            <li>
+              <BackendCard appName={agent.plan.siteName} onOpen={onOpenBackend} />
             </li>
           )}
 

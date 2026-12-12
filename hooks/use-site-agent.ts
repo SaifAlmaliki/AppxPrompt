@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl"
 import { readEvents } from "@/hooks/use-project-agent"
 import { messageWithElement, type AgentEvent, type AgentRequest } from "@/lib/agent-protocol"
 import { isUpgradeReason } from "@/lib/plans"
-import { siteAgentReducer, type SiteAgentState } from "@/lib/site-agent-state"
+import { backendChangeOf, siteAgentReducer, type SiteAgentState } from "@/lib/site-agent-state"
 import { useUpgradeDialog } from "@/components/billing/upgrade-dialog"
 
 const MAX_RECONNECTS = 5
@@ -18,15 +18,19 @@ const MAX_RECONNECTS = 5
  */
 export function useSiteAgent(
   projectId: string,
-  initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages" | "title" | "files">,
+  initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages" | "title" | "files" | "backend">,
   readOnly: boolean
 ): SiteAgentState & {
   send(request: AgentRequest): Promise<boolean>
   /** Applies an event the workspace made itself, such as the files a hand edit saved, as if the agent sent it. */
   apply(event: AgentEvent): void
+  /** Connects this site to the account the person already connected, or disconnects it. */
+  changeBackend(method: "POST" | "DELETE"): Promise<boolean>
+  clearBackendRequest(): void
 } {
   const [state, dispatch] = React.useReducer(siteAgentReducer, {
     ...initial,
+    backendRequest: null,
     busy: false,
     activity: null,
     streamingText: "",
@@ -111,5 +115,24 @@ export function useSiteAgent(
 
   const apply = React.useCallback((event: AgentEvent) => dispatch({ type: "event", event }), [])
 
-  return { ...state, send, apply }
+  const planRef = React.useRef(state.plan)
+  React.useEffect(() => {
+    planRef.current = state.plan
+  })
+  // As useProjectAgent's. A disconnect also rewrites the generated files, which its answer holds.
+  const changeBackend = React.useCallback(
+    async (method: "POST" | "DELETE") => {
+      const response = await fetch(`/api/projects/${projectId}/backend`, { method }).catch(() => null)
+      if (!response?.ok) return false
+      const change = backendChangeOf(method, planRef.current, await response.json().catch(() => null))
+      if (!change) return false
+      dispatch({ type: "backend-changed", ...change })
+      return true
+    },
+    [projectId]
+  )
+
+  const clearBackendRequest = React.useCallback(() => dispatch({ type: "backend-request-handled" }), [])
+
+  return { ...state, send, apply, changeBackend, clearBackendRequest }
 }

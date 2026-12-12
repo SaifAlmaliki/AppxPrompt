@@ -173,7 +173,7 @@ export function WorkspaceHeader({
   )
 }
 
-function BackendButton({ backend, onClick }: { backend: BackendStatus; onClick: () => void }) {
+export function BackendButton({ backend, onClick }: { backend: BackendStatus; onClick: () => void }) {
   const t = useTranslations("workspace.header.backend")
   if (backend.state === "provisioning") {
     return (

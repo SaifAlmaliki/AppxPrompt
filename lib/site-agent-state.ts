@@ -1,6 +1,7 @@
 // What a website project's workspace knows of its agent, kept from the streamed events. Client-safe.
 
 import { activityOf, type Activity, type AgentEvent, type ChatMessage } from "@/lib/agent-protocol"
+import type { BackendStatus } from "@/lib/backend-protocol"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
 import { isSitePlan, type ProjectPage, type SiteChatMessage, type SitePlan, type SiteWritingFile } from "@/lib/site-protocol"
@@ -12,6 +13,9 @@ export type SiteAgentState = {
   pages: ProjectPage[]
   /** The project's name, which the planner may give it. */
   title: string
+  backend: BackendStatus
+  /** Why the agent wants the Connect Backend dialog open, until it has opened. */
+  backendRequest: string | null
   /** True while a request to the agent is open. */
   busy: boolean
   /** What the agent is doing right now. */
@@ -34,6 +38,34 @@ export type SiteAgentAction =
   | { type: "event"; event: AgentEvent }
   | { type: "fail"; message: string; removeId?: string }
   | { type: "end" }
+  | ({ type: "backend-changed" } & BackendChange)
+  | { type: "backend-request-handled" }
+
+/** What linking or disconnecting the backend changed: its status, the plan, and the generated files rewritten for it. */
+export type BackendChange = { backend: BackendStatus; plan: SitePlan | null; files: SiteFile[] }
+
+const isSiteFile = (value: unknown): value is SiteFile =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as SiteFile).path === "string" &&
+  typeof (value as SiteFile).content === "string"
+
+/**
+ * What the backend route's answer to a link or a disconnect changes. A link changes neither the plan nor the files:
+ * the agent sets the backend up after it, and sends those itself. A disconnect takes the backend out of the plan, as
+ * the route does, and a website's answer holds the generated files it rewrote. Null for an answer that isn't a status.
+ */
+export function backendChangeOf(method: "POST" | "DELETE", plan: SitePlan | null, answer: unknown): BackendChange | null {
+  if (typeof answer !== "object" || answer === null || typeof (answer as BackendStatus).state !== "string") return null
+  const { files, ...backend } = answer as BackendStatus & { files?: unknown }
+  if (method === "POST") return { backend, plan, files: [] }
+  let next = plan
+  if (plan) {
+    const { backend: _backend, ...rest } = plan
+    next = rest
+  }
+  return { backend, plan: next, files: Array.isArray(files) ? files.filter(isSiteFile) : [] }
+}
 
 export function siteAgentReducer(state: SiteAgentState, action: SiteAgentAction): SiteAgentState {
   switch (action.type) {
@@ -61,6 +93,10 @@ export function siteAgentReducer(state: SiteAgentState, action: SiteAgentAction)
       return { ...state, busy: false, activity: null, writing: null }
     case "event":
       return applyEvent(state, action.event)
+    case "backend-changed":
+      return { ...withFiles(state, action.files, []), backend: action.backend, plan: action.plan }
+    case "backend-request-handled":
+      return { ...state, backendRequest: null }
   }
 }
 
@@ -149,6 +185,10 @@ function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
       return { ...state, status: event.status, writing: null, lastWritten: storedLastWritten(state) }
     case "project-title":
       return { ...state, title: event.title }
+    case "backend":
+      return { ...state, backend: event.backend }
+    case "backend-request":
+      return { ...state, backendRequest: event.reason }
     case "pages":
       return { ...state, pages: event.pages }
     case "page":

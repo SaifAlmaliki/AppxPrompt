@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { CircleDashedIcon, LayoutGridIcon, MaximizeIcon, MinusIcon, PlusIcon, XIcon } from "lucide-react"
 
 import { useActivityText } from "@/hooks/use-activity-text"
+import { useSiteBackendSync } from "@/hooks/use-site-backend-sync"
 import { useSiteThemeFrame } from "@/hooks/use-site-theme"
 import type { Activity } from "@/lib/agent-protocol"
 import {
@@ -57,11 +58,14 @@ export function SiteCanvas({
   onOpenPage,
   themeFrames,
   themeSwitcher,
+  syncing = false,
 }: {
   plan: SitePlan | null
   pages: ProjectPage[]
   /** The running preview's address, or null for a viewer or while it isn't running. */
   previewUrl: string | null
+  /** Whether each live frame loads its data again every few seconds, as the Preview tab's does while building. */
+  syncing?: boolean
   /** The agent's current activity, shown while there's nothing to draw yet. */
   activity: Activity | null
   onOpenPage: (page: Pick<ProjectPage, "path">) => void
@@ -255,6 +259,7 @@ export function SiteCanvas({
                 labelSpace={grid.labelSpace}
                 siteDir={siteDir}
                 themeFrames={themeFrames ?? null}
+                syncing={syncing}
                 onOpen={open}
                 onReveal={reveal}
                 onSettled={settle}
@@ -302,6 +307,7 @@ function sameFrameProps(a: React.ComponentProps<typeof PageFrameView>, b: React.
     a.labelSpace === b.labelSpace &&
     a.siteDir === b.siteDir &&
     a.themeFrames === b.themeFrames &&
+    a.syncing === b.syncing &&
     a.onOpen === b.onOpen &&
     a.onReveal === b.onReveal &&
     a.onSettled === b.onSettled &&
@@ -319,6 +325,7 @@ function PageFrameView({
   labelSpace,
   siteDir,
   themeFrames,
+  syncing,
   onOpen,
   onReveal,
   onSettled,
@@ -334,6 +341,7 @@ function PageFrameView({
   /** The site's own direction, which its page is drawn in. */
   siteDir: "rtl" | "ltr"
   themeFrames: SiteThemeFrames | null
+  syncing: boolean
   onOpen: (frame: CanvasFrame, event: React.MouseEvent) => void
   onReveal: (frame: CanvasFrame) => void
   onSettled: (key: string) => void
@@ -347,6 +355,13 @@ function PageFrameView({
   const iframeRef = React.useRef<HTMLIFrameElement>(null)
   // Its page runs the same inspector as the Preview tab's, so it takes the owner's instant theme too.
   useSiteThemeFrame(themeFrames, iframeRef, live ? frame.src : null)
+  // And the same backend, so its data follows the build as the Preview tab's does.
+  const [iframeElement, setIframeElement] = React.useState<HTMLIFrameElement | null>(null)
+  const attachIframe = React.useCallback((element: HTMLIFrameElement | null) => {
+    iframeRef.current = element
+    setIframeElement(element)
+  }, [])
+  useSiteBackendSync(iframeElement, live && frame.src ? new URL(frame.src).origin : null, syncing)
   // Labels, marks, outlines and corners keep their size on screen at any zoom.
   const unscale = 1 / zoom
   // The name keeps its screen size, but never outgrows the space its row keeps for it when zoomed out.
@@ -404,7 +419,7 @@ function PageFrameView({
           {live && (
             // Seen, never used: no pointer, no focus, nothing read out. The frame's button opens the page.
             <iframe
-              ref={iframeRef}
+              ref={attachIframe}
               src={frame.src!}
               title={t("frameTitle", { name: frame.name })}
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups"

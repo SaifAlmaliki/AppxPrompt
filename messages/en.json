@@ -857,6 +857,9 @@
         "activity": "Activity"
       },
       "comingSoon": "Coming soon for websites",
+      "openAdmin": "Open admin",
+      "openAdminFailed": "We couldn't open the admin. Try again.",
+      "openAdminNeedsPreview": "Start the preview to open the admin.",
       "canvas": {
         "empty": "Your pages appear here once there's a plan.",
         "viewport": "Website pages canvas. Drag to pan, Ctrl or Command and scroll to zoom.",

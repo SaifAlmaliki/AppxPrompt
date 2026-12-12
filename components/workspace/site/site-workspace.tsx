@@ -10,6 +10,7 @@ import { useSiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { useSitePreview } from "@/hooks/use-site-preview"
 import { useSiteTheme } from "@/hooks/use-site-theme"
 import { useAuth } from "@/lib/auth-client"
+import type { BackendConnectResult, BackendStatus } from "@/lib/backend-protocol"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
 import { selectCodeFile } from "@/lib/site-code-follow"
@@ -19,12 +20,15 @@ import { cn } from "@/lib/utils"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ActivityPanel } from "@/components/workspace/activity-panel"
+import { BackendDialog } from "@/components/workspace/backend-dialog"
+import { OpenAdminButton } from "@/components/workspace/site/open-admin-button"
 import { SiteCanvas } from "@/components/workspace/site/site-canvas"
 import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
 import { SiteCodeView } from "@/components/workspace/site/site-code-view"
 import { SitePreview } from "@/components/workspace/site/site-preview"
 import { SiteThemeSwitcher } from "@/components/workspace/site/site-theme-switcher"
 import { SiteWorkspaceHeader } from "@/components/workspace/site/site-workspace-header"
+import { BackendButton } from "@/components/workspace/workspace-header"
 
 // The editor brings the class groups and the whole section library, so it loads the first time Edit is on.
 const SiteElementEditor = dynamic(() => import("@/components/workspace/site/site-element-editor"), { ssr: false })
@@ -56,9 +60,14 @@ export function SiteWorkspace({
   imageTools,
   imageHosts,
   readOnly,
+  backend,
+  backendConnectResult,
 }: {
   project: { id: string; title: string; status: ProjectStatus; plan: SitePlan | null }
   credits: number
+  backend: BackendStatus
+  /** How the browser's trip to CloudHike went, when it has just come back. */
+  backendConnectResult: BackendConnectResult | null
   /** Whether ImageKit is set up, so an image can be made with the AI or uploaded rather than only given an address. */
   imageTools: boolean
   /** The hosts the site can show images from (lib/site-hosts.json's `images`), so an address typed in is checked. */
@@ -74,7 +83,7 @@ export function SiteWorkspace({
   const tSite = useTranslations("workspace.site")
   const agent = useSiteAgent(
     project.id,
-    { messages, status: project.status, plan: project.plan, pages, title: project.title, files },
+    { messages, status: project.status, plan: project.plan, pages, title: project.title, files, backend },
     readOnly
   )
   // The only call: the preview tab, the canvas and the build share one status and one VM.
@@ -90,6 +99,37 @@ export function SiteWorkspace({
   React.useEffect(() => {
     void refreshAccount()
   }, [agent.busy, agent.status, refreshAccount])
+
+  // The Connect Backend dialog, as the mobile workspace has it. Only the owner gets one.
+  const [backendDialogOpen, setBackendDialogOpen] = React.useState(!readOnly && backendConnectResult !== null)
+  const [connectNotice, setConnectNotice] = React.useState(backendConnectResult)
+  const [backendReason, setBackendReason] = React.useState<string | null>(null)
+
+  // The agent asked for the backend: open the dialog once, with its reason.
+  const { backendRequest, clearBackendRequest } = agent
+  React.useEffect(() => {
+    if (backendRequest === null) return
+    if (!readOnly) {
+      setBackendReason(backendRequest)
+      setBackendDialogOpen(true)
+    }
+    clearBackendRequest()
+  }, [backendRequest, readOnly, clearBackendRequest])
+
+  /** A built site gets its backend now. One still being built gets it when the build finishes. */
+  const { send, status: buildStatus } = agent
+  const setUpBackendIfBuilt = React.useCallback(() => {
+    if (buildStatus === "ready") void send({ action: "message", content: t("setUpBackendMessage") })
+  }, [buildStatus, send, t])
+
+  // Only once per trip to CloudHike: reloading the page mustn't set up or ask again.
+  const handledConnect = React.useRef(false)
+  React.useEffect(() => {
+    if (!backendConnectResult || handledConnect.current) return
+    handledConnect.current = true
+    window.history.replaceState(null, "", window.location.pathname)
+    if (backendConnectResult === "connected" && !readOnly) setUpBackendIfBuilt()
+  }, [backendConnectResult, readOnly, setUpBackendIfBuilt])
 
   const [path, setPath] = React.useState("/")
   const [rightTab, setRightTab] = React.useState<RightTab>("preview")
@@ -123,6 +163,7 @@ export function SiteWorkspace({
     [agentStatus, writing, isDesktop]
   )
 
+  const openBackend = React.useCallback(() => setBackendDialogOpen(true), [])
   const header = (
     <SiteWorkspaceHeader
       projectId={project.id}
@@ -130,9 +171,41 @@ export function SiteWorkspace({
       status={agent.status}
       credits={user?.credits ?? credits}
       readOnly={readOnly}
+      actions={readOnly ? {} : { backend: <BackendButton backend={agent.backend} onClick={openBackend} /> }}
     />
   )
-  const chat = <SiteChatPanel agent={agent} editor={editor} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} />
+  const backendDialog = !readOnly && (
+    <BackendDialog
+      projectId={project.id}
+      open={backendDialogOpen}
+      onOpenChange={(open) => {
+        setBackendDialogOpen(open)
+        if (!open) {
+          setConnectNotice(null)
+          setBackendReason(null)
+        }
+      }}
+      backend={agent.backend}
+      connectResult={connectNotice}
+      reason={backendReason}
+      onLink={async () => {
+        const linked = await agent.changeBackend("POST")
+        if (linked) setUpBackendIfBuilt()
+        return linked
+      }}
+      onDisconnect={async () => {
+        const disconnected = await agent.changeBackend("DELETE")
+        // The disconnect stopped the VM, as it held the old server key: ask for a new one now, not at the next poll.
+        if (disconnected) preview.reload()
+        return disconnected
+      }}
+    />
+  )
+  const chat = (
+    <SiteChatPanel agent={agent} editor={editor} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} onOpenBackend={openBackend} />
+  )
+  const syncing = agent.status === "building"
+  const hasOwnerPage = Boolean(agent.plan?.pages.some((page) => page.access === "owner"))
   // The status is null on the server, so `window` is only read in the browser. A viewer has none, and nor does a
   // site whose shell isn't written yet, so both see wireframes.
   const previewUrl = !readOnly && shellBuilt && preview.status ? framedPreviewUrl(preview.status, window.location.origin) : null
@@ -149,6 +222,7 @@ export function SiteWorkspace({
       onOpenPage={openPage}
       themeFrames={theme.frames}
       themeSwitcher={themeSwitcher}
+      syncing={syncing}
     />
   )
   const right = (
@@ -157,7 +231,7 @@ export function SiteWorkspace({
       onValueChange={(value) => setRightTab(value as RightTab)}
       className="@container flex h-full min-h-0 gap-0 bg-white"
     >
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
+      <div className="relative flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
         <TabsList className="h-8 rounded-full bg-muted/70 p-0.5">
           <TabsTrigger value="preview" className="rounded-full px-3 data-active:text-violet-700">
             <GlobeIcon />
@@ -174,6 +248,7 @@ export function SiteWorkspace({
             </TabsTrigger>
           )}
         </TabsList>
+        {!readOnly && hasOwnerPage && <OpenAdminButton projectId={project.id} running={previewUrl !== null} />}
       </div>
 
       {/* Stays mounted, so switching tabs never reloads the site. */}
@@ -199,7 +274,7 @@ export function SiteWorkspace({
           </div>
         ) : (
           <>
-            <SitePreview preview={preview} title={agent.title} path={path} editor={editor} themeFrames={theme.frames} />
+            <SitePreview preview={preview} title={agent.title} path={path} editor={editor} themeFrames={theme.frames} syncing={syncing} />
             {editor.editing && (
               <SiteElementEditor editor={editor} plan={agent.plan} onStartPreview={preview.retry} onReloadPreview={preview.reload} />
             )}
@@ -221,6 +296,7 @@ export function SiteWorkspace({
     return (
       <>
         {header}
+        {backendDialog}
         <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
           <ResizablePanel id="chat" defaultSize="24%" minSize={280} maxSize="40%">
             {chat}
@@ -241,6 +317,7 @@ export function SiteWorkspace({
   return (
     <>
       {header}
+      {backendDialog}
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1">
           {mobileView === "chat" && chat}

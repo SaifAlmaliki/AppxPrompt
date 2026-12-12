@@ -5,6 +5,7 @@ import { useFormatter, useTranslations } from "next-intl"
 import { CloudOffIcon, GlobeIcon, HourglassIcon, LockIcon, MoonIcon, RotateCwIcon, SquarePenIcon } from "lucide-react"
 
 import { useBrowserTimeZone } from "@/hooks/use-browser-time-zone"
+import { useSiteBackendSync } from "@/hooks/use-site-backend-sync"
 import { useSiteElementLabel, type SiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { useSiteInspector } from "@/hooks/use-site-inspector"
 import { useSiteThemeFrame } from "@/hooks/use-site-theme"
@@ -50,6 +51,7 @@ export function SitePreview({
   path,
   editor,
   themeFrames,
+  syncing,
 }: {
   preview: ReturnType<typeof useSitePreview>
   title: string
@@ -58,6 +60,8 @@ export function SitePreview({
   editor?: SiteInlineEditor
   /** The owner's instant theme, which the frame is put on. */
   themeFrames?: SiteThemeFrames | null
+  /** Whether the site loads its data again every few seconds, for what the build changes while it's seen. */
+  syncing: boolean
 }) {
   const t = useTranslations("workspace.site")
   const elementLabel = useSiteElementLabel()
@@ -83,6 +87,13 @@ export function SitePreview({
 
   const owner = editor && !editor.readOnly ? editor : null
   const frameRef = React.useRef<HTMLIFrameElement>(null)
+  // The element too, so the backend's sync follows it as it comes and goes.
+  const [frameElement, setFrameElement] = React.useState<HTMLIFrameElement | null>(null)
+  const attachFrame = React.useCallback((element: HTMLIFrameElement | null) => {
+    frameRef.current = element
+    setFrameElement(element)
+  }, [])
+  useSiteBackendSync(owner ? frameElement : null, framed ? new URL(framed).origin : null, syncing)
   const [readyCount, setReadyCount] = React.useState(0)
   const inspector = useSiteInspector(frameRef, owner ? url : null, {
     onReady: () => {
@@ -175,7 +186,7 @@ export function SitePreview({
           <>
             {url && size && (
               <ScaledFrame
-                ref={frameRef}
+                ref={attachFrame}
                 url={url}
                 device={device}
                 size={size}

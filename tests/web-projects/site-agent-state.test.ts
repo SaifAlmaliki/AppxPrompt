@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest"
 
 import type { AgentEvent } from "@/lib/agent-protocol"
-import { siteAgentReducer, type SiteAgentState } from "@/lib/site-agent-state"
+import type { BackendStatus } from "@/lib/backend-protocol"
+import { backendChangeOf, siteAgentReducer, type SiteAgentState } from "@/lib/site-agent-state"
 import { siteComponentStreamId, type ProjectPage } from "@/lib/site-protocol"
 import { sitePlanFixture } from "../agent/web/fixtures"
 
 const plan = sitePlanFixture()
+
+const DISCONNECTED: BackendStatus = { available: true, accountConnected: true, state: "disconnected", services: [], dashboardUrl: null, error: null }
+const READY: BackendStatus = { ...DISCONNECTED, state: "ready", services: [{ type: "postgres", status: "ready" }] }
 
 const initial: SiteAgentState = {
   messages: [],
@@ -13,6 +17,8 @@ const initial: SiteAgentState = {
   plan: null,
   pages: [],
   title: "New website",
+  backend: DISCONNECTED,
+  backendRequest: null,
   busy: false,
   activity: null,
   streamingText: "",
@@ -99,6 +105,63 @@ describe("siteAgentReducer", () => {
     expect(failed).toMatchObject({ error: "Lost", messages: [] })
     expect(siteAgentReducer({ ...begun, streamingText: "a" }, { type: "reconnect" }).streamingText).toBe("")
     expect(siteAgentReducer(failed, { type: "end" })).toMatchObject({ busy: false, activity: null })
+  })
+})
+
+describe("siteAgentReducer, the backend", () => {
+  it("keeps the agent's request for the Connect Backend dialog until it's handled", () => {
+    const asked = siteAgentReducer(initial, event({ type: "backend-request", reason: "Bookings need saving." }))
+    expect(asked.backendRequest).toBe("Bookings need saving.")
+    expect(siteAgentReducer(asked, { type: "backend-request-handled" }).backendRequest).toBeNull()
+  })
+
+  it("follows the backend's status as the agent sets it up", () => {
+    expect(siteAgentReducer(initial, event({ type: "backend", backend: READY })).backend).toBe(READY)
+  })
+
+  it("takes a change's status, plan and rewritten files at once", () => {
+    const withFiles: SiteAgentState = { ...initial, plan, files: [{ path: "lib/backend/config.ts", content: "cloudhike" }, { path: "a.ts", content: "a" }] }
+    const changed = siteAgentReducer(withFiles, {
+      type: "backend-changed",
+      backend: DISCONNECTED,
+      plan: { ...plan, siteName: "Changed" },
+      files: [{ path: "lib/backend/config.ts", content: "local" }],
+    })
+    expect(changed.backend).toBe(DISCONNECTED)
+    expect(changed.plan?.siteName).toBe("Changed")
+    expect(changed.files).toEqual([{ path: "lib/backend/config.ts", content: "local" }, { path: "a.ts", content: "a" }])
+  })
+})
+
+describe("backendChangeOf", () => {
+  const backend = { apiPath: "/api/apps/p1", authUrl: null, authKey: null, services: [] as never[] }
+  const connected = { ...plan, backend }
+
+  it("a link keeps the plan and the files; the agent sets the backend up after", () => {
+    expect(backendChangeOf("POST", connected, READY)).toEqual({ backend: READY, plan: connected, files: [] })
+  })
+
+  it("a disconnect takes the backend out of the plan, and the files the route rewrote", () => {
+    const files = [{ path: "lib/backend/config.ts", content: "local" }]
+    const change = backendChangeOf("DELETE", connected, { ...DISCONNECTED, files })!
+    expect(change.backend).toEqual(DISCONNECTED)
+    expect(change.plan).not.toHaveProperty("backend")
+    expect(change.plan?.siteName).toBe(plan.siteName)
+    expect(change.files).toEqual(files)
+  })
+
+  it("keeps only well-formed files, and none when the answer has none", () => {
+    expect(backendChangeOf("DELETE", connected, DISCONNECTED)!.files).toEqual([])
+    expect(backendChangeOf("DELETE", connected, { ...DISCONNECTED, files: "x" })!.files).toEqual([])
+    expect(backendChangeOf("DELETE", connected, { ...DISCONNECTED, files: [{ path: "a.ts" }, { path: "b.ts", content: "b" }, null] })!.files).toEqual([
+      { path: "b.ts", content: "b" },
+    ])
+  })
+
+  it("is null for an answer that isn't a status, and keeps a plan that isn't there yet", () => {
+    expect(backendChangeOf("POST", connected, null)).toBeNull()
+    expect(backendChangeOf("POST", connected, { files: [] })).toBeNull()
+    expect(backendChangeOf("DELETE", null, DISCONNECTED)).toEqual({ backend: DISCONNECTED, plan: null, files: [] })
   })
 })
 
