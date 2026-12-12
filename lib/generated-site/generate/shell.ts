@@ -5,7 +5,7 @@
 import { SITE_UI_COPY } from "@/lib/generated-site/copy"
 import { DIRECTION_SHELL, normalizeSiteDesign, resolveSiteTheme, type SiteTheme } from "@/lib/generated-site/directions"
 import type { SiteFile } from "@/lib/generated-site/files"
-import { SITE_BACKEND_COPY } from "@/lib/generated-site/generate/backend"
+import { SITE_BACKEND_COPY, SITE_SIGN_IN_PATH } from "@/lib/generated-site/generate/backend"
 import {
   type PlannedPage,
   SITE_PAGE_PATH,
@@ -160,7 +160,7 @@ function siteHeader(shell: Shell): string {
     ...(cta >= 0
       ? [`cta={{ label: siteConfig.navigation.header[${cta}].label, href: siteConfig.navigation.header[${cta}].path }}`]
       : []),
-    ...(shell.signIn ? ['signIn={{ label: siteConfig.ui.signIn, href: "/sign-in" }}'] : []),
+    ...(shell.signIn ? [`signIn={{ label: siteConfig.ui.signIn, href: "${SITE_SIGN_IN_PATH}" }}`] : []),
     "variant={siteConfig.header.variant}",
     "themeToggle={siteConfig.themeToggle}",
     "labels={{\n          menu: siteConfig.ui.menu,\n          closeMenu: siteConfig.ui.closeMenu,\n          primaryNav: siteConfig.ui.primaryNav,\n          theme: siteConfig.ui.theme,\n        }}",

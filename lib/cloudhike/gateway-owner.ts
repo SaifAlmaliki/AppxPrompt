@@ -2,9 +2,9 @@
 // server routes may hold the server key and act as the caller they serve, or as the app.
 
 import { deviceOwner, type Owner } from "@/lib/cloudhike/gateway"
+import { SERVER_KEY_HEADER, SERVER_MODE_HEADER } from "@/lib/services/protocol"
 
-export const SERVER_KEY_HEADER = "x-appxprompt-server-key"
-export const SERVER_MODE_HEADER = "x-appxprompt-as"
+export { SERVER_KEY_HEADER, SERVER_MODE_HEADER }
 
 /** Reads and changes every record of every collection. Only a valid server key can become it. */
 export const APP_SERVER_OWNER: Owner = { id: "app:server", email: null, signedIn: false, all: true }

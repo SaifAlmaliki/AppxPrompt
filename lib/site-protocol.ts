@@ -104,6 +104,8 @@ export type SitePlan = {
   serverRoutes: SiteServerRoute[]
   pendingChanges?: SitePendingChanges
   backend?: SiteBackend
+  /** Set once the planner asked the owner to connect a backend, so the workspace keeps reminding them. */
+  backendNeeded?: boolean
   buildSteps?: SiteBuildSteps
   locale: SiteLocale
 }

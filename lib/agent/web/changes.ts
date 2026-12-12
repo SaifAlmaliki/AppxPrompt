@@ -4,6 +4,7 @@
 import { db } from "@/db"
 import { componentLabel, COMPONENT_NAME } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
+import { normalizePageAccess } from "@/lib/agent/web/page-access"
 import { rewritePreviousCode } from "@/lib/agent/web/pages-store"
 import { mergeSitePlan, normalizeSitePlan, siteComponentProblem, type SitePlanInput, sitePlanTitle } from "@/lib/agent/web/site-plan"
 import type { SiteFile } from "@/lib/generated-site/files"
@@ -166,7 +167,8 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
   // ---- Pages ----
   const removedIds = new Set(removePageIds)
   const removed = plan.pages.filter((page) => removedIds.has(page.id))
-  const edited = new Map(editPages.filter((page) => !removedIds.has(page.id)).map((page) => [page.id, page]))
+  // A page's kind and access are made to agree first, so an owner page moves into the admin group with its file.
+  const edited = new Map(editPages.filter((page) => !removedIds.has(page.id)).map((page) => [page.id, normalizePageAccess(page)]))
   const kept = plan.pages
     .filter((page) => !removedIds.has(page.id))
     .map((page): PlannedPage => {
@@ -196,7 +198,7 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
     for (let n = 2; usedIds.has(id); n++) id = `${base}-${n}`
     usedIds.add(id)
     idMap.set(page.id, id)
-    added.push({ ...page, id })
+    added.push(normalizePageAccess({ ...page, id }))
   }
   if (repeated.length > 0) {
     return `The site already has ${repeated.join(", ")}. Leave ${repeated.length === 1 ? "it" : "them"} out of addPages and only add what the person's latest message asks for. To change an existing page, use editPages.`
@@ -243,6 +245,7 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
       navigation: {
         header: navigation.header.flatMap(follow),
         footer: navigation.footer.flatMap(follow),
+        // normalizeSitePlan sets it from the pages: on exactly when one needs signing in to.
         signIn: false,
         // A stored plan's layouts came through normalizeSitePlan, and a new navigation's through the tool's schema.
         headerVariant: (navigation.headerVariant ?? null) as SitePlanInput["navigation"]["headerVariant"],

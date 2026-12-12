@@ -82,3 +82,7 @@ export const SYSTEM_SERVICE_SLUG = "appxprompt"
 
 /** The env var the app's server routes read the server key from. */
 export const SERVER_KEY_NAME = "APPXPROMPT_SERVER_KEY"
+
+/** The headers an app's server sends the gateway: its server key, and who it acts as. */
+export const SERVER_KEY_HEADER = "x-appxprompt-server-key"
+export const SERVER_MODE_HEADER = "x-appxprompt-as"

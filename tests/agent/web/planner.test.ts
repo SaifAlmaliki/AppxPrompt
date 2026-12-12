@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   stored: null as unknown,
   /** site_files, by path. */
   files: new Map<string, string>(),
+  backend: null as unknown,
+  webOn: true,
 }))
 
 type Step = { text: string } | { call: string; args: unknown }
@@ -134,6 +136,11 @@ vi.mock("@/lib/generated-site/store", () => ({
   ),
 }))
 vi.mock("@/lib/site-sandbox/runner", () => ({ getSiteRunner: () => ({ sync: mocks.sync }) }))
+vi.mock("@/lib/cloudhike/backend", () => ({
+  getBackendStatus: vi.fn(async () => mocks.backend),
+  setUpBackend: vi.fn(),
+}))
+vi.mock("@/lib/web-projects/flags", () => ({ webProjectsEnabled: () => mocks.webOn }))
 vi.mock("@/lib/agent/web/site-plan", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/agent/web/site-plan")>()
   return {
@@ -148,6 +155,8 @@ vi.mock("@/lib/agent/web/site-plan", async (importActual) => {
 import type { Project } from "@/db"
 import type { AgentEvent } from "@/lib/agent-protocol"
 import { ProjectRun } from "@/lib/agent/runs"
+import type { BackendStatus } from "@/lib/backend-protocol"
+import { getBackendStatus, setUpBackend } from "@/lib/cloudhike/backend"
 import { runWebPlannerTurn, webPlannerTools, type WebPlannerContext } from "@/lib/agent/web/planner"
 import { mergeSitePlan, sitePlanTitle, type SitePlanInput } from "@/lib/agent/web/site-plan"
 import { DESIGN_DIRECTIONS } from "@/lib/generated-site/directions"
@@ -210,12 +219,17 @@ function toolNamed(name: string) {
   return (webPlannerTools() as unknown as TestTool[]).find((t) => t.name === name)!
 }
 
+const DISCONNECTED: BackendStatus = { available: true, accountConnected: false, state: "disconnected", services: [], dashboardUrl: null, error: null }
+const CONNECTED: BackendStatus = { ...DISCONNECTED, accountConnected: true, state: "linked" }
+
 function context(extra: Partial<WebPlannerContext> = {}) {
   const run = { emit: vi.fn() }
   const ctx = {
     project: PROJECT,
     projectId: PROJECT_ID,
     run,
+    backend: DISCONNECTED,
+    backendRequested: false,
     pageRows: [],
     status: "planning",
     plan: null,
@@ -258,6 +272,10 @@ beforeEach(() => {
   mocks.sync.mockClear()
   vi.mocked(putSiteFiles).mockClear()
   vi.mocked(mergeSitePlan).mockClear()
+  vi.mocked(setUpBackend).mockReset()
+  vi.mocked(getBackendStatus).mockClear()
+  mocks.backend = DISCONNECTED
+  mocks.webOn = true
 })
 
 const names = (tools: { name: string }[]) => tools.map((t) => t.name)
@@ -267,13 +285,75 @@ describe("webPlannerTools", () => {
     expect(names(webPlannerTools() as never)).toEqual(["propose_plan", "confirm_plan", "update_app", "set_theme", "setup_backend", "request_backend"])
   })
 
-  it("answers that setup_backend and request_backend aren't available for websites yet", async () => {
-    for (const name of ["setup_backend", "request_backend"]) {
-      expect(await callTool(name, { request: "Add a blog" }, context().ctx)).toBe(
-        "This isn't available for websites yet. Tell the person it arrives in a coming update."
-      )
-    }
-    expect(mocks.saved).toEqual([])
+})
+
+describe("setup_backend and request_backend work for websites", () => {
+  const NOT_YET = "This isn't available for websites yet. Tell the person it arrives in a coming update."
+
+  it("setup_backend sets up the site's backend and keeps the plan it saved", async () => {
+    const built = proposed({ buildSteps: { foundation: true, shell: true } })
+    const connected = { ...built, backend: { apiPath: `/api/apps/${PROJECT_ID}`, authUrl: null, authKey: null, services: ["postgres" as const] } }
+    vi.mocked(setUpBackend).mockResolvedValueOnce({ ok: true, plan: connected, services: [{ type: "postgres", status: "ready" }] })
+    mocks.backend = { ...CONNECTED, state: "ready" }
+    const { ctx, emit } = context({ plan: built, status: "ready", builtPages: 3, backend: CONNECTED })
+    const answer = await callTool("setup_backend", {}, ctx)
+    expect(answer).not.toBe(NOT_YET)
+    expect(answer).toMatch(/^Done\./)
+    expect(answer).toContain("postgres")
+    expect(setUpBackend).toHaveBeenCalledWith(PROJECT, { emit: expect.any(Function) })
+    // Its events reach the chat.
+    vi.mocked(setUpBackend).mock.calls[0][1].emit({ type: "status", label: null })
+    expect(emit).toHaveBeenCalledWith({ type: "status", label: null })
+    expect(ctx.plan).toEqual(connected)
+    expect(ctx.backend).toEqual({ ...CONNECTED, state: "ready" })
+  })
+
+  it("setup_backend says why it failed", async () => {
+    vi.mocked(setUpBackend).mockResolvedValueOnce({ ok: false, message: "CloudHike is busy." })
+    const { ctx } = context({ plan: proposed(), status: "ready", builtPages: 3, backend: CONNECTED })
+    expect(await callTool("setup_backend", {}, ctx)).toBe("The backend wasn't set up: CloudHike is busy.")
+  })
+
+  it("setup_backend refuses while building, before any page is built, unconnected, or with websites off", async () => {
+    const answers = [
+      await callTool("setup_backend", {}, context({ plan: proposed(), status: "building", builtPages: 1, backend: CONNECTED }).ctx),
+      await callTool("setup_backend", {}, context({ plan: proposed(), status: "planning", builtPages: 0, backend: CONNECTED }).ctx),
+      await callTool("setup_backend", {}, context({ plan: proposed(), status: "ready", builtPages: 3 }).ctx),
+    ]
+    expect(answers[0]).toMatch(/being built/)
+    expect(answers[1]).toMatch(/No pages are built yet/)
+    expect(answers[2]).toMatch(/Call request_backend/)
+    mocks.webOn = false
+    expect(await callTool("setup_backend", {}, context({ plan: proposed(), status: "ready", builtPages: 3, backend: CONNECTED }).ctx)).toBe(NOT_YET)
+    expect(setUpBackend).not.toHaveBeenCalled()
+  })
+
+  it("request_backend marks the plan and opens the Connect Backend dialog", async () => {
+    const plan = proposed()
+    mocks.stored = plan
+    const { ctx, emit } = context({ plan, status: "ready", builtPages: 3 })
+    const answer = await callTool("request_backend", { reason: "Bookings need to reach the clinic." }, ctx)
+    expect(answer).not.toBe(NOT_YET)
+    expect(answer).toMatch(/Connect Backend dialog is open/)
+    expect(mergeSitePlan).toHaveBeenCalledWith(PROJECT_ID, { backendNeeded: true })
+    expect(ctx.plan?.backendNeeded).toBe(true)
+    expect(emit).toHaveBeenCalledWith({ type: "site-plan", plan: ctx.plan })
+    expect(emit).toHaveBeenCalledWith({ type: "backend-request", reason: "Bookings need to reach the clinic." })
+  })
+
+  it("request_backend before a plan carries over into the plan proposed after it", async () => {
+    const { ctx, emit } = context()
+    await callTool("request_backend", { reason: "Bookings." }, ctx)
+    expect(mergeSitePlan).not.toHaveBeenCalled()
+    expect(emit).toHaveBeenCalledWith({ type: "backend-request", reason: "Bookings." })
+    await callTool("propose_plan", planInput(), ctx)
+    expect(savedPlan().backendNeeded).toBe(true)
+  })
+
+  it("request_backend doesn't open the dialog when the backend is connected", async () => {
+    const { ctx, emit } = context({ plan: proposed(), backend: CONNECTED })
+    expect(await callTool("request_backend", { reason: "x" }, ctx)).toMatch(/already connected/)
+    expect(emit).not.toHaveBeenCalled()
   })
 })
 
@@ -309,14 +389,16 @@ describe("propose_plan", () => {
     expect(mocks.saved).toEqual([])
   })
 
-  it("passes a signed-in page's refusal back to the model", async () => {
+  it("needs a sign-in page for a signed-in page, and then shows the sign-in link", async () => {
     const input = planInput()
     input.pages.push(page("account", "/account", { kind: "app", access: "signed-in" }))
     const answer = await callTool("propose_plan", input, context().ctx)
-    expect(answer).toBe(
-      'Plan not saved: "/account": Visitor sign-in is coming in a later update, so make this page public or leave it out. Fix it and call propose_plan again.'
-    )
+    expect(answer).toMatch(/^Plan not saved: .*"\/sign-in".* Fix it and call propose_plan again\.$/)
     expect(mocks.saved).toEqual([])
+
+    input.pages.push(page("sign-in", "/sign-in", { kind: "app", access: "public" }))
+    expect(await callTool("propose_plan", input, context().ctx)).toMatch(/^Plan saved\./)
+    expect(savedPlan().navigation.signIn).toBe(true)
   })
 
   it("refuses before the interview is done", async () => {
@@ -555,6 +637,11 @@ describe("runWebPlannerTurn", () => {
     const message = mocks.saved.find((write) => write.op === "insert" && write.table === "messages")
     return { events, result, message, tools: mocks.calls.flatMap((call) => call.toolOutputs) }
   }
+
+  it("loads the backend's status, as the mobile planner does", async () => {
+    await turn([[[{ text: "Who comes to the clinic?" }]]], [{ role: "user", content: "a site for my clinic", plan: null }])
+    expect(getBackendStatus).toHaveBeenCalledWith(PROJECT_ID, PROJECT.userId)
+  })
 
   it("refuses a mobile project", async () => {
     await expect(runWebPlannerTurn(new ProjectRun(), { ...PROJECT, platform: "ios" }, [], { plan: "free", credits: 100 })).rejects.toThrow()

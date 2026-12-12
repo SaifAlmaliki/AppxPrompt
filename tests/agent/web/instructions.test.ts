@@ -142,14 +142,30 @@ describe("web planner instructions", () => {
     expect(text).toMatch(/null.{0,40}direction's own/)
   })
 
-  it("plans no sign-in or signed-in pages, since sites have no visitor accounts yet", () => {
-    expect(text).toMatch(/sign-in is coming/i)
-    expect(text).toMatch(/never plan a signed-in page/i)
-    expect(text).toContain("`signIn` false")
+  it("plans signed-in pages with a public sign-in page, now that visitors can sign in", () => {
+    expect(text).not.toMatch(/sign-in is coming/i)
+    expect(text).not.toMatch(/never plan a signed-in page/i)
+    expect(text).not.toContain("`signIn` false")
+    expect(text).toMatch(/"app", access "signed-in"/)
+    expect(text).toMatch(/"\/sign-in"/)
   })
 
-  it("is honest about what an admin page shows before owner sign-in", () => {
-    expect(text).toMatch(/Until owner sign-in arrives, it shows the sample records and what was sent from this browser/)
+  it("says the owner opens the admin with Open admin, and what it shows before the backend", () => {
+    expect(text).not.toMatch(/Until owner sign-in arrives/)
+    expect(text).toMatch(/Open admin/)
+    expect(text).toMatch(/every customer's records/)
+    expect(text).toMatch(/sample records and what was sent from this browser/)
+  })
+
+  it("tells the planner about the site's backend and its status", () => {
+    expect(text).toContain("# The site's backend")
+    expect(text).toContain("`request_backend`")
+    expect(text).toContain("`setup_backend`")
+    const connected = webPlannerInstructions(
+      state({ backend: { available: true, accountConnected: true, state: "ready", services: [{ type: "postgres", status: "ready" }], dashboardUrl: null, error: null } }),
+    )
+    expect(connected).toMatch(/- Backend: CloudHike, connected and running\. Services: postgres \(ready\)\./)
+    expect(text).toMatch(/- Backend: not connected/)
   })
 
   it("keeps contact details within what the plan keeps", () => {
@@ -167,10 +183,11 @@ describe("web planner instructions", () => {
     expect(text).toMatch(/never `shared`/)
   })
 
-  it("changes a built site by chat, and says only the backend is coming", () => {
+  it("changes a built site by chat, and says only uploads are coming", () => {
     const built = webPlannerInstructions(state({ status: "ready", plan: sitePlanFixture(), builtPages: 3 }))
     expect(built).toMatch(/Any change they ask for, make it/)
-    expect(built).toMatch(/Connecting a backend arrives in a coming update/)
+    expect(built).not.toMatch(/Connecting a backend arrives in a coming update/)
+    expect(built).toMatch(/# Not available for websites yet\n- File uploads/)
     expect(built).not.toMatch(/Ask exactly one question/)
   })
 

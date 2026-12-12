@@ -1184,6 +1184,15 @@ export { BackendError } from "./types";
 export type * from "./types";
 `
 
+/** The generated data client's entry point, which pages and components import as "@/lib/backend". */
+export const SITE_BACKEND_INDEX_FILE = "lib/backend/index.ts"
+
+/** The generated wrapper a signed-in page puts its content in. */
+export const SIGNED_IN_ONLY_FILE = "components/appx/signed-in-only.tsx"
+
+/** The site's sign-in page, which the header's sign-in link and SignedInOnly lead to. */
+export const SITE_SIGN_IN_PATH = "/sign-in"
+
 function signedInOnlyFile(copy: SiteBackendCopy): string {
   return `"use client";
 
@@ -1201,7 +1210,7 @@ const ACTION = ${JSON.stringify(copy.signInAction)};
 /** Shows its children to a signed-in visitor, and anyone else a link to sign in that comes back here. */
 export function SignedInOnly({
   children,
-  signInPath = "/sign-in",
+  signInPath = "${SITE_SIGN_IN_PATH}",
 }: {
   children: ReactNode;
   signInPath?: string;
@@ -1250,7 +1259,7 @@ export function siteBackendFiles(plan: SitePlan): SiteFile[] {
     { path: "lib/backend/provider.ts", content: providerFile(copy) },
     { path: "lib/backend/hooks.ts", content: HOOKS_FILE },
     { path: "lib/backend/list-state.ts", content: LIST_STATE_FILE },
-    { path: "lib/backend/index.ts", content: INDEX_FILE },
-    { path: "components/appx/signed-in-only.tsx", content: signedInOnlyFile(copy) },
+    { path: SITE_BACKEND_INDEX_FILE, content: INDEX_FILE },
+    { path: SIGNED_IN_ONLY_FILE, content: signedInOnlyFile(copy) },
   ]
 }

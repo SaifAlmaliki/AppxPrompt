@@ -17,8 +17,10 @@ import { siteChangeRequestOf, siteChangesSchema } from "@/lib/agent/web/change-s
 import { planSiteChanges, type SiteChanges } from "@/lib/agent/web/changes"
 import { webPlannerInstructions, type WebPlannerState } from "@/lib/agent/web/instructions"
 import { sitePageCostRows } from "@/lib/agent/web/pages-store"
-import { normalizeSitePlan, sitePlanSchema, sitePlanTitle } from "@/lib/agent/web/site-plan"
+import { mergeSitePlan, normalizeSitePlan, sitePlanSchema, sitePlanTitle } from "@/lib/agent/web/site-plan"
+import type { BackendStatus } from "@/lib/backend-protocol"
 import { pageLimitMessage } from "@/lib/billing/credits"
+import { getBackendStatus, setUpBackend } from "@/lib/cloudhike/backend"
 import { DESIGN_DIRECTIONS, DIRECTION_IDS } from "@/lib/generated-site/directions"
 import { readSiteFiles } from "@/lib/generated-site/store"
 import { saveSiteDesign } from "@/lib/generated-site/theme"
@@ -26,11 +28,15 @@ import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { buildCost, PLANS } from "@/lib/plans"
 import { isWebPlatform } from "@/lib/projects"
 import { isSitePlan, pageFilePath, siteComponentPath, type SitePlan } from "@/lib/site-protocol"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 export type WebPlannerContext = WebPlannerState & {
   project: Project
   projectId: string
   run: ProjectRun
+  backend: BackendStatus
+  /** Set once request_backend opened the dialog this turn, so a plan proposed after it keeps the reminder. */
+  backendRequested: boolean
   /** Each planned page with its code once it's built, for the credits check. */
   pageRows: { slug: string; code: string | null }[]
   /** The plan proposed during this turn, saved with the reply. */
@@ -96,6 +102,7 @@ const proposePlan = tool<typeof sitePlanSchema, WebPlannerContext>({
     }
     const plan = normalizeSitePlan(input, { maxPages: maxScreens, locale: ctx.locale })
     if (typeof plan === "string") return `Plan not saved: ${plan} Fix it and call propose_plan again.`
+    if (ctx.plan?.backendNeeded || ctx.backendRequested) plan.backendNeeded = true
 
     // A name the owner chose is theirs. Otherwise each plan names the project after its site.
     const named = ctx.project.titleByOwner ? null : sitePlanTitle(plan)
@@ -208,23 +215,62 @@ const updateApp = tool<typeof siteChangesSchema, WebPlannerContext>({
   },
 })
 
-const requestSchema = z.object({ request: z.string().describe("What the person asked for, in a sentence") })
+// As the mobile planner's: the agent only gets this tool, never CloudHike's own tools, which reach every project.
+const setupBackend = tool<z.ZodObject<Record<string, never>>, WebPlannerContext>({
+  name: "setup_backend",
+  description:
+    "Deploy the site's CloudHike backend and connect the site to it, so what visitors send is stored in the cloud and visitors can sign in. Adds only what the site's pages need. Waits until the services are running.",
+  parameters: z.object({}),
+  async execute(_input, runContext) {
+    const ctx = runContext!.context
+    if (outOfTime(ctx)) return OUT_OF_TIME
+    if (!webProjectsEnabled()) return WEB_NOT_YET
+    // The build writes the generated files too, so setting up now would race it. It sets the backend up when it finishes.
+    if (ctx.status === "building") return "The site is being built right now, and the backend is set up when that finishes."
+    if (ctx.builtPages === 0) return "No pages are built yet. The backend is set up on its own once the build finishes."
+    if (!ctx.backend.accountConnected || ctx.backend.state === "disconnected") {
+      return "CloudHike isn't connected. Call request_backend, which opens the Connect Backend dialog for them."
+    }
 
-function notYet(name: string, description: string) {
-  return tool<typeof requestSchema, WebPlannerContext>({
-    name,
-    description,
-    parameters: requestSchema,
-    async execute() {
-      return WEB_NOT_YET
-    },
-  })
-}
+    const result = await setUpBackend(ctx.project, { emit: (event) => ctx.run.emit(event) })
+    ctx.backend = await getBackendStatus(ctx.projectId, ctx.project.userId)
+    if (!result.ok) return `The backend wasn't set up: ${result.message}`
+    if (isSitePlan(result.plan)) {
+      ctx.plan = result.plan
+      if (ctx.proposedPlan) ctx.proposedPlan = result.plan
+    }
+    return `Done. The site now saves to CloudHike, and these are running: ${result.services.map((service) => service.type).join(", ")}. What visitors sent before, which stayed in their own browsers, isn't moved over.`
+  },
+})
 
-const setupBackend = notYet("setup_backend", "Deploy the site's backend.")
-const requestBackend = notYet("request_backend", "Open the Connect Backend dialog for the owner.")
+const requestBackendSchema = z.object({
+  reason: z.string().describe("One plain sentence the owner sees: what in their site needs the backend."),
+})
 
-/** The web planner's tools. Later phases replace the ones that answer WEB_NOT_YET: the backend's. */
+const requestBackend = tool<typeof requestBackendSchema, WebPlannerContext>({
+  name: "request_backend",
+  description:
+    "Open the Connect Backend dialog for the owner, because the site needs the backend (what visitors send, such as bookings or orders, or visitor sign-in). The workspace sets the backend up once they connect.",
+  parameters: requestBackendSchema,
+  async execute({ reason }, runContext) {
+    const ctx = runContext!.context
+    if (outOfTime(ctx)) return OUT_OF_TIME
+    if (ctx.backend.accountConnected && ctx.backend.state !== "disconnected") {
+      return "The backend is already connected. If the site is built, call setup_backend."
+    }
+    ctx.backendRequested = true
+    if (ctx.plan) {
+      ctx.plan = await mergeSitePlan(ctx.projectId, { backendNeeded: true })
+      // A plan proposed earlier this turn is saved with the reply, so its card keeps the reminder.
+      if (ctx.proposedPlan) ctx.proposedPlan = ctx.plan
+      ctx.run.emit({ type: "site-plan", plan: ctx.plan })
+    }
+    ctx.run.emit({ type: "backend-request", reason })
+    return "The Connect Backend dialog is open. Tell the owner in one sentence what it's for and that it takes a minute; they don't need to type anything after connecting."
+  },
+})
+
+/** The web planner's tools. */
 export function webPlannerTools(): Tool<WebPlannerContext>[] {
   return [proposePlan, confirmPlan, updateApp, setTheme, setupBackend, requestBackend]
 }
@@ -278,6 +324,8 @@ export async function runWebPlannerTurn(
   const locale = chatLocale(project)
   const context: WebPlannerContext = {
     project,
+    backend: await getBackendStatus(project.id, project.userId),
+    backendRequested: false,
     projectId: project.id,
     run: projectRun,
     pageRows,

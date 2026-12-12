@@ -80,9 +80,16 @@ describe("the web planner edits a built site", () => {
     expect(changing).toMatch(/rebuilds no page/)
   })
 
-  it("still refuses signed-in pages, saying visitor sign-in is coming", () => {
-    expect(changing).toMatch(/signed-in page/i)
-    expect(text).toMatch(/sign-in is coming/i)
+  it("adds a signed-in page with the sign-in page it needs", () => {
+    expect(changing).toMatch(/signed-in page[^\n]*"\/sign-in"/i)
+    expect(text).not.toMatch(/sign-in is coming/i)
+  })
+
+  it("sets up the backend of a built site", () => {
+    const backend = section(text, "The site's backend")
+    expect(backend).toContain("`setup_backend`")
+    expect(backend).toContain("`request_backend`")
+    expect(text).not.toMatch(/Connecting a backend arrives in a coming update/)
   })
 
   it("after update_app, says what's starting without claiming it's done", () => {

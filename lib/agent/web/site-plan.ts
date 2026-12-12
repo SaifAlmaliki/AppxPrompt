@@ -7,8 +7,10 @@ import { z } from "zod"
 import { db, projects } from "@/db"
 import { COMPONENT_NAME, type DataCollection } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
+import { normalizePageAccess } from "@/lib/agent/web/page-access"
 import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/generated-site/directions"
 import { isSafeSitePath } from "@/lib/generated-site/files"
+import { SITE_SIGN_IN_PATH } from "@/lib/generated-site/generate/backend"
 import { RESERVED_TYPE_NAMES } from "@/lib/generated-site/generate/data"
 import { GENERATED_SITE_PATHS } from "@/lib/generated-site/site-files"
 import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, type HeaderVariant } from "@/lib/generated-site/generate/shell"
@@ -30,10 +32,10 @@ import {
 } from "@/lib/site-protocol"
 
 /**
- * Whether a site's visitors can sign in. Until they can, a plan may not have signed-in pages. Phase 5 (data and
- * sign-in) flips this to true; `"signed-in"` stays in PAGE_ACCESS meanwhile so that's the only change it needs.
+ * Whether a site's visitors can sign in. While they can't, a plan may not have signed-in pages. A plan with one also
+ * has the public sign-in page at SITE_SIGN_IN_PATH, and its header then links there.
  */
-export const SITE_VISITOR_ACCOUNTS: boolean = false
+export const SITE_VISITOR_ACCOUNTS: boolean = true
 
 /** The refusal of a signed-in page while sites have no visitor accounts. */
 export const VISITOR_SIGN_IN_COMING = "Visitor sign-in is coming in a later update, so make this page public or leave it out."
@@ -107,7 +109,11 @@ export const sitePlanSchema = z.object({
     footer: z.array(navLinkSchema).describe(`The footer's links, at most ${MAX_FOOTER_LINKS}. Never an owner page.`),
     signIn: z
       .boolean()
-      .describe("Whether the header should show a sign-in link. Sites can't have accounts yet, so it's always saved as false."),
+      .describe(
+        SITE_VISITOR_ACCOUNTS
+          ? `Whether the header shows a sign-in link. It's saved as true exactly when the plan has a signed-in page, which then needs a public app page at "${SITE_SIGN_IN_PATH}".`
+          : "Whether the header should show a sign-in link. Sites can't have accounts yet, so it's always saved as false.",
+      ),
     headerVariant: z
       .enum(HEADER_VARIANTS)
       .nullable()
@@ -204,27 +210,39 @@ export function normalizeSitePlan(input: SitePlanInput, opts: { maxPages: number
   if (input.pages.length < 1 || input.pages.length > opts.maxPages) {
     return `The plan has ${input.pages.length} pages. Plan between 1 and ${opts.maxPages}.`
   }
-  for (const page of input.pages) {
+  const proposed = input.pages.map(normalizePageAccess)
+  for (const page of proposed) {
     const problem = pathProblem(page)
     if (problem) return problem
   }
-  const homes = input.pages.filter((page) => page.path === "/")
+  const homes = proposed.filter((page) => page.path === "/")
   if (homes.length !== 1) return `The plan needs exactly one page at "/", the home page; it has ${homes.length}.`
   if (homes[0].kind !== "marketing" || homes[0].access !== "public") {
     return `The home page at "/" must be a public marketing page.`
   }
   const paths = new Set<string>()
-  for (const page of input.pages) {
+  for (const page of proposed) {
     if (paths.has(page.path)) return `Two pages have the path "${page.path}". Give each page its own path.`
     paths.add(page.path)
   }
-  for (const page of input.pages) {
+  for (const page of proposed) {
     const problem = accessProblem(page)
     if (problem) return problem
   }
+  // The header's sign-in link and SignedInOnly both lead to the sign-in page.
+  const signIn = proposed.some((page) => page.access === "signed-in")
+  if (signIn) {
+    const signInPage = proposed.find((page) => page.path === SITE_SIGN_IN_PATH)
+    if (!signInPage) {
+      return `The plan has signed-in pages, so it needs a public app page at "${SITE_SIGN_IN_PATH}" where visitors sign in or create an account: the header's sign-in link and every signed-in page lead there. Add it.`
+    }
+    if (signInPage.kind !== "app" || signInPage.access !== "public") {
+      return `"${SITE_SIGN_IN_PATH}" is where visitors sign in, so it's an app page with public access.`
+    }
+  }
 
   const used = new Set<string>()
-  const pages: PlannedPage[] = input.pages.map((page) => {
+  const pages: PlannedPage[] = proposed.map((page) => {
     const base = slugify(page.id || page.name)
     let id = base
     for (let n = 2; used.has(id); n++) id = `${base}-${n}`
@@ -247,8 +265,8 @@ export function normalizeSitePlan(input: SitePlanInput, opts: { maxPages: number
   const footer = navLinks(input.navigation.footer, "footer", byPath, MAX_FOOTER_LINKS, "")
   if (typeof footer === "string") return footer
 
-  // There's no sign-in page until accounts arrive (Phase 5), so the header never links to one.
-  const navigation: SiteNavigation = { header, footer, signIn: false }
+  // The header links to the sign-in page exactly when a page needs signing in to, whatever the proposal says.
+  const navigation: SiteNavigation = { header, footer, signIn }
   if (headerVariant) navigation.headerVariant = headerVariant
   if (footerVariant) navigation.footerVariant = footerVariant
 

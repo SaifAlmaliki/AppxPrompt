@@ -523,6 +523,9 @@ export function useAdminCollection<T extends Document = Document>(name: string) 
 `
 }
 
+/** The hook admin pages read every record with, `useAdminCollection`. */
+export const ADMIN_HOOK_FILE = "lib/backend/admin.ts"
+
 /**
  * server/owner.ts and the owner route, app/api/appx/owner/route.ts, with the admin's owner-only data routes under
  * app/api/appx/admin/ and lib/backend/admin.ts, the hook admin pages read them with.
@@ -533,6 +536,6 @@ export function siteOwnerFiles(plan: SitePlan): SiteFile[] {
     { path: "app/api/appx/owner/route.ts", content: ownerRouteFile(plan) },
     { path: "app/api/appx/admin/[collection]/route.ts", content: adminListRouteFile(plan) },
     { path: "app/api/appx/admin/[collection]/[id]/route.ts", content: adminRecordRouteFile(plan) },
-    { path: "lib/backend/admin.ts", content: adminHookFile(plan) },
+    { path: ADMIN_HOOK_FILE, content: adminHookFile(plan) },
   ]
 }

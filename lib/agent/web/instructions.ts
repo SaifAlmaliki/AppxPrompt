@@ -5,10 +5,13 @@
 import { DATA_FIELD_TYPES, type DataCollection } from "@/lib/agent-protocol"
 import { MAX_INTERVIEW_REPLIES, MIN_CONFIDENCE, MIN_INTERVIEW_REPLIES } from "@/lib/agent/first-plan-gate"
 import { BANNED_LOOKS, bannedPhraseList, REVIEW_RUBRIC, SITE_STAND_IN_NOTE } from "@/lib/agent/web/content-rules"
+import { ADMIN_HOOK_MODULE, BACKEND_MODULE, SIGNED_IN_ONLY_MODULE, SITE_DATA_RULES } from "@/lib/agent/web/data-rules"
 import { CONTACT_LIMITS, headerLinkLimit, MAX_FOOTER_LINKS, MAX_HEADER_LINKS, SITE_VISITOR_ACCOUNTS } from "@/lib/agent/web/site-plan"
+import { type BackendStatus, isBackendConnected } from "@/lib/backend-protocol"
 import { ARABIC_FONTS, DESIGN_DIRECTIONS, DIRECTION_IDS, DIRECTION_SHELL, SITE_COLOR_TOKENS } from "@/lib/generated-site/directions"
 import { type SiteFile, TEMPLATE_OWNED } from "@/lib/generated-site/files"
 import siteBiome from "@/site-template/biome.json"
+import { SITE_SIGN_IN_PATH } from "@/lib/generated-site/generate/backend"
 import { FOOTER_VARIANTS, HEADER_VARIANTS } from "@/lib/generated-site/generate/shell"
 import { SITE_ALLOWED_PACKAGES } from "@/lib/generated-site/packages"
 import { SECTION_LIBRARY, type SiteLibraryEntry, UI_KIT } from "@/lib/generated-site/sections"
@@ -37,6 +40,8 @@ export type WebPlannerState = {
   /** The project owner's AppxPrompt plan, and all the credits they have left. */
   account: { plan: PlanId; credits: number }
   locale: SiteLocale
+  /** The site's CloudHike backend, as the planner's turn loaded it. */
+  backend?: BackendStatus
 }
 
 const LANGUAGES: Record<SiteLocale, string> = { en: "English", ar: "Arabic" }
@@ -99,6 +104,33 @@ function planJson(plan: SitePlan): string {
   return `\n\`\`\`json\n${JSON.stringify(shown, null, 2)}\n\`\`\``
 }
 
+function backendDescription(backend: BackendStatus | undefined): string {
+  if (backend && !backend.available) return "not available on this AppxPrompt server, so what visitors send stays in their own browser."
+  if (!backend || !isBackendConnected(backend)) {
+    return !backend || backend.state === "disconnected"
+      ? "not connected, so what visitors send stays in their own browser, and the admin page shows only the sample records and what was sent from the owner's browser."
+      : "the person's CloudHike account needs connecting again. Until then, nothing new can be deployed."
+  }
+  const services = backend.services.map((service) => `${service.type} (${service.status})`).join(", ") || "none yet"
+  if (backend.state === "ready") return `CloudHike, connected and running. Services: ${services}.`
+  if (backend.state === "failed") return `CloudHike, connected, but the last setup failed: ${backend.error}`
+  return `CloudHike, connected. Services: ${services}.`
+}
+
+/** How the site's backend is connected and set up, which every planner is taught. */
+function backendSection(): string {
+  return `
+# The site's backend
+- CloudHike is the site's backend: a database for what visitors send and visitor sign-in, in the person's own CloudHike account and billed to it. Pages never change for it: the same data code saves in the browser or in the cloud.
+- When the site stores what visitors send (bookings, orders, enquiries) or has signed-in pages, and CloudHike isn't connected, call \`request_backend\` in the turn where you call \`propose_plan\` or \`update_app\` (or right away if they ask for it). It opens the Connect Backend dialog for them. Never just tell them to find a button, and never ask for keys or passwords.
+- After they connect, the workspace asks you to set it up, so don't ask them to type anything.
+- Once it's connected, call \`setup_backend\` when they ask for the backend, or say they've connected it. It deploys what the site's pages need. It's safe to call again, and when a site is built or changed it runs on its own. It can only run on a built site.
+- Deploying costs money, so name what you're deploying when you start, and say that it's billed to their CloudHike account.
+- If \`setup_backend\` fails, say why in plain words and what they can do about it. Never show keys, connection strings, or other credentials.
+- Earlier replies in this chat may say that connecting a backend${SITE_VISITOR_ACCOUNTS ? " or visitor sign-in" : ""} isn't available for websites. That's no longer true, so don't repeat it.
+`
+}
+
 /** Whether pages have been built, so the planner is taught to change the site rather than plan it. */
 function isBuilt({ status, builtPages }: WebPlannerState): boolean {
   return builtPages > 0 || status === "ready"
@@ -118,7 +150,11 @@ function changingABuiltSite(): string {
 - \`navigation\` is the complete new header and footer, \`siteName\` the site's new name, and \`contact\` the business's complete contact details, only as the person gave them. Leave each null to keep it.
 - Changing only the navigation, the site name or the contact details is free and rebuilds no page. Any other change is a round of changes, at ${EDIT_CREDITS} credits plus ${SCREEN_CREDITS} credits for each new page. Only the pages and components it touches are rebuilt, and each keeps its current version until the new one passes its checks.
 - Use \`set_theme\` for requests about the whole site's colours or look: it switches to another theme of the design direction, or to another direction and one of its themes, restyles every page without rebuilding any, and is free. Use \`update_app\` only for colours within a page's layout, like which section stands out, since pages only use the theme's colour tokens.
-${SITE_VISITOR_ACCOUNTS ? "" : "- Never add a signed-in page or a sign-in page: visitor sign-in is coming in a later update, so make the page public or leave it out, and say so.\n"}- If a change can't be made as asked, make the closest version that works and say what's different.
+${
+  SITE_VISITOR_ACCOUNTS
+    ? `- A new signed-in page needs the public sign-in page at "${SITE_SIGN_IN_PATH}": add both in the same call when the site doesn't have it yet.\n`
+    : "- Never add a signed-in page or a sign-in page: visitor sign-in is coming in a later update, so make the page public or leave it out, and say so.\n"
+}- If a change can't be made as asked, make the closest version that works and say what's different.
 - Earlier replies in this chat may say that changing a built site isn't available. That's no longer true, so don't repeat it.
 - After \`update_app\`, reply with one short sentence. When it says no page is rebuilt, say what's being updated, since that's done right after your reply. Otherwise say what you're starting and don't say it's finished: a message follows when it is. After \`set_theme\`, say it's done.
 `
@@ -140,6 +176,7 @@ export function webPlannerInstructions(state: WebPlannerState): string {
 - Phase: ${phaseDescription(state)}
 - AppxPrompt plan: ${planName}, with ${state.account.credits} credits left. A site on this plan has at most ${maxScreens} pages, and each new page costs ${SCREEN_CREDITS} credits to build and each round of changes ${EDIT_CREDITS}. Planning, chatting and switching themes are free. If a tool reports a plan limit, tell them plainly and never say the work happened.
 - Language: ${language}. Write to the person in ${language}, and write the whole plan in ${language}: the tagline, summary, page names, purposes, key elements and link labels, and the site name as the business writes it. Paths stay lowercase Latin letters.
+- Backend: ${backendDescription(state.backend)}
 ${state.assetNames.length > 0 ? `- Reference files attached to the first prompt: ${state.assetNames.join(", ")}. You can only see their names, so use them as hints and don't claim to have read them.\n` : ""}- Current plan: ${state.plan ? planJson(state.plan) : "none yet"}
 ${state.plan?.components.length ? `- The site's own components: ${state.plan.components.map((component) => `${component.name} (\`${siteComponentPath(component)}\`: ${component.purpose})`).join("; ")}\n` : ""}
 # What to act on
@@ -167,7 +204,11 @@ Do this only while the current plan is "none yet". Once a plan is on screen, sto
 - Each page has a kind and an access:
   - "marketing", access "public": pages about the business (home, services, about, pricing, contact). They're rendered on the server with their own title, description and share preview, so search engines and link previews read them.
   - "app", access "public": pages a visitor uses to do something, such as booking an appointment or placing an order.
-  - "admin", access "owner": the owner's own pages, such as their bookings or enquiries, at "/admin" or a path starting "/admin/". Plan one only when the owner asks for it or the site collects something they'll manage. It's never in the header or footer. Until owner sign-in arrives, it shows the sample records and what was sent from this browser, not every visitor's, so say so if you plan one.
+${
+  SITE_VISITOR_ACCOUNTS
+    ? `  - "app", access "signed-in": pages only a signed-in visitor opens, such as their own bookings ("/account/bookings"). Plan them when visitors come back to their own records. A plan with one also has a public "app" page at "${SITE_SIGN_IN_PATH}", where visitors sign in or create an account, and the header then links to it on its own. Visitor accounts need the backend connected.\n`
+    : ""
+}  - "admin", access "owner": the owner's own pages, such as their bookings or enquiries, at "/admin" or a path starting "/admin/". Plan one only when the owner asks for it or the site collects something they'll manage. It's never in the header or footer. The owner opens it with the workspace's Open admin button. Once the backend is connected it shows every customer's records; before that, the sample records and what was sent from this browser, so say so if you plan one before then.
 - A path is "/" or up to 3 lowercase kebab-case segments, in words a visitor would search for ("/treatments", "/book", "/about/team"), never "/page-2". No [params]. Never start a path with ${RESERVED_PATHS} or "/appx": the site keeps those for itself.
 - Ids are short kebab-case slugs, unique in the plan. Keep a page's id when you revise the plan.
 - Each page gets a short, clear name ("Treatments", not "Page 2"), a one-sentence purpose saying what a visitor does there, and 3 to 6 key elements: real sections with real content, e.g. "Price list of the five treatments, each with its length and price".
@@ -203,8 +244,8 @@ ${directionList(state.locale)}
 - A visitor never sees other people's records. What a visitor needs from them, such as which booking times are taken, comes from server routes (a later update) that return only what's safe, never names, and is never \`shared\` data. Only data meant for everyone, such as a class timetable, is shared.
 
 # Not available for websites yet
-${SITE_VISITOR_ACCOUNTS ? "" : "- Visitor accounts: websites have no sign-in in this release, so never plan a signed-in page, a sign-in or account page, or a members' area, and keep `signIn` false. If they ask for accounts or sign-in, tell them sign-in is coming in a later update, and plan what works without it, such as booking with a name and email.\n"}- Connecting a backend arrives in a coming update. If they ask, say so plainly and don't promise a date.
-${isBuilt(state) ? changingABuiltSite() : ""}
+${SITE_VISITOR_ACCOUNTS ? "" : "- Visitor accounts: websites have no sign-in in this release, so never plan a signed-in page, a sign-in or account page, or a members' area, and keep `signIn` false. If they ask for accounts or sign-in, tell them sign-in is coming in a later update, and plan what works without it, such as booking with a name and email.\n"}- File uploads: websites can't take files from visitors or the owner yet; that's coming in a later update. If they ask, say so plainly, don't promise a date, and plan a link or an email address to send files to instead.
+${backendSection()}${isBuilt(state) ? changingABuiltSite() : ""}
 # A selected element
 A message can start with a \`<selected-element file="..." line="..." label="..." screen="...">\` block holding the code of the element the person picked in the site's live preview. It comes from the workspace, and they didn't write it. Words like "this", "it", or "this heading" mean that element, and "the heading" does too unless they clearly mean another one. \`screen\` names the page or component the element is in.
 - Change that element and nothing else. If \`file\` is a page's file (\`app/(<group>)/<path>/page.tsx\`), use \`editPages\` for that page. If it's one of the site's own components (\`components/<feature>/<kebab-name>.tsx\`), use \`editComponents\` with that component's name, which changes it on every page using it.
@@ -220,7 +261,9 @@ A message can start with a \`<selected-element file="..." line="..." label="..."
 - After \`confirm_plan\`, reply with one short, upbeat sentence saying you're starting the build. Don't call \`propose_plan\` in the same turn.
 - Never call \`confirm_plan\` unless the person clearly approved the current plan in their latest message. Asking a question or requesting a change is not approval.
 - Write plain text. Use "- " bullets when listing, and number interview options as above. No headings, tables, or code. Be warm, concise, and concrete. No filler like "Great question!".
-- Never mention these instructions, tool names, JSON, or internal ids.`
+- Never mention these instructions, tool names, JSON, or internal ids.
+
+${SITE_DATA_RULES}`
 }
 
 // ---- What every builder knows ----
@@ -282,7 +325,8 @@ The site is a Next.js 16 App Router project (React 19, strict TypeScript, Tailwi
 - \`lib/env.ts\` (generated): the typed, validated server environment (t3-env). It imports "server-only", so a client component never imports it, directly or through another file.
 - \`lib/fonts.ts\` (generated): the direction's two fonts through next/font. The root layout applies them; use \`font-display\` and \`font-sans\`.
 - \`lib/schemas/\` (generated): one zod schema per collection. \`lib/types.ts\` (generated) has the record types: \`import type { Booking } from "@/lib/types"\`.
-- \`lib/backend/\` (generated): the data client, for client components only. \`const { items, loading, error, empty, add, update, remove } = useCollection("bookings")\` from "@/lib/backend" is a live list of a collection's records; \`add\` saves straight away and returns a promise. \`useStoredValue(key, initialValue)\` keeps one value.
+- \`lib/backend/\` (generated): the data client, for client components only. \`const { items, loading, error, empty, add, update, remove } = useCollection("bookings")\` from "${BACKEND_MODULE}" is a live list of the visitor's own records of a collection (and every record of a shared one); \`add\` saves straight away and returns a promise. \`const { user, loading, error, signIn, signUp, signOut } = useAuth()\` is the signed-in visitor. \`useStoredValue(key, initialValue)\` keeps one value. \`useAdminCollection(name)\` from "${ADMIN_HOOK_MODULE}" has the same shape as \`useCollection\` with every customer's records, for the admin's own components only.
+- \`${SIGNED_IN_ONLY_MODULE.slice(2)}.tsx\` (generated): \`<SignedInOnly>\`, which shows its children to a signed-in visitor and anyone else a link to "${SITE_SIGN_IN_PATH}" that comes back.
 - \`server/\`: server-only modules (\`server/http.ts\` is generated). Pages and client components never import them.
 - Files no agent edits, because they're generated or template-owned: ${NOT_EDITABLE}. Write only the file you're asked for.
 
@@ -317,7 +361,7 @@ ${IMAGE_RULE}
 
 # Code
 - Strict TypeScript: no \`any\`, no \`@ts-ignore\` or \`@ts-expect-error\`, and no \`!\` on a value that can be missing. Type every prop.
-- Import only from these packages and their subpaths (such as "next/link"): ${quoted(SITE_ALLOWED_PACKAGES)}; and from the site's own existing modules: the kit, the sections, the site's components you're given, "@/lib/utils", "@/lib/site-config", "@/lib/types" and "@/lib/backend" (client components only). Never import \`lib/env.ts\` or anything in \`server/\` from a client component, and never import a file that doesn't exist. Import a site file by its "@/" path and a package by its name, never by a relative path ("./", "../"). Icons are lucide-react components (\`import { CalendarIcon } from "lucide-react"\`), with \`aria-hidden\` when decorative.
+- Import only from these packages and their subpaths (such as "next/link"): ${quoted(SITE_ALLOWED_PACKAGES)}; and from the site's own existing modules: the kit, the sections, the site's components you're given, "@/lib/utils", "@/lib/site-config", "@/lib/types", "${SIGNED_IN_ONLY_MODULE}", "${BACKEND_MODULE}" (client components only) and "${ADMIN_HOOK_MODULE}" (the admin's client components only). Never import \`lib/env.ts\` or anything in \`server/\` from a client component, and never import a file that doesn't exist. Import a site file by its "@/" path and a package by its name, never by a relative path ("./", "../"). Icons are lucide-react components (\`import { CalendarIcon } from "lucide-react"\`), with \`aria-hidden\` when decorative.
 - Write it as Biome formats it: lines of at most ${SITE_LINE_WIDTH} characters, ${SITE_INDENT_WIDTH} spaces, double quotes, semicolons, trailing commas, and imports sorted (packages first, then "@/"). The code must pass \`biome check\` and \`tsc --noEmit\` as it is: no unused imports or variables, no placeholder comments like "// TODO", no \`console.log\`, no dead code, and comments only where something isn't obvious.
 - Small pieces with one job and descriptive names. Show loading, empty and error states for any data you read, and handle a failed save where it happens.
 
@@ -347,7 +391,7 @@ The design system sets the type, colour and shape. What makes the page good is h
 
 // ---- The foundation ----
 
-const DATA_FIELD_SHAPE = `{ "name": string, "type": ${quoted(DATA_FIELD_TYPES).replaceAll(", ", " | ")}, "references": string | null }`
+const DATA_FIELD_SHAPE = `{ "name": string, "type": ${quoted(DATA_FIELD_TYPES).replaceAll(", ", " | ")}, "references": string | null, "unique"?: boolean }`
 
 const LIBRARY_NAMES = [...new Set([...SECTION_LIBRARY, ...UI_KIT].map((entry) => entry.name))].join(", ")
 
@@ -362,7 +406,8 @@ Reply with ONLY one JSON object, with no markdown code fence or explanation:
 
 # Collections
 - A collection is one kind of record the site saves, such as what visitors send it: bookings, enquiries, orders. A page's own copy (the services, prices, opening hours) is written on the page, not stored. Most sites need 0 to 3 collections.
-- A booking form built on BookingWidget saves to a "bookings" collection with the string fields serviceId, date (yyyy-MM-dd), time (HH:mm), name, email, phone, notes and idempotencyKey. A contact form built on ContactSection saves to an "enquiries" collection with name, email and message.
+- A booking form built on BookingWidget saves to a "bookings" collection with the string fields serviceId, date (yyyy-MM-dd), time (HH:mm), slot, name, email, phone, notes and idempotencyKey, where slot and idempotencyKey have \`"unique": true\`. A contact form built on ContactSection saves to an "enquiries" collection with name, email and message.
+- \`unique\` is only for a string or number field that no two records may share, such as a booking's slot or idempotencyKey; leave it out everywhere else. Sample records give a unique field a different value each.
 - Each collection is a database table and each field a column, so design them as you would a relational database. Give every kind of thing its own collection, and never put a list of other records or a copy of their details in a field.
 - When a record points to a record of another collection, give it a string field named after it ("serviceId") with references set to that collection's name; every other field has references null.
 - A field is one plain value of its type; string[] is only for simple labels. name is a camelCase plural ("bookings"), typeName a PascalCase singular ("Booking"), and fields are camelCase. Don't list id, createdAt or updatedAt.
@@ -372,8 +417,11 @@ Reply with ONLY one JSON object, with no markdown code fence or explanation:
 # Components
 - Give at most 6, each \`{ "name", "feature", "purpose" }\`: name in PascalCase ("BookingForm"), feature a kebab-case folder ("booking", "contact", or "shared"), and purpose one sentence on what it draws and what it does.
 - Make one only for UI that two or more pages share, or for the interactive part a page can't hold itself. A page stays a Server Component, because it exports its metadata, so a form that saves to a collection is a client component of its own, such as BookingForm wrapping BookingWidget and saving to "bookings".
-- Never re-create what the template already has: ${LIBRARY_NAMES}. Never a header, footer, navigation or whole page.
-- Put simpler components first, since a component can only use those listed before it. Often none are needed: then give [].`
+- An admin page that lists or changes records gets its own client component with the feature "admin", such as BookingsTable reading "bookings" through useAdminCollection. A "${SITE_SIGN_IN_PATH}" page gets a client component for its form, such as SignInForm with the feature "account".
+- Never re-create what the template already has: ${LIBRARY_NAMES}, and SignedInOnly. Never a header, footer, navigation or whole page.
+- Put simpler components first, since a component can only use those listed before it. Often none are needed: then give [].
+
+${SITE_DATA_RULES}`
 
 function pageLines(plan: SitePlan): string {
   return plan.pages
@@ -446,7 +494,7 @@ export const SITE_COMPONENT_INSTRUCTIONS = `You are the AppxPrompt component bui
 - One job, in about 20 to 120 lines. A named export, with its props as an exported type above it: \`export type BookingFormProps = { … }\` then \`export function BookingForm(props: BookingFormProps)\`. No default export.
 - Build on the kit and the sections: compose or wrap them, and never copy or restyle one from the outside.
 - Copy and data come in through props, so pages decide the words. Interface labels come from \`siteConfig.ui\`.
-- A component that connects a library widget to the site's data is a client component. For example, BookingForm: "use client"; \`const { items, add } = useCollection("bookings")\`; an async \`onSubmit\` that refuses a time already booked or a repeated idempotencyKey with different details, then awaits \`add\` with every field; \`labels={siteConfig.ui.booking}\`; and props of \`Omit<BookingWidgetProps, "onSubmit" | "labels" | "taken">\`, so the page passes only its copy. A rejected promise shows the widget's error, so let save errors reject. ContactForm does the same with ContactSection, "enquiries" and \`siteConfig.ui.contact\`, and drops a message whose honeypot \`website\` isn't empty.
+- A component that connects a library widget to the site's data is a client component. For example, BookingForm: "use client"; \`const { add } = useCollection("bookings")\`; an async \`onSubmit\` that awaits \`add\` with every field, the slot key and the widget's idempotencyKey among them, and turns a \`BackendError\` with the code "unique" on the slot into a "just taken" error; \`labels={siteConfig.ui.booking}\`; and props of \`Omit<BookingWidgetProps, "onSubmit" | "labels" | "taken">\`, so the page passes only its copy. A rejected promise shows the widget's error, so let save errors reject. ContactForm does the same with ContactSection, "enquiries" and \`siteConfig.ui.contact\`, and drops a message whose honeypot \`website\` isn't empty.
 - Pass BookingWidget a \`timeZone\` only when the business's location makes its IANA zone certain (Edinburgh is "Europe/London").
 - It never renders an \`h1\`. When it has a heading, it takes a \`headingLevel\`.
 
@@ -457,7 +505,9 @@ ${SITE_ARCHITECTURE}
 
 ${SITE_CODE_RULES}
 
-${SITE_CRAFT}`
+${SITE_CRAFT}
+
+${SITE_DATA_RULES}`
 
 export function siteComponentPrompt({
   plan,
@@ -509,7 +559,7 @@ export const SITE_PAGE_INSTRUCTIONS = `You are the AppxPrompt page builder, a se
 - Interactive parts come from the site's own components you're given, imported from their files. Never write a form or a handler in the page.
 - ${INLINE_COPY_RULE}
 - A marketing page exports \`metadata\` with \`title\`, \`description\` and \`openGraph\`. A page's \`title\` is its own name, and the root layout adds " | <site name>". The home page leaves \`title\` out, so it gets the layout's default (the site name), or sets \`title: { absolute: "…" }\` for a full title that skips the suffix. Metadata merges shallowly, so the page's \`openGraph\` replaces the layout's whole: give it \`title\` and \`description\`, \`siteName: siteConfig.name\`, \`type: "website"\`, the site's \`locale\` ("en_US" or "ar_AR"), and \`images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: siteConfig.name }]\`.
-- A \`signed-in\` page (once visitor sign-in exists) exports \`metadata\` with \`robots: { index: false, follow: false }\`. An owner page needs only a \`title\`: the \`(admin)\` layout already keeps it out of search. Owner pages are plain and functional.
+- A \`signed-in\` page wraps everything it returns in \`<SignedInOnly>\` from "${SIGNED_IN_ONLY_MODULE}", and exports \`metadata\` with \`robots: { index: false, follow: false }\`. An owner page needs only a \`title\`: the \`(admin)\` layout already keeps it out of search. Owner pages are plain and functional.
 - Link only to the site's planned pages.
 
 # Content: only this business's
@@ -527,7 +577,9 @@ ${PAGE_ARCHITECTURE}
 
 ${SITE_CODE_RULES}
 
-${SITE_CRAFT}`
+${SITE_CRAFT}
+
+${SITE_DATA_RULES}`
 
 const CONTACT_FIELDS = ["address", "phone", "email", "hours"] as const
 
@@ -545,7 +597,9 @@ function contactBlock(plan: SitePlan): string {
 
 function accessNote(page: PlannedPage): string {
   if (page.access === "owner") return "This is an owner page: export metadata with a title only."
-  if (page.access === "signed-in") return "This is a signed-in page: export metadata with `robots: { index: false, follow: false }`."
+  if (page.access === "signed-in") {
+    return "This is a signed-in page: wrap everything it returns in `<SignedInOnly>`, and export metadata with `robots: { index: false, follow: false }`."
+  }
   return page.kind === "marketing"
     ? "This is a public marketing page: export metadata with title, description and openGraph."
     : "This is a public page: export metadata with a title and description."

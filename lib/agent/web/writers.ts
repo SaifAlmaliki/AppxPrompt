@@ -59,7 +59,14 @@ const foundationSchema = z.object({
       z.object({
         name: z.string().min(1),
         typeName: z.string().min(1),
-        fields: z.array(z.object({ name: z.string().min(1), type: z.enum(DATA_FIELD_TYPES), references: z.string().nullable().optional() })),
+        fields: z.array(
+          z.object({
+            name: z.string().min(1),
+            type: z.enum(DATA_FIELD_TYPES),
+            references: z.string().nullable().optional(),
+            unique: z.boolean().optional(),
+          }),
+        ),
         items: z.array(z.record(z.string(), z.unknown())),
         shared: z.unknown().optional(),
       }),
@@ -73,20 +80,24 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
 /**
  * The mobile foundation's rules: identifier names, references only to the answer's own collections and string item
  * ids. The names every record or object already has, and the type names the site's code uses, are kept, so
- * checkSiteCollections refuses them and the model is told why.
+ * checkSiteCollections refuses them and the model is told why. Only string and number fields can be unique, and a
+ * field the saved plan already has as unique stays so, since its index is never dropped.
  */
-function toCollections(collections: z.infer<typeof foundationSchema>["collections"]): DataCollection[] {
+function toCollections(collections: z.infer<typeof foundationSchema>["collections"], saved: DataCollection[]): DataCollection[] {
   const usable = collections.filter((c) => IDENTIFIER.test(c.name) && IDENTIFIER.test(c.typeName))
   const names = new Set(usable.map((c) => c.name))
+  const savedUnique = (collection: string, field: string) =>
+    saved.some((c) => c.name === collection && c.fields.some((f) => f.name === field && f.unique === true))
   return usable.map((collection) => ({
     name: collection.name,
     typeName: collection.typeName,
     fields: collection.fields
       .filter((field) => IDENTIFIER.test(field.name))
-      .map(({ name, type, references }) => ({
+      .map(({ name, type, references, unique }) => ({
         name,
         type,
         references: type === "string" && references && names.has(references) ? references : null,
+        ...((unique === true || savedUnique(collection.name, name)) && (type === "string" || type === "number") ? { unique: true } : {}),
       })),
     items: collection.items.map((item, i) => ({ ...item, id: String(item.id ?? `${collection.name}-${i + 1}`) })),
     shared: collection.shared === true,
@@ -139,7 +150,7 @@ export async function generateSiteFoundation(
       signal?.throwIfAborted()
       text = String(result.finalOutput ?? "")
       const answer = foundationSchema.parse(modelJson(text))
-      const collections = toCollections(answer.collections)
+      const collections = toCollections(answer.collections, Array.isArray(plan.collections) ? plan.collections : [])
       checkSiteCollections(collections)
       return { collections, components: toComponents(answer.components, collections) }
     } catch (error) {

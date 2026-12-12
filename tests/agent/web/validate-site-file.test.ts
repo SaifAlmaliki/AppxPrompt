@@ -86,12 +86,17 @@ export default function HomePage() {
 function signedInPage(metadata: string): SiteFile {
   return {
     path: "app/(app)/account/page.tsx",
-    content: `import { HeroStatement } from "@/components/sections/hero-statement";
+    content: `import { SignedInOnly } from "@/components/appx/signed-in-only";
+import { HeroStatement } from "@/components/sections/hero-statement";
 
 ${metadata};
 
 export default function AccountPage() {
-  return <HeroStatement title="Your account" />;
+  return (
+    <SignedInOnly>
+      <HeroStatement title="Your account" />
+    </SignedInOnly>
+  );
 }
 `,
   }

@@ -121,11 +121,13 @@ describe("sitePlanSchema", () => {
     expect(sitePlanSchema.safeParse({ ...input(), navigation: { ...input().navigation, headerVariant: "mega" } }).success).toBe(false)
   })
 
-  it("describes the header limits from the layouts' own, and sign-in as always off for now", () => {
+  it("describes the header limits from the layouts' own, and sign-in as following the signed-in pages", () => {
     const { header, signIn } = sitePlanSchema.shape.navigation.shape
     expect(header.description).toContain(`at most ${MAX_HEADER_LINKS} (${headerLinkLimit("split")} with the split header)`)
     expect(header.description).not.toMatch(/with the (bar|centered) header/)
-    expect(signIn.description).toMatch(/always saved as false/)
+    expect(signIn.description).not.toMatch(/always saved as false/)
+    expect(signIn.description).toMatch(/signed-in page/)
+    expect(signIn.description).toContain('"/sign-in"')
   })
 
   it("has no min, max or regex constraints, which strict tool schemas may refuse", () => {
@@ -222,9 +224,13 @@ describe("normalizeSitePlan", () => {
 
   it("checks each kind's access", () => {
     expect(normalizeSitePlan(input({ marketingSignedIn: true }), opts)).toMatch(/public/)
+    // An admin page is always the owner's, and an owner page always an admin page.
     const adminPublic = input()
     adminPublic.pages.push(inputPage("admin", "/admin", { kind: "admin", access: "public" }))
-    expect(normalizeSitePlan(adminPublic, opts)).toMatch(/owner/)
+    expect((normalizeSitePlan(adminPublic, opts) as SitePlan).pages.at(-1)).toMatchObject({ kind: "admin", access: "owner" })
+    const ownerApp = input()
+    ownerApp.pages.push(inputPage("admin", "/admin", { kind: "app", access: "owner" }))
+    expect((normalizeSitePlan(ownerApp, opts) as SitePlan).pages.at(-1)).toMatchObject({ kind: "admin", access: "owner" })
     const adminElsewhere = input()
     adminElsewhere.pages.push(inputPage("admin", "/dashboard", { kind: "admin", access: "owner" }))
     expect(normalizeSitePlan(adminElsewhere, opts)).toMatch(/\/admin/)
@@ -233,24 +239,33 @@ describe("normalizeSitePlan", () => {
     expect(normalizeSitePlan(administrator, opts)).toMatch(/\/admin/)
     const appOwner = input()
     appOwner.pages.push(inputPage("account", "/account", { kind: "app", access: "owner" }))
-    expect(normalizeSitePlan(appOwner, opts)).toMatch(/access must be public\. The owner's pages are admin pages/)
+    expect(normalizeSitePlan(appOwner, opts)).toBe(`"/account" is an admin page, so its path must be "/admin" or start with "/admin/".`)
     const ok = input()
     ok.pages.push(inputPage("booking", "/booking", { kind: "app", access: "public" }))
     ok.pages.push(inputPage("bookings", "/admin/bookings", { kind: "admin", access: "owner" }))
     expect(typeof normalizeSitePlan(ok, opts)).toBe("object")
   })
 
-  it("refuses signed-in pages until sites have visitor accounts", () => {
-    expect(SITE_VISITOR_ACCOUNTS).toBe(false)
+  it("plans signed-in pages now that sites have visitor accounts, with a public sign-in page", () => {
+    expect(SITE_VISITOR_ACCOUNTS).toBe(true)
+    expect(VISITOR_SIGN_IN_COMING).toMatch(/make this page public or leave it out/)
     const account = input()
     account.pages.push(inputPage("account", "/account", { kind: "app", access: "signed-in" }))
-    expect(normalizeSitePlan(account, opts)).toBe(`"/account": ${VISITOR_SIGN_IN_COMING}`)
-    expect(VISITOR_SIGN_IN_COMING).toMatch(/make this page public or leave it out/)
-    // "signed-in" stays a valid value, so turning accounts on is the only change Phase 5 needs.
-    expect(sitePlanSchema.shape.pages.element.shape.access.options).toContain("signed-in")
+    expect(normalizeSitePlan(account, opts)).toBe(
+      'The plan has signed-in pages, so it needs a public app page at "/sign-in" where visitors sign in or create an account: the header\'s sign-in link and every signed-in page lead there. Add it.',
+    )
+    const wrongKind = input()
+    wrongKind.pages.push(inputPage("account", "/account", { kind: "app", access: "signed-in" }), inputPage("sign-in", "/sign-in"))
+    expect(normalizeSitePlan(wrongKind, opts)).toBe('"/sign-in" is where visitors sign in, so it\'s an app page with public access.')
+
+    const ok = input()
+    ok.pages.push(inputPage("account", "/account", { kind: "app", access: "signed-in" }), inputPage("sign-in", "/sign-in", { kind: "app" }))
+    const plan = normalizeSitePlan(ok, opts) as SitePlan
+    expect(plan.navigation.signIn).toBe(true)
+    expect(plan.pages.find((p) => p.id === "account")?.access).toBe("signed-in")
     const { kind, access } = sitePlanSchema.shape.pages.element.shape
-    expect(kind.description).not.toMatch(/account/)
-    expect(access.description).not.toMatch(/public or signed-in/)
+    expect(kind.description).toMatch(/account/)
+    expect(access.description).toMatch(/public or signed-in/)
   })
 
   it("keeps navigation to planned, non-owner pages", () => {
@@ -304,9 +319,12 @@ describe("normalizeSitePlan", () => {
     expect(defaults.navigation).not.toHaveProperty("footerVariant")
   })
 
-  it("turns sign-in off, since there's no sign-in page yet", () => {
+  it("turns sign-in off without a signed-in page, whatever the proposal says", () => {
     const plan = normalizeSitePlan(input(), opts) as SitePlan
     expect(plan.navigation.signIn).toBe(false)
+    const signInOnly = input()
+    signInOnly.pages.push(inputPage("sign-in", "/sign-in", { kind: "app" }))
+    expect((normalizeSitePlan(signInOnly, opts) as SitePlan).navigation.signIn).toBe(false)
   })
 
   it("falls back to the direction's first theme, and takes the mode from the theme", () => {

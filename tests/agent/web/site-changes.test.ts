@@ -9,7 +9,6 @@ import {
   type SiteChangeRequest,
   type SiteChanges,
 } from "@/lib/agent/web/changes"
-import { VISITOR_SIGN_IN_COMING } from "@/lib/agent/web/site-plan"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { buildCost, buildCostParts, EDIT_CREDITS, SCREEN_CREDITS } from "@/lib/plans"
@@ -189,14 +188,15 @@ describe("planSiteChanges", () => {
 
   it("holds new pages to the rules of a proposed plan", () => {
     const refused = (extra: Partial<PlannedPage>) => planSiteChanges(plan, files, req({ addPages: [page("x", "/x", { linkFrom: ["home"], ...extra })] }), 5)
-    expect(refused({ path: "/account", kind: "app", access: "signed-in" })).toBe(`"/account": ${VISITOR_SIGN_IN_COMING}`)
+    expect(refused({ path: "/account", kind: "app", access: "signed-in" })).toMatch(/needs a public app page at "\/sign-in"/)
     expect(refused({ path: "/api" })).toMatch(/keeps paths starting "\/api"/)
     expect(refused({ path: "/appx-preview" })).toMatch(/keeps paths starting/)
     expect(refused({ path: "/opengraph-image" })).toMatch(/keeps paths starting/)
     expect(refused({ path: "/(group)" })).toMatch(/lowercase kebab-case/)
     expect(refused({ path: "/Team" })).toMatch(/lowercase kebab-case/)
     expect(refused({ kind: "admin", access: "owner" })).toMatch(/must be "\/admin" or start with "\/admin\/"/)
-    expect(refused({ kind: "app", access: "owner" })).toMatch(/is an app page/)
+    // An owner page is an admin page, so it lives under "/admin".
+    expect(refused({ kind: "app", access: "owner" })).toMatch(/must be "\/admin" or start with "\/admin\/"/)
     expect(planSiteChanges(plan, files, req({ editPages: [{ ...about, path: "/book", request: "" }] }), 5)).toBe(
       'Two pages have the path "/book". Give each page its own path.'
     )
@@ -211,6 +211,23 @@ describe("planSiteChanges", () => {
     expect(planSiteChanges(owner, files, req({ navigation: { ...owner.navigation, footer: [{ label: "Admin", path: "/admin" }] } }), 5)).toMatch(/an owner page/)
     const signIn = changed({ navigation: { ...plan.navigation, signIn: true } })
     expect(signIn.plan.navigation.signIn).toBe(false)
+  })
+
+  it("adds signed-in pages with the sign-in page, and turns the header's sign-in link on", () => {
+    const pages = [page("account", "/account", { kind: "app", access: "signed-in" }), page("sign-in", "/sign-in", { kind: "app", linkFrom: ["home"] })]
+    const added = changed({ addPages: pages, navigation: { ...plan.navigation, footer: [{ label: "Account", path: "/account" }] } }, plan, 6)
+    expect(added.plan.navigation.signIn).toBe(true)
+    // Dropping the signed-in page turns it off again.
+    const withAccount = added.plan
+    expect(changed({ removePageIds: ["account"] }, withAccount, 6).plan.navigation.signIn).toBe(false)
+  })
+
+  it("moves a page whose access makes it an owner page into the admin group", () => {
+    const owner = { ...book, path: "/admin/book", access: "owner" as const, request: "" }
+    const header = plan.navigation.header.filter((link) => link.path !== "/book")
+    const moved = changed({ editPages: [owner], navigation: { ...plan.navigation, header } })
+    expect(moved.plan.pages.find((p) => p.id === "book")).toMatchObject({ kind: "admin", access: "owner" })
+    expect(moved.moves).toEqual([{ id: "book", fromPath: "/book", toPath: "/admin/book", fromFile: "app/(app)/book/page.tsx", toFile: "app/(admin)/admin/book/page.tsx" }])
   })
 
   it("limits the header's links to what its layout holds", () => {

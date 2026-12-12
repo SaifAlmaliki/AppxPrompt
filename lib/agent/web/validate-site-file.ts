@@ -5,6 +5,7 @@
 import { parse } from "@babel/parser"
 
 import { BANNED_PHRASES } from "@/lib/agent/web/content-rules"
+import { siteDataCheck } from "@/lib/agent/web/validate-site-data"
 import { isSafeSitePath, isTemplateOwned, type SiteFile } from "@/lib/generated-site/files"
 import { isAllowedSiteImport, SITE_ALLOWED_PACKAGES, SITE_TOOLING_PACKAGES } from "@/lib/generated-site/packages"
 import { SECTION_LIBRARY, SITE_SECTION_FILES, SITE_TEMPLATE_EXPORTS, SITE_UI_KIT_FILES, UI_KIT } from "@/lib/generated-site/sections"
@@ -875,7 +876,10 @@ export function siteParseProblem(code: string): string | null {
   }
 }
 
-/** Everything wrong with a file the agent wrote: `fatal` keeps it from being saved, `style` asks for one rewrite. */
+/**
+ * Everything wrong with a file the agent wrote: `fatal` keeps it from being saved, `style` asks for one rewrite.
+ * The data rules' problems (siteDataCheck) are among them.
+ */
 export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: string[]; style: string[] } {
   const refused = pathProblem(file.path, ctx.plan)
   if (refused) return { fatal: [refused], style: [] }
@@ -904,7 +908,9 @@ export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: st
   fatal.push(...importProblems(imports, siteModules(ctx, generated), file.path, isClient))
 
   const page = kind === "page" ? plannedPage(file.path, ctx.plan) : undefined
-  return { fatal, style: [...styleProblems(program, kind, page, imageHosts(generated), isClient), ...pageImportProblems(imports)] }
+  const data = siteDataCheck(file, ctx)
+  fatal.push(...data.fatal)
+  return { fatal, style: [...styleProblems(program, kind, page, imageHosts(generated), isClient), ...pageImportProblems(imports), ...data.style] }
 }
 
 /**

@@ -255,7 +255,10 @@ export const data = {
 `
 }
 
+/** The server's access to the site's records, the only file that holds the server key. */
+export const SITE_DATA_FILE = "server/data.ts"
+
 /** server/data.ts, the server's access to the site's records. */
 export function siteServerFiles(plan: SitePlan): SiteFile[] {
-  return [{ path: "server/data.ts", content: dataFile(plan) }]
+  return [{ path: SITE_DATA_FILE, content: dataFile(plan) }]
 }
