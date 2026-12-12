@@ -13,7 +13,21 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     // Keys are picomatch route globs, and `[` is a glob character, so the dynamic segments are `*` and `**`.
     "/api/apps/*/server/**": ["./sandbox-runtime/dist/server.mjs"],
-    "/api/jobs/site-publish": ["./site-template/**/*"],
+    // The template's root files by type and the folders a published site is built from, named one by one: a broader
+    // glob (site-template/**/*, site-template/*, or an extglob leaving node_modules out) brings in its node_modules,
+    // ~30k files, and the excludes below don't match on Windows builds. tests/publish/site/tracing.test.ts fails
+    // when a published template file isn't covered here.
+    "/api/jobs/site-publish": [
+      "./site-template/*.json",
+      "./site-template/*.ts",
+      "./site-template/*.mjs",
+      "./site-template/*.md",
+      "./site-template/.gitignore",
+      "./site-template/.gitattributes",
+      "./site-template/app/**/*",
+      "./site-template/components/**/*",
+      "./site-template/lib/**/*",
+    ],
   },
   // The template's local installs, builds and tool output, which template-files.ts skips too (isTemplateLeftover).
   outputFileTracingExcludes: {
