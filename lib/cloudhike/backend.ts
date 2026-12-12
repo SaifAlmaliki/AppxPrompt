@@ -122,7 +122,8 @@ export function servicesNeededBy(sources: string[], web: boolean): BackendServic
   const code = sources.join("\n")
   const needed: BackendService[] = ["postgres"]
   if ((web ? /\b(useAuth|SignedInOnly)\b/ : /\buseAuth\b/).test(code)) needed.push("auth")
-  if (/\buploadFile\b/.test(code)) needed.push("storage")
+  // Website uploads are deferred (controller ruling UPLOADS-LATER): the generated site refuses them, so it needs no storage.
+  if (!web && /\buploadFile\b/.test(code)) needed.push("storage")
   return needed
 }
 

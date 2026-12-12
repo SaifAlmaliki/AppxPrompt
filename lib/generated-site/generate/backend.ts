@@ -7,15 +7,11 @@ import { checkSiteCollections, validSeedItems } from "@/lib/generated-site/gener
 import { SITE_BACKEND_READY, SITE_SYNC_INTERVAL_MS, SITE_SYNC_MESSAGE } from "@/lib/site-backend-protocol"
 import type { SiteBackend, SiteLocale, SitePlan } from "@/lib/site-protocol"
 
-/** The largest file the local backend keeps, as a data: URL in localStorage. */
-export const LOCAL_UPLOAD_MAX_BYTES = 1_000_000
-
 /** How long the browser waits for the site's backend before it gives up on a request. */
 export const BACKEND_TIMEOUT_MS = 15_000
 
 export type SiteBackendCopy = {
   needsBackend: string
-  fileTooLarge: string
   signInNotSetUp: string
   unreachable: string
   clientOnly: string
@@ -32,7 +28,6 @@ export type SiteBackendCopy = {
 export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
   en: {
     needsBackend: "This needs the site's backend. Connect it in AppxPrompt.",
-    fileTooLarge: "Files over 1 MB need the site's backend.",
     signInNotSetUp: "Sign-in isn't set up for this site yet.",
     unreachable: "Couldn't reach the site's backend. Try again.",
     clientOnly: "The backend only runs in the browser.",
@@ -43,7 +38,6 @@ export const SITE_BACKEND_COPY: Record<SiteLocale, SiteBackendCopy> = {
   },
   ar: {
     needsBackend: "تحتاج هذه الميزة إلى خلفية الموقع. اربطها في AppxPrompt.",
-    fileTooLarge: "الملفات الأكبر من 1 ميغابايت تحتاج إلى خلفية الموقع.",
     signInNotSetUp: "تسجيل الدخول غير مُعدّ لهذا الموقع بعد.",
     unreachable: "تعذّر الوصول إلى خلفية الموقع. حاول مرة أخرى.",
     clientOnly: "تعمل الخلفية في المتصفح فقط.",
@@ -294,7 +288,6 @@ const COPY = ${JSON.stringify(copy, null, 2)};
 const COLLECTION_PREFIX = "site:collection:";
 const VALUE_PREFIX = "site:value:";
 const USER_KEY = "site:auth:user";
-const MAX_UPLOAD_BYTES = ${LOCAL_UPLOAD_MAX_BYTES};
 
 // A published site without a backend has nowhere to keep accounts, so it never pretends to.
 const isProduction = () => process.env.NODE_ENV === "production";
@@ -404,20 +397,10 @@ function createKeyValue(store: KeyStorage): KeyValueStore {
   };
 }
 
-function toBase64(bytes: Uint8Array) {
-  let binary = "";
-  for (let start = 0; start < bytes.length; start += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  return btoa(binary);
-}
-
-// Without a server, a file is kept as a data: URL, which is why it has to be small.
+// A website's uploads come later, so the preview refuses them just as the published site does.
 const fileStorage: FileStorage = {
-  async upload(file, name) {
-    if (file.size > MAX_UPLOAD_BYTES) throw new BackendError(413, COPY.fileTooLarge);
-    const fileName = typeof (file as File).name === "string" ? (file as File).name : "";
-    const url = \`data:\${file.type || "application/octet-stream"};base64,\${toBase64(new Uint8Array(await file.arrayBuffer()))}\`;
-    return { url, name: (name || fileName || "file").slice(0, 80) };
+  async upload() {
+    throw new BackendError(503, COPY.uploadsNotReady);
   },
   async remove() {},
 };
@@ -601,7 +584,11 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
     return token ? { authorization: "Bearer " + token } : { "x-device-id": await deviceId() };
   }
 
+  // Counts session changes, so an answer asked for by the previous person can be told apart and dropped.
+  let sessionVersion = 0;
+
   function setSession(token: string | null, user: AuthUser | null) {
+    sessionVersion++;
     if (token && user) {
       writeText(TOKEN_KEY, token);
       writeJson(USER_KEY, user);
@@ -614,7 +601,9 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
     for (const ownerChanged of ownerChanges) ownerChanged();
   }
 
-  async function request<R>(path: string, init: { method?: string; body?: unknown } = {}, retried = false): Promise<R> {
+  /** The answer, with the session it was asked for in. */
+  async function sessionRequest<R>(path: string, init: { method?: string; body?: unknown } = {}, retried = false): Promise<{ data: R; asked: number }> {
+    const asked = sessionVersion;
     const signedIn = readText(TOKEN_KEY) !== null;
     const response = await send(config.apiUrl + path, {
       method: init.method ?? "GET",
@@ -627,11 +616,15 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
     // An expired session: carry on as this browser, once.
     if (response.status === 401 && signedIn && !retried) {
       setSession(null, null);
-      return request<R>(path, init, true);
+      return sessionRequest<R>(path, init, true);
     }
     const data = await answer(response);
     if (!response.ok) throw failure(response.status, data);
-    return data as unknown as R;
+    return { data: data as unknown as R, asked };
+  }
+
+  async function request<R>(path: string, init: { method?: string; body?: unknown } = {}): Promise<R> {
+    return (await sessionRequest<R>(path, init)).data;
   }
 
   function createCollection<T extends Document>(name: string): Collection<T> {
@@ -650,7 +643,9 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
     }
 
     async function load() {
-      const data = await request<{ items?: unknown }>(path);
+      const { data, asked } = await sessionRequest<{ items?: unknown }>(path);
+      // Someone else is asking now: their own list is on its way, and this one is never shown.
+      if (asked !== sessionVersion) return items;
       show(Array.isArray(data?.items) ? (data.items as T[]) : []);
       return items;
     }
@@ -687,8 +682,8 @@ export function createCloudHikeProvider(config: CloudHikeConfig): BackendProvide
             throw error;
           // Maybe a retry of a request that went through. The gateway names the first unique field it checked,
           // which may be the slot the first request took, so the key is looked up whichever it names.
-          const listed = await load().catch(() => null);
-          if (listed === null) throw error;
+          // A list that fails says why, such as the backend being unreachable, rather than the bare conflict.
+          const listed = await load();
           const earlier = listed.find((item) => (item as Record<string, unknown>).idempotencyKey === key);
           const reused = new BackendError(409, COPY.keyReused, "conflict", "idempotencyKey");
           // Without a record of its own, a taken key belongs to a request this visitor can't see, and a taken slot is taken.
@@ -957,7 +952,22 @@ function setStatus(name: string, status: ListStatus) {
   for (const listener of statusListeners) listener();
 }
 
+// How many hooks show each collection now.
+const mounted = new Map<string, number>();
+let watchingSessions = false;
+
+// A session change empties the lists that aren't on the page, so each is loading again until it's next listed,
+// rather than showing as empty.
+function watchSessions() {
+  if (watchingSessions) return;
+  watchingSessions = true;
+  getBackend().auth.subscribe(() => {
+    for (const name of [...statuses.keys()]) if (!mounted.get(name)) setStatus(name, LOADING);
+  });
+}
+
 function subscribeStatus(listener: () => void) {
+  watchSessions();
   statusListeners.add(listener);
   return () => {
     statusListeners.delete(listener);
@@ -970,7 +980,14 @@ const serverStatus = () => LOADING;
 export function useCollection<N extends CollectionName>(name: N) {
   type Item = CollectionRecords[N];
   const subscribe = useCallback(
-    (listener: () => void) => getBackend().collection<Item>(name).subscribe(listener),
+    (listener: () => void) => {
+      mounted.set(name, (mounted.get(name) ?? 0) + 1);
+      const unsubscribe = getBackend().collection<Item>(name).subscribe(listener);
+      return () => {
+        mounted.set(name, (mounted.get(name) ?? 1) - 1);
+        unsubscribe();
+      };
+    },
     [name]
   );
   const items = useSyncExternalStore(

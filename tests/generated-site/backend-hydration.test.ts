@@ -163,6 +163,36 @@ describe("the generated hooks on CloudHike", () => {
   })
 })
 
+describe("a session change on CloudHike", () => {
+  it("shows a list emptied by the change as loading, never as empty, when it's next drawn", async () => {
+    win.localStorage.clear()
+    win.localStorage.setItem("site:backend:device", "dev1")
+    win.localStorage.setItem("site:auth:token", "tok")
+    win.localStorage.setItem("site:auth:user", JSON.stringify({ id: "u1", email: "a@b.c", name: "a" }))
+    const fetch = vi.fn(async (url: string) =>
+      url.includes("/collections/")
+        ? new Response(JSON.stringify({ items: [{ id: "mine", name: "Mine" }] }), { status: 200 })
+        : new Response("{}", { status: 404 }),
+    )
+    const site = { ...plan, backend: { apiPath: "/api/apps/p1", authUrl: null, authKey: null, services: [] } } as SitePlan
+    const page = load("app/page.tsx", PAGE, site, { fetch, AbortSignal })
+    const first = createRoot(container())
+    await act(async () => first.render(React.createElement(page.default)))
+    await settle()
+    expect(page.renders.at(-1)).toBe("Mine|false|a@b.c|false")
+    await act(async () => first.unmount())
+
+    await act(async () => {
+      await page.getBackend().auth.signOut()
+    })
+    page.renders.length = 0
+    await act(async () => createRoot(container()).render(React.createElement(page.default)))
+    expect(page.renders[0]).toBe("|true|nobody|false")
+    await settle()
+    expect(page.renders.at(-1)).toBe("Mine|false|nobody|false")
+  })
+})
+
 describe("SignedInOnly", () => {
   it("waits on the server, then links a signed-out visitor to sign in and back", async () => {
     win.localStorage.clear()

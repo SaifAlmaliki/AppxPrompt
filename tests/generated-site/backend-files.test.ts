@@ -343,6 +343,21 @@ describe("the CloudHike provider", () => {
       ).rejects.toMatchObject({ status: 409, code: "conflict", message: COPY.keyReused })
     })
 
+    it("says the backend couldn't be reached when the retry's list fails, never the bare conflict", async () => {
+      for (const field of ["idempotencyKey", "slot"]) {
+        const { fetch } = gateway([], (call) => {
+          if (call.method === "POST" && call.url.endsWith("/collections/bookings")) return conflict(field)
+          if (call.method === "GET" && call.url.endsWith("/collections/bookings")) return new Response("down", { status: 503 })
+          return undefined
+        })
+        await expect(cloudhike({ localStorage: new MemoryStorage(), fetch }).collection("bookings").insert(sent), field).rejects.toMatchObject({
+          name: "BackendError",
+          status: 503,
+          message: COPY.unreachable,
+        })
+      }
+    })
+
     it("rejects a unique conflict without a key as the gateway said, without listing", async () => {
       const { fetch, calls } = retried([{ id: "b1", ...sent }], "slot")
       const { idempotencyKey: _key, ...withoutKey } = sent
@@ -388,6 +403,28 @@ describe("the CloudHike provider", () => {
     expect(collection.peek()).toEqual([])
     await collection.list()
     expect(collection.peek()).toEqual([{ id: "b1" }])
+  })
+
+  it("drops a list that answers after the session changed", async () => {
+    const localStorage = new MemoryStorage()
+    localStorage.setItem("site:auth:token", "tok")
+    let answerOld: (response: Response) => void = () => {}
+    const { fetch } = gateway([], (call) => {
+      if (!call.url.endsWith("/collections/bookings")) return undefined
+      if (call.headers.authorization) return new Promise<Response>((resolve) => (answerOld = resolve)) as unknown as Response
+      return json({ items: [{ id: "device" }] })
+    })
+    const backend = cloudhike({ localStorage, fetch })
+    const collection = backend.collection("bookings")
+    collection.subscribe(() => {})
+    const old = collection.list()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await backend.auth.signOut()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(collection.peek()).toEqual([{ id: "device" }])
+    answerOld(json({ items: [{ id: "signed-in" }] }))
+    await old
+    expect(collection.peek()).toEqual([{ id: "device" }])
   })
 
   it("says clearly that uploads aren't ready, without sending anything", async () => {
@@ -466,12 +503,16 @@ describe("the local provider", () => {
     expect(servicesCollection.peek().map((item: { id: string }) => item.id)).toEqual([mine.id, "s0"])
   })
 
-  it("refuses local uploads over 1 MB", async () => {
-    await expect(local({ localStorage: new MemoryStorage() }).storage.upload(new Blob([new Uint8Array(1_000_001)]))).rejects.toMatchObject({
-      name: "BackendError",
-      status: 413,
-      message: COPY.fileTooLarge,
-    })
+  it("refuses uploads, as the published site does, until websites have them (UPLOADS-LATER)", async () => {
+    for (const blob of [new Blob(["hi"], { type: "text/plain" }), new Blob([new Uint8Array(1_000_001)])]) {
+      await expect(local({ localStorage: new MemoryStorage() }).storage.upload(blob, "a.txt")).rejects.toMatchObject({
+        name: "BackendError",
+        message: COPY.uploadsNotReady,
+      })
+      await expect(local({ localStorage: new MemoryStorage(), process: production }).storage.upload(blob)).rejects.toMatchObject({
+        message: COPY.uploadsNotReady,
+      })
+    }
   })
 
   it("needs the backend to send email, and sends no identity headers", async () => {

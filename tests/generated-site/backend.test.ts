@@ -6,7 +6,7 @@ import * as zodModule from "zod"
 import { describe, expect, it, vi } from "vitest"
 
 import type { DataCollection } from "@/lib/agent-protocol"
-import { LOCAL_UPLOAD_MAX_BYTES, siteBackendFiles } from "@/lib/generated-site/generate/backend"
+import { siteBackendFiles } from "@/lib/generated-site/generate/backend"
 import { SitePlanError, siteSchemaFiles, siteTypesFile } from "@/lib/generated-site/generate/data"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { SitePlan } from "@/lib/site-protocol"
@@ -334,20 +334,12 @@ describe("createLocalProvider", () => {
     expect(collection.peek().map((i: { id: string }) => i.id)).toEqual(["elsewhere"])
   })
 
-  it("refuses uploads over 1 MB with the friendly message", async () => {
-    expect(LOCAL_UPLOAD_MAX_BYTES).toBe(1_000_000)
-    await expect(provider(new MemoryStorage()).storage.upload(new Blob([new Uint8Array(1_000_001)]))).rejects.toThrow(
-      "Files over 1 MB need the site's backend.",
+  it("refuses uploads until websites have them (UPLOADS-LATER), never keeping a file", async () => {
+    const storage = new MemoryStorage()
+    await expect(provider(storage).storage.upload(new Blob(["hi"], { type: "text/plain" }), "note.txt")).rejects.toThrow(
+      "File uploads aren't ready on this site yet.",
     )
-  })
-
-  it("returns a data URL for small uploads", async () => {
-    const backend = provider(new MemoryStorage())
-    const stored = await backend.storage.upload(new Blob(["hi"], { type: "text/plain" }), "note.txt")
-    expect(stored).toEqual({ url: "data:text/plain;base64,aGk=", name: "note.txt" })
-    const exact = await backend.storage.upload(new Blob([new Uint8Array(LOCAL_UPLOAD_MAX_BYTES)]))
-    expect(exact.url.startsWith("data:application/octet-stream;base64,")).toBe(true)
-    expect(exact.name).toBe("file")
+    expect(storage.values.size).toBe(0)
   })
 
   it("never stores a password", async () => {

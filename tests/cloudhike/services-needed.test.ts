@@ -58,7 +58,12 @@ describe("servicesNeededBy", () => {
     // A name is never made of the end of one screen and the start of the next.
     expect(servicesNeededBy(["use", "Auth()", "upload", "File()"], false)).toEqual(["postgres"])
     expect(servicesNeededBy(["useAuth", "useAuth()"], false)).toEqual(["postgres", "auth"])
-    expect(servicesNeededBy(["useAuth uploadFile", ""], true)).toEqual(["postgres", "auth", "storage"])
+    expect(servicesNeededBy(["useAuth uploadFile", ""], false)).toEqual(["postgres", "auth", "storage"])
+  })
+
+  it("never deploys storage for a website, whose uploads come later (UPLOADS-LATER)", () => {
+    expect(servicesNeededBy(["useAuth uploadFile", ""], true)).toEqual(["postgres", "auth"])
+    expect(servicesNeededBy(["await uploadFile(file)"], true)).toEqual(["postgres"])
   })
 })
 
@@ -87,6 +92,7 @@ describe("servicesTheCodeNeeds", () => {
       { path: "app/(app)/account/bookings/page.tsx", content: "<SignedInOnly><Bookings /></SignedInOnly>" },
       { path: "components/booking/photo-upload.tsx", content: "await uploadFile(file)" },
     ]
-    expect(await servicesTheCodeNeeds(project("web"))).toEqual(["postgres", "auth", "storage"])
+    // A website's uploads aren't ready yet (UPLOADS-LATER), so its uploadFile asks for nothing.
+    expect(await servicesTheCodeNeeds(project("web"))).toEqual(["postgres", "auth"])
   })
 })
