@@ -37,6 +37,8 @@ const OBJECT_MEMBERS = [
 export const SITE_CODE_TYPE_NAMES: readonly string[] = [
   "Auth",
   "AuthUser",
+  "BackendConfig",
+  "BackendError",
   "BackendProvider",
   "COLLECTIONS",
   "Collection",
@@ -44,6 +46,7 @@ export const SITE_CODE_TYPE_NAMES: readonly string[] = [
   "CollectionRecords",
   "Document",
   "FileStorage",
+  "KeyStorage",
   "KeyValueStore",
   "Mailer",
   "NewDocument",
@@ -158,8 +161,11 @@ export function validSeedItems(collection: DataCollection): DataCollection["item
     if (!Object.hasOwn(item, "id") || typeof item.id !== "string" || ids.has(item.id)) return false
     for (const stamp of ["createdAt", "updatedAt"])
       if (Object.hasOwn(item, stamp) && item[stamp] !== undefined && typeof item[stamp] !== "string") return false
-    for (const field of collection.fields)
+    for (const field of collection.fields) {
+      // A unique field may be empty, as a cancelled booking's slot is.
+      if (field.unique && (!Object.hasOwn(item, field.name) || item[field.name] === null || item[field.name] === undefined)) continue
       if (!Object.hasOwn(item, field.name) || !hasType(item[field.name], field)) return false
+    }
     ids.add(item.id)
     return true
   })
@@ -186,7 +192,11 @@ function schemaFile(collection: DataCollection): string {
     `${key("id")}: z.string()`,
     `${key("createdAt")}: z.string().optional()`,
     `${key("updatedAt")}: z.string().optional()`,
-    ...collection.fields.map((field) => `${key(field.name)}: ${ZOD_TYPES[field.type]}${field.references && field.type === "string" ? ".min(1)" : ""}`),
+    // A unique field can be cleared to null, which frees its value for another record, as a cancelled booking frees its slot.
+    ...collection.fields.map(
+      (field) =>
+        `${key(field.name)}: ${ZOD_TYPES[field.type]}${field.references && field.type === "string" ? ".min(1)" : ""}${field.unique ? ".nullable().optional()" : ""}`,
+    ),
   ]
   return [
     `import { z } from "zod";\n`,

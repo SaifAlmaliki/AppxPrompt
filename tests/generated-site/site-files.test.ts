@@ -76,6 +76,16 @@ describe("generatedSiteFiles", () => {
     expect(file(files, "lib/fonts.ts")).toBe(siteFontsFile("calm-clinical", "en"))
   })
 
+  it("points lib/site-hosts.json and lib/backend/config.ts at the plan's backend", () => {
+    const backend = { apiPath: "/api/apps/p1", authUrl: "https://auth.cloudhike.test/api/auth", authKey: "ck_pub", services: [] }
+    const connected = generatedSiteFiles({ ...plan, backend })
+    expect(JSON.parse(file(connected, "lib/site-hosts.json")).connect).toContain("https://auth.cloudhike.test")
+    expect(JSON.parse(file(files, "lib/site-hosts.json")).connect).not.toContain("https://auth.cloudhike.test")
+    expect(file(connected, "lib/backend/config.ts")).toContain('"provider": "cloudhike"')
+    expect(file(files, "lib/backend/config.ts")).toContain('"provider": "local"')
+    expect(file(generatedSiteFiles({ ...plan, locale: "ar" }), "lib/backend/local.ts")).toContain("تحتاج هذه الميزة")
+  })
+
   it("normalizes the design first", () => {
     const unknown = generatedSiteFiles({ ...plan, design: { direction: "calm-clinical", themeId: "nope", mode: "dark" } })
     const first = generatedSiteFiles({ ...plan, design: { direction: "calm-clinical", themeId: "linen", mode: "dark" } })
@@ -96,19 +106,22 @@ describe("generatedSiteFiles", () => {
       "lib/utils.ts",
       "app/(shop)/layout.tsx",
       "lib/backendish.ts",
+      "components/appxish/x.tsx",
       "app/layout.ts",
     ])
       expect(GENERATED_SITE_PATHS(p), p).toBe(false)
-    for (const p of ["lib/backend/anything.ts", "lib/schemas/x/y.ts", "app/(admin)/not-found.tsx", "app/icon.svg"])
+    for (const p of ["lib/backend/anything.ts", "lib/schemas/x/y.ts", "app/(admin)/not-found.tsx", "app/icon.svg", "components/appx/signed-in-only.tsx", "components/appx/x.tsx"])
       expect(GENERATED_SITE_PATHS(p), p).toBe(true)
   })
 
   it("lists the Biome globs for the generated files", () => {
     expect(GENERATED_SITE_FORMAT_IGNORES).toContain("lib/backend/**")
     expect(GENERATED_SITE_FORMAT_IGNORES).toContain("lib/schemas/**")
+    // Written as Biome formats it (template-compile.test.ts checks), so it needs no override in the template.
+    expect(GENERATED_SITE_FORMAT_IGNORES).not.toContain("components/appx/**")
     expect(GENERATED_SITE_FORMAT_IGNORES.filter((g) => /^app\/\((marketing|app|admin)\)\//.test(g))).toHaveLength(12)
     for (const f of files)
-      if (!f.path.startsWith("lib/backend/") && !f.path.startsWith("lib/schemas/"))
+      if (!f.path.startsWith("lib/backend/") && !f.path.startsWith("lib/schemas/") && !f.path.startsWith("components/appx/"))
         expect(GENERATED_SITE_FORMAT_IGNORES, f.path).toContain(f.path)
   })
 

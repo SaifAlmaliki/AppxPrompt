@@ -1,6 +1,8 @@
 // Writes a generated site's server plumbing: lib/env.ts, which checks its secrets, server/http.ts, which
 // every route answers through, and lib/site-hosts.json, the hosts its security headers allow.
 
+import type { SiteBackend } from "@/lib/site-protocol"
+
 /** A server environment variable the site reads through lib/env.ts. `schema` is Zod 4 source. */
 export type SiteEnvVar = { name: string; schema: string; purpose: string }
 
@@ -188,11 +190,15 @@ export function siteImageHosts(): string[] {
   return list([httpsUrl(process.env.IMAGEKIT_URL_ENDPOINT)?.host])
 }
 
-/** The content of lib/site-hosts.json, from AppxPrompt's own settings. */
-export function siteHostsFile(): string {
+/**
+ * The content of lib/site-hosts.json, from AppxPrompt's own settings and the site's backend: the browser calls
+ * AppxPrompt's data API and, once the site has one, CloudHike Auth.
+ */
+export function siteHostsFile(backend?: SiteBackend | null): string {
   const app = httpsUrl(process.env.NEXT_PUBLIC_APP_URL)?.origin
   const localApp = localHttpOrigin(process.env.NEXT_PUBLIC_APP_URL)
-  const hosts: SiteHosts = { images: siteImageHosts(), connect: list([app]), frameAncestors: list([app, localApp]) }
+  const auth = httpsUrl(backend?.authUrl ?? undefined)?.origin
+  const hosts: SiteHosts = { images: siteImageHosts(), connect: list([app, auth]), frameAncestors: list([app, localApp]) }
   const sorted = { connect: hosts.connect, frameAncestors: hosts.frameAncestors, images: hosts.images }
   return JSON.stringify(sorted, null, 2) + "\n"
 }

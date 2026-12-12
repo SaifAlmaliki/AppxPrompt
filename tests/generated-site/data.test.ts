@@ -16,6 +16,7 @@ import {
 } from "@/lib/generated-site/generate/data"
 
 import { loadSiteModule } from "./load"
+import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
 
 const bookings: DataCollection = {
   name: "bookings",
@@ -202,10 +203,13 @@ describe("siteSchemaFiles", () => {
   })
 
   it("keeps the reserved site type names equal to what lib/backend and lib/types.ts export", () => {
-    const files = [...siteBackendFiles([]), { path: "lib/types.ts", content: siteTypesFile([]) }]
+    const files = [
+      ...siteBackendFiles({ ...SITE_PLAN_FIXTURE, collections: [] }).filter((file) => file.path.startsWith("lib/backend/")),
+      { path: "lib/types.ts", content: siteTypesFile([]) },
+    ]
     const exported = new Set<string>()
     for (const file of files) {
-      const program = parse(file.content, { sourceType: "module", plugins: ["typescript"] }).program
+      const program = parse(file.content, { sourceType: "module", plugins: ["typescript", "jsx"] }).program
       for (const node of program.body) {
         if (node.type !== "ExportNamedDeclaration") continue
         const declaration = node.declaration
@@ -222,7 +226,35 @@ describe("siteSchemaFiles", () => {
     const typeLike = [...exported].filter((name) => COMPONENT_NAME.test(name)).sort()
     expect([...SITE_CODE_TYPE_NAMES].sort()).toEqual(typeLike)
     for (const name of SITE_CODE_TYPE_NAMES) expect(RESERVED_TYPE_NAMES).toContain(name)
-    expect(RESERVED_TYPE_NAMES).not.toContain("BackendError")
+    expect(RESERVED_TYPE_NAMES).toContain("BackendError")
+    expect(() => checkSiteCollections([{ ...bookings, typeName: "BackendError" }])).toThrow(/already used by the site's code/)
+  })
+
+  it("lets a unique field be cleared to null", () => {
+    const slots: DataCollection = {
+      name: "bookings",
+      typeName: "Booking",
+      fields: [
+        { name: "time", type: "string" },
+        { name: "slot", type: "string", unique: true },
+        { name: "seat", type: "number", unique: true },
+      ],
+      items: [
+        { id: "b1", time: "09:00", slot: "a", seat: 1 },
+        { id: "b2", time: "10:00", slot: null, seat: null },
+        { id: "b3", time: "11:00" },
+        { id: "b4", time: "12:00", slot: 3 },
+      ],
+    }
+    const [file] = siteSchemaFiles([slots])
+    expect(file.content).toContain('"slot": z.string().nullable().optional()')
+    expect(file.content).toContain('"seat": z.number().nullable().optional()')
+    expect(file.content).toContain('"time": z.string(),')
+    const mod = loadSchemas([slots])
+    expect(mod.bookingSchema.safeParse({ id: "b", time: "x", slot: null, seat: null }).success).toBe(true)
+    expect(mod.bookingSchema.safeParse({ id: "b", time: "x" }).success).toBe(true)
+    expect(mod.bookingSchema.safeParse({ id: "b", time: null }).success).toBe(false)
+    expect(validSeedItems(slots).map((item) => item.id)).toEqual(["b1", "b2", "b3"])
   })
 
   it("says why a field can't be one every record already has", () => {

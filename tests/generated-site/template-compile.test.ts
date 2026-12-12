@@ -112,6 +112,17 @@ async function typeCheck(dir: string): Promise<string> {
   }
 }
 
+async function biome(dir: string, args: string[]): Promise<string> {
+  const bin = templateDependency("@biomejs/biome/bin/biome")
+  try {
+    await run(process.execPath, [bin, ...args], { cwd: dir })
+    return ""
+  } catch (error) {
+    const { stdout, stderr, message } = error as { stdout?: string; stderr?: string; message: string }
+    return `${stdout ?? ""}${stderr ?? ""}` || message
+  }
+}
+
 const boldDark = DESIGN_DIRECTIONS["bold-modern"].themes.find((theme) => theme.mode === "dark")!
 const PLANS: Record<string, SitePlan> = {
   "calm-clinical, light, English": SITE_PLAN_FIXTURE,
@@ -120,6 +131,61 @@ const PLANS: Record<string, SitePlan> = {
     locale: "ar",
     design: { direction: "bold-modern", themeId: boldDark.id, mode: "dark" },
   },
+  "a CloudHike backend and a unique field": {
+    ...SITE_PLAN_FIXTURE,
+    backend: { apiPath: "/api/apps/p1", authUrl: "https://auth.cloudhike.test/api/auth", authKey: "ck_pub", services: ["postgres", "auth"] },
+    collections: SITE_PLAN_FIXTURE.collections.map((collection) =>
+      collection.name === "bookings"
+        ? { ...collection, fields: [...collection.fields, { name: "idempotencyKey", type: "string" as const, unique: true }] }
+        : collection,
+    ),
+  },
+}
+
+// A page written against the backend's whole surface: Phase 3's `backend`, and getBackend, BackendError and SignedInOnly.
+const BACKEND_PAGE: SiteFile = {
+  path: "app/(app)/account/bookings/page.tsx",
+  content: `"use client";
+
+import { SignedInOnly } from "@/components/appx/signed-in-only";
+import {
+  type AuthUser,
+  authHeaders,
+  BackendError,
+  backend,
+  describeList,
+  getBackend,
+  useAuth,
+  useCollection,
+  useStoredValue,
+} from "@/lib/backend";
+import type { Booking } from "@/lib/types";
+
+export default function BookingsPage() {
+  const { items, loading, error, empty, add, reload } = useCollection("bookings");
+  const [theme, saveTheme, { loading: themeLoading }] = useStoredValue("theme", "light");
+  const { user, signOut }: { user: AuthUser | null; signOut: () => Promise<void> } = useAuth();
+  const first: Booking | undefined = items[0];
+  const book = async () => {
+    try {
+      await add({ serviceId: "s1", date: "2026-12-14", time: "09:00", name: "Ana", email: "a@b.c" });
+    } catch (reason) {
+      if (reason instanceof BackendError && reason.code === "conflict") await reload();
+    }
+    await getBackend().collection<Booking>("bookings").list();
+    await backend.refresh();
+    await authHeaders();
+    await saveTheme(theme === "light" ? "dark" : "light");
+  };
+  return (
+    <SignedInOnly signInPath="/sign-in">
+      <p>{[first?.time, loading, error?.message, empty, themeLoading, user?.email, describeList({ items, loading, error }).empty].join(" ")}</p>
+      <button type="button" onClick={book}>Book</button>
+      <button type="button" onClick={signOut}>Sign out</button>
+    </SignedInOnly>
+  );
+}
+`,
 }
 
 describe("generated files in the site template", () => {
@@ -148,7 +214,15 @@ describe("generated files in the site template", () => {
         content: siteFontsFile(direction, locale),
       })),
     )
-    expect(await typeCheck(templateCopy([...kept, ...fonts]))).toBe("")
+    expect(await typeCheck(templateCopy([...kept, ...fonts, BACKEND_PAGE]))).toBe("")
+  })
+
+  it.each(Object.keys(PLANS))("passes the template's Biome as generated for %s", { timeout: 60_000 }, async (name) => {
+    const dir = templateCopy(generatedSiteFiles(PLANS[name]))
+    // components/appx/ is written as Biome formats it, so checking it changes nothing.
+    expect(await biome(dir, ["check", "--vcs-enabled=false", "components/appx"])).toBe("")
+    // lib/backend/ is left out of the formatter, but still linted.
+    expect(await biome(dir, ["lint", "--vcs-enabled=false", "lib/backend"])).toBe("")
   })
 
   // The sample site's pages are the first that compose the library's sections, so they check the sections' props too.

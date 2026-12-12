@@ -31,7 +31,12 @@ const ROUTE_GROUP_FILES = ["(marketing)", "(app)", "(admin)"].flatMap((group) =>
   ["layout", "loading", "error", "not-found"].map((name) => `app/${group}/${name}.tsx`),
 )
 
-const GENERATED_FOLDERS = ["lib/backend/", "lib/schemas/"] as const
+const UNFORMATTED_FOLDERS = ["lib/backend/", "lib/schemas/"] as const
+
+/** Generated as Biome formats it, in every locale, so Biome may run on it without changing it. */
+const FORMATTED_FOLDERS = ["components/appx/"] as const
+
+const GENERATED_FOLDERS = [...UNFORMATTED_FOLDERS, ...FORMATTED_FOLDERS]
 
 const EXACT_PATHS: ReadonlySet<string> = new Set([...FIXED_PATHS, ...ROUTE_GROUP_FILES])
 
@@ -39,11 +44,11 @@ const EXACT_PATHS: ReadonlySet<string> = new Set([...FIXED_PATHS, ...ROUTE_GROUP
 export const GENERATED_SITE_PATHS = (path: string): boolean =>
   EXACT_PATHS.has(path) || GENERATED_FOLDERS.some((folder) => path.startsWith(folder) && path.length > folder.length)
 
-/** Biome `includes` globs for the generated files, so the formatter never rewrites them. */
+/** Biome `includes` globs for the generated files that aren't written as Biome formats them, so it never rewrites them. */
 export const GENERATED_SITE_FORMAT_IGNORES: readonly string[] = [
   ...FIXED_PATHS,
   ...ROUTE_GROUP_FILES,
-  ...GENERATED_FOLDERS.map((folder) => `${folder}**`),
+  ...UNFORMATTED_FOLDERS.map((folder) => `${folder}**`),
 ]
 
 function byPath(a: SiteFile, b: SiteFile): number {
@@ -62,10 +67,10 @@ export function generatedSiteFiles(plan: SitePlan): SiteFile[] {
     { path: "lib/site-config.ts", content: siteConfigFile(normalized) },
     ...siteSchemaFiles(collections),
     { path: "lib/types.ts", content: siteTypesFile(collections) },
-    ...siteBackendFiles(collections),
+    ...siteBackendFiles({ ...normalized, collections }),
     { path: "lib/env.ts", content: siteEnvFile() },
     { path: "server/http.ts", content: SITE_HTTP_FILE },
-    { path: "lib/site-hosts.json", content: siteHostsFile() },
+    { path: "lib/site-hosts.json", content: siteHostsFile(plan.backend) },
     ...siteShellFiles(normalized),
   ].sort(byPath)
 }

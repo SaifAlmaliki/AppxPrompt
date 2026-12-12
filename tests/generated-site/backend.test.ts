@@ -9,8 +9,10 @@ import type { DataCollection } from "@/lib/agent-protocol"
 import { LOCAL_UPLOAD_MAX_BYTES, siteBackendFiles } from "@/lib/generated-site/generate/backend"
 import { SitePlanError, siteSchemaFiles, siteTypesFile } from "@/lib/generated-site/generate/data"
 import type { SiteFile } from "@/lib/generated-site/files"
+import type { SitePlan } from "@/lib/site-protocol"
 
 import { loadSiteModule } from "./load"
+import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
 
 const bookings: DataCollection = {
   name: "bookings",
@@ -27,8 +29,12 @@ const bookings: DataCollection = {
   ],
 }
 
+function planWith(collections: DataCollection[]): SitePlan {
+  return { ...SITE_PLAN_FIXTURE, collections }
+}
+
 const files: SiteFile[] = [
-  ...siteBackendFiles([bookings]),
+  ...siteBackendFiles(planWith([bookings])),
   ...siteSchemaFiles([bookings]),
   { path: "lib/types.ts", content: siteTypesFile([bookings]) },
 ]
@@ -85,17 +91,22 @@ const seedIds = ["b1"]
 
 describe("siteBackendFiles", () => {
   it("writes the backend files, all parseable", () => {
-    expect(siteBackendFiles([bookings]).map((f) => f.path)).toEqual([
+    expect(siteBackendFiles(planWith([bookings])).map((f) => f.path)).toEqual([
       "lib/backend/types.ts",
+      "lib/backend/config.ts",
       "lib/backend/seed.ts",
+      "lib/backend/storage.ts",
       "lib/backend/local.ts",
+      "lib/backend/cloudhike.ts",
       "lib/backend/provider.ts",
       "lib/backend/hooks.ts",
+      "lib/backend/list-state.ts",
       "lib/backend/index.ts",
+      "components/appx/signed-in-only.tsx",
     ])
-    for (const f of siteBackendFiles([bookings]))
-      expect(() => parse(f.content, { sourceType: "module", plugins: ["typescript"] }), f.path).not.toThrow()
-    expect(siteBackendFiles([bookings])).toEqual(siteBackendFiles([bookings]))
+    for (const f of siteBackendFiles(planWith([bookings])))
+      expect(() => parse(f.content, { sourceType: "module", plugins: ["typescript", "jsx"] }), f.path).not.toThrow()
+    expect(siteBackendFiles(planWith([bookings]))).toEqual(siteBackendFiles(planWith([bookings])))
   })
 
   it("marks the hooks as client code and exports them from the index", () => {
@@ -120,7 +131,7 @@ describe("siteBackendFiles", () => {
   })
 
   it("checks the collections", () => {
-    expect(() => siteBackendFiles([{ ...bookings, name: "constructor stuff" }])).toThrow(SitePlanError)
+    expect(() => siteBackendFiles(planWith([{ ...bookings, name: "constructor stuff" }]))).toThrow(SitePlanError)
   })
 })
 
@@ -326,7 +337,7 @@ describe("createLocalProvider", () => {
   it("refuses uploads over 1 MB with the friendly message", async () => {
     expect(LOCAL_UPLOAD_MAX_BYTES).toBe(1_000_000)
     await expect(provider(new MemoryStorage()).storage.upload(new Blob([new Uint8Array(1_000_001)]))).rejects.toThrow(
-      "Files over 1 MB need the CloudHike backend.",
+      "Files over 1 MB need the site's backend.",
     )
   })
 
@@ -350,7 +361,7 @@ describe("createLocalProvider", () => {
   })
 
   it("can't send email", async () => {
-    await expect(provider(new MemoryStorage()).email.sendToMe("s", "t")).rejects.toThrow("CloudHike")
+    await expect(provider(new MemoryStorage()).email.sendToMe("s", "t")).rejects.toThrow("This needs the site's backend.")
   })
 })
 
