@@ -23,7 +23,7 @@ async function ownedProject({ params }: Context) {
   if (!user) return { failure: await error("signInRequired", 401) }
   const access = await getProjectAccess(projectId, user.id)
   if (access?.role !== "owner") return { failure: await error("projectNotFound", 404) }
-  return { project: access.project }
+  return { project: access.project, user }
 }
 
 async function isAgentWorking(project: { id: string; status: string }) {
@@ -81,13 +81,31 @@ export async function PATCH(request: Request, context: Context) {
   return NextResponse.json({ name })
 }
 
-/** Deletes the project and its uploaded files. What it published elsewhere stays there. */
+/**
+ * Deletes the project and its uploaded files. A website's hosted site goes offline first. What a project published
+ * elsewhere (an app's web export, GitHub, CloudHike) stays there.
+ */
 export async function DELETE(_request: Request, context: Context) {
   const owned = await ownedProject(context)
   if (owned.failure) return owned.failure
-  const { project } = owned
+  const { project, user } = owned
 
   if (await isAgentWorking(project)) return error("agentBusyDelete", 409)
+
+  if (isWebPlatform(project.platform)) {
+    // Loaded here, so deleting a mobile project never loads the publisher.
+    const { publishSnapshotRunning } = await import("@/lib/publish/site/snapshot")
+    if (await publishSnapshotRunning(project)) return error("sitePublishRunning", 409)
+    const { deleteSiteHosting } = await import("@/lib/publish/site/publish")
+    try {
+      await deleteSiteHosting(project.id, user.id)
+    } catch (cause) {
+      // The project stays, so AppxPrompt never loses track of a site it still hosts. The error's name only, since its
+      // message may quote a value.
+      console.error(`Taking the website of project ${project.id} offline failed (${cause instanceof Error ? cause.name : typeof cause}).`)
+      return error("siteDeleteFailed", 502)
+    }
+  }
 
   const assets = await db
     .select({ storageKey: projectAssets.storageKey })

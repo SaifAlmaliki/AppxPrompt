@@ -189,6 +189,7 @@
     "delete": {
       "title": "Delete {name}?",
       "description": "Its screens, chat, and files are gone for good, including for anyone it's shared with. Its website, GitHub repository, and CloudHike backend stay where they are.",
+      "descriptionWebsite": "Its pages, chat, and files are gone for good, including for anyone it's shared with. Its published website goes offline too. Its GitHub repository and CloudHike backend stay where they are.",
       "cancel": "Cancel",
       "confirm": "Delete project"
     },
@@ -2101,6 +2102,7 @@
     "sitePublishStartFailed": "Publishing couldn't start. Try again.",
     "sitePublishNeverReached": "Publishing stopped before it finished. Try again.",
     "sitePublishCancelled": "Publishing was cancelled. Try again.",
+    "siteDeleteFailed": "We couldn't take the website offline, so the project wasn't deleted. Try again.",
     "siteBadgeLocked": "Removing the badge is part of Pro.",
     "siteCheckFailed": "Couldn't check on your site. Try again."
   },

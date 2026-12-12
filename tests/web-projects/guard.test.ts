@@ -29,6 +29,7 @@ const PLATFORM_BRANCHED_ROUTES = [
   "app/api/projects/[projectId]/images/route.ts",
   "app/api/projects/[projectId]/backend/connect/route.ts",
   "app/api/projects/[projectId]/backend/route.ts",
+  "app/api/projects/[projectId]/route.ts",
 ]
 
 // Routes only a website's owner may use.

@@ -314,7 +314,7 @@ function DeleteDialog({
       <AlertDialogContent className="rounded-3xl">
         <AlertDialogHeader>
           <AlertDialogTitle>{t("title", { name: project.name })}</AlertDialogTitle>
-          <AlertDialogDescription>{t("description")}</AlertDialogDescription>
+          <AlertDialogDescription>{t(project.platform === "web" ? "descriptionWebsite" : "description")}</AlertDialogDescription>
         </AlertDialogHeader>
         {error && (
           <p role="alert" dir="auto" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
