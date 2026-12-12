@@ -19,7 +19,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs())
 
 /** A site inside AppxPrompt's frame: its parent, the message listeners it adds, and a clock it can be moved by. */
-function framed(options: { nodeEnv?: string; topLevel?: boolean } = {}) {
+function framed(options: { nodeEnv?: string; topLevel?: boolean; start?: boolean } = {}) {
   const parent = { postMessage: vi.fn() }
   type Listener = (event: { source: unknown; origin: string; data: unknown }) => void
   const listeners: Listener[] = []
@@ -45,15 +45,14 @@ function framed(options: { nodeEnv?: string; topLevel?: boolean } = {}) {
     localStorage: null,
     process: { env: { NODE_ENV: options.nodeEnv ?? "development" } },
   })
-  const backend = module.getBackend()
-  const refresh = vi.spyOn(backend, "refresh")
+  const refresh = options.start === false ? null : vi.spyOn(module.getBackend(), "refresh")
   const send = (data: unknown, from: { source?: unknown; origin?: string } = {}) => {
     for (const listener of listeners) listener({ source: from.source ?? parent, origin: from.origin ?? APP, data })
   }
   const tick = () => {
     for (const run of timers.values()) run()
   }
-  return { parent, listeners, timers, setInterval, clearInterval, refresh, send, tick }
+  return { module, parent, listeners, timers, setInterval, clearInterval, refresh: refresh!, send, tick }
 }
 
 describe("the site's backend in AppxPrompt's preview", () => {
@@ -98,6 +97,54 @@ describe("the site's backend in AppxPrompt's preview", () => {
       site.send({ type: SITE_SYNC_MESSAGE, syncing: true })
       expect(site.setInterval).not.toHaveBeenCalled()
     }
+  })
+
+  it("runs what's added with onPreviewSync on each sync, with the provider's own refresh, until it's removed", () => {
+    const site = framed()
+    const admin = vi.fn()
+    const remove = site.module.onPreviewSync(admin)
+    site.tick()
+    expect(admin).not.toHaveBeenCalled()
+    site.send({ type: SITE_SYNC_MESSAGE, syncing: true })
+    site.tick()
+    site.tick()
+    expect(admin).toHaveBeenCalledTimes(2)
+    expect(site.refresh).toHaveBeenCalledTimes(2)
+    remove()
+    site.tick()
+    expect(admin).toHaveBeenCalledTimes(2)
+    expect(site.refresh).toHaveBeenCalledTimes(3)
+  })
+
+  it("starts the backend when something is added, so a page that only lists admin data still follows the preview", () => {
+    const site = framed({ start: false })
+    expect(site.parent.postMessage).not.toHaveBeenCalled()
+    const admin = vi.fn()
+    site.module.onPreviewSync(admin)
+    site.module.onPreviewSync(vi.fn())
+    expect(site.parent.postMessage).toHaveBeenCalledTimes(1)
+    expect(site.parent.postMessage).toHaveBeenCalledWith({ type: SITE_BACKEND_READY }, APP)
+    site.send({ type: SITE_SYNC_MESSAGE, syncing: true })
+    site.tick()
+    expect(admin).toHaveBeenCalledTimes(1)
+  })
+
+  it("never runs them in production or outside a frame", () => {
+    for (const site of [framed({ nodeEnv: "production" }), framed({ topLevel: true })]) {
+      const admin = vi.fn()
+      site.module.onPreviewSync(admin)
+      site.send({ type: SITE_SYNC_MESSAGE, syncing: true })
+      site.tick()
+      expect(site.timers.size).toBe(0)
+      expect(admin).not.toHaveBeenCalled()
+    }
+  })
+
+  it("adds nothing on the server, where there's no window", () => {
+    const module = loadSiteModule(files, "lib/backend/provider.ts", {}, { window: undefined, process: { env: { NODE_ENV: "development" } } })
+    const remove = module.onPreviewSync(() => {})
+    expect(typeof remove).toBe("function")
+    remove()
   })
 
   it("does nothing when AppxPrompt's address isn't known", () => {

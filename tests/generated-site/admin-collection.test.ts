@@ -209,6 +209,94 @@ describe("useAdminCollection on CloudHike", () => {
   })
 })
 
+describe("useAdminCollection while AppxPrompt's preview syncs", () => {
+  const APP = "https://appx.test"
+
+  /** The site inside AppxPrompt's frame, in development, with the sync timer in the test's hands. */
+  function framedGlobals() {
+    const parent = { postMessage: vi.fn() }
+    type Listener = (event: { source: unknown; origin: string; data: unknown }) => void
+    const listeners: Listener[] = []
+    const frameWindow = {
+      parent,
+      addEventListener: (type: string, listener: Listener) => {
+        if (type === "message") listeners.push(listener)
+      },
+    }
+    const timers = new Map<number, () => void>()
+    let next = 1
+    const globals = {
+      window: frameWindow,
+      setInterval: (run: () => void) => {
+        timers.set(next, run)
+        return next++
+      },
+      clearInterval: (id: number) => timers.delete(id),
+    }
+    const sync = (syncing: boolean) => {
+      for (const listener of listeners) listener({ source: parent, origin: APP, data: { type: "appx:syncing", syncing } })
+    }
+    const tick = () => act(async () => {
+      for (const run of timers.values()) run()
+      await new Promise<void>((resolve) => setTimeout(resolve, 10))
+    })
+    return { parent, globals, sync, tick }
+  }
+
+  it("loads the admin's lists on screen again on each sync, on CloudHike", async () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", `${APP}/`)
+    try {
+      win.localStorage.clear()
+      let items = [{ id: "s1", name: "Real treatment" }]
+      const fetch = vi.fn(async (_url: string, _init?: RequestInit) => json({ items }))
+      const frame = framedGlobals()
+      const page = load(CLOUDHIKE, { fetch, AbortSignal, ...frame.globals })
+      const root = createRoot(container())
+      await act(async () => root.render(React.createElement(page.default)))
+      await settle()
+      expect(frame.parent.postMessage).toHaveBeenCalledWith({ type: "appx:backend-ready" }, APP)
+      expect(fetch).toHaveBeenCalledTimes(1)
+
+      frame.sync(true)
+      items = [{ id: "s2", name: "Added elsewhere" }, ...items]
+      await frame.tick()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch.mock.calls[1][0]).toBe("/api/appx/admin/services")
+      expect(page.renders.at(-1)).toBe("Added elsewhere,Real treatment|false|-|false")
+
+      frame.sync(false)
+      await frame.tick()
+      expect(fetch).toHaveBeenCalledTimes(2)
+
+      // Off the page, a list isn't loaded again.
+      frame.sync(true)
+      await act(async () => root.unmount())
+      await frame.tick()
+      expect(fetch).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it("never syncs in production", async () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", `${APP}/`)
+    try {
+      win.localStorage.clear()
+      const fetch = vi.fn(async () => json({ items: [] }))
+      const frame = framedGlobals()
+      const page = load(CLOUDHIKE, { fetch, AbortSignal, ...frame.globals, process: { env: { NODE_ENV: "production" } } })
+      await act(async () => createRoot(container()).render(React.createElement(page.default)))
+      await settle()
+      frame.sync(true)
+      await frame.tick()
+      expect(frame.parent.postMessage).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
 describe("useAdminCollection on the local backend", () => {
   it("reads all of this browser's data, but never draws it on the server", async () => {
     win.localStorage.clear()

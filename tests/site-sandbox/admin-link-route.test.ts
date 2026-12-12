@@ -23,7 +23,7 @@ vi.mock("@/db", () => ({
   },
 }))
 vi.mock("@/lib/i18n/server", () => ({
-  errorResponse: async (key: string, status: number) => Response.json({ key }, { status }),
+  errorResponse: async (key: string, status: number, extra: Record<string, unknown> = {}) => Response.json({ key, ...extra }, { status }),
 }))
 vi.mock("@/lib/site-sandbox/state", () => ({ dbSiteSandboxStore: { get: mocks.get } }))
 vi.mock("@/lib/site-sandbox/runner", () => ({ getSiteRunner: () => mocks.runner }))
@@ -110,11 +110,15 @@ describe("POST site-admin-link", () => {
     ["a deadline of now", { userId: 7, sandboxId: "sb_1", domain: DOMAIN, deadlineAt: new Date(NOW) }],
   ])("409s sitePreviewNotRunning with %s and starts no VM", async (_label, sandbox) => {
     mocks.sandbox = sandbox
-    await expectError(await post(), 409, "sitePreviewNotRunning")
+    const response = await post()
+    expect((await response.clone().json()).reason).toBe("sitePreviewNotRunning")
+    await expectError(response, 409, "sitePreviewNotRunning")
   })
 
   it("409s siteNotPublished for target live, even while the preview runs", async () => {
-    await expectError(await postJson({ target: "live" }), 409, "siteNotPublished")
+    const response = await postJson({ target: "live" })
+    expect((await response.clone().json()).reason).toBe("siteNotPublished")
+    await expectError(response, 409, "siteNotPublished")
     expect(mocks.get).not.toHaveBeenCalled()
   })
 

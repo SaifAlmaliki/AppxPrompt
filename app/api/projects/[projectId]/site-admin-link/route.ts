@@ -35,12 +35,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
 
   const target = await targetOf(request)
   if (!target) return errorResponse("invalidRequest", 400)
-  if (target === "live") return errorResponse("siteNotPublished", 409)
+  // Each 409 names its reason, as the site's other routes do, so the workspace can say which.
+  if (target === "live") return errorResponse("siteNotPublished", 409, { reason: "siteNotPublished" })
 
   const now = Date.now()
   const sandbox = await dbSiteSandboxStore.get(project.id)
   if (!sandbox?.domain || !sandbox.deadlineAt || sandbox.deadlineAt.getTime() <= now) {
-    return errorResponse("sitePreviewNotRunning", 409)
+    return errorResponse("sitePreviewNotRunning", 409, { reason: "sitePreviewNotRunning" })
   }
 
   const adminPath = adminPathFor((project.plan ?? {}) as Pick<SitePlan, "pages">)

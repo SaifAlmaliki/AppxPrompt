@@ -870,6 +870,9 @@ const SYNC_INTERVAL_MS = ${SITE_SYNC_INTERVAL_MS};
 
 let current: BackendProvider | null = null;
 
+// What else loads again on each sync, beside the provider's own lists, such as the admin's.
+const syncRefreshers = new Set<() => void>();
+
 // While AppxPrompt's preview frames the site, it can ask the site to load its data again every few seconds,
 // for changes made somewhere else. Only AppxPrompt's own frame is listened to, and never on the published site.
 function followPreview(backend: BackendProvider) {
@@ -881,7 +884,10 @@ function followPreview(backend: BackendProvider) {
     const data = event.data as { type?: unknown; syncing?: unknown } | null;
     if (typeof data !== "object" || data === null || data.type !== SYNC_MESSAGE || typeof data.syncing !== "boolean") return;
     if (data.syncing && timer === null) {
-      timer = setInterval(() => backend.refresh(), SYNC_INTERVAL_MS);
+      timer = setInterval(() => {
+        backend.refresh();
+        for (const refresh of syncRefreshers) refresh();
+      }, SYNC_INTERVAL_MS);
     } else if (!data.syncing && timer !== null) {
       clearInterval(timer);
       timer = null;
@@ -901,6 +907,18 @@ export function getBackend(): BackendProvider {
   current = backendConfig.provider === "cloudhike" ? createCloudHikeProvider(backendConfig) : createLocalProvider();
   followPreview(current);
   return current;
+}
+
+/**
+ * Adds what loads again each time AppxPrompt's preview syncs, and gives back what removes it. Only ever run while
+ * AppxPrompt frames the site in development. In the browser it starts the backend, which is what follows the preview.
+ */
+export function onPreviewSync(refresh: () => void): () => void {
+  syncRefreshers.add(refresh);
+  if (typeof window !== "undefined") getBackend();
+  return () => {
+    syncRefreshers.delete(refresh);
+  };
 }
 
 // A provider's own names. \`then\` and symbols are what await, bundlers and dev tools look for on any value.

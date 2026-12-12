@@ -88,9 +88,17 @@ describe("DELETE backend", () => {
     expect(mocks.siteBackendChanged.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.disconnectProject.mock.invocationCallOrder[0])
   })
 
+  it("answers a website's disconnect with the generated files it rewrote, beside the status", async () => {
+    const files = [{ path: "lib/backend/config.ts", content: "local" }]
+    mocks.siteBackendChanged.mockResolvedValue(files)
+    expect(await (await DELETE(new Request("http://x"), params())).json()).toEqual({ ...mocks.status, files })
+  })
+
   it("leaves a mobile app's disconnect as it was", async () => {
     mocks.project = { id: PROJECT, platform: "android" }
-    expect((await DELETE(new Request("http://x"), params())).status).toBe(200)
+    const response = await DELETE(new Request("http://x"), params())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(mocks.status)
     expect(mocks.disconnectProject).toHaveBeenCalledWith(PROJECT, 7)
     expect(mocks.siteBackendChanged).not.toHaveBeenCalled()
   })

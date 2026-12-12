@@ -65,6 +65,10 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   if (status.state === "provisioning") return error("backendBusy", 409)
   await disconnectProject(project.id, user.id)
   // The website's preview holds the server key the disconnect replaced, and its generated files the old backend.
-  if (isWebPlatform(project.platform)) await siteBackendChanged(project.id, "disconnected")
+  // The workspace is sent the files rewritten for that, so its Code tab shows them.
+  if (isWebPlatform(project.platform)) {
+    const files = await siteBackendChanged(project.id, "disconnected")
+    return NextResponse.json({ ...(await getBackendStatus(project.id, user.id, t)), files })
+  }
   return NextResponse.json(await getBackendStatus(project.id, user.id, t))
 }

@@ -352,7 +352,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { backendConfig } from "./config";
 import { describeList } from "./list-state";
-import { getBackend } from "./provider";
+import { getBackend, onPreviewSync } from "./provider";
 import { BackendError } from "./types";
 import type { Collection, Document, NewDocument } from "./types";
 
@@ -489,22 +489,48 @@ function subscribeStatus(listener: () => void) {
 const serverItems = () => NO_RECORDS;
 const serverStatus = () => LOADING;
 
+function load(name: string) {
+  return adminList(name)
+    .list()
+    .then(
+      () => setStatus(name, { loading: false, error: null }),
+      (reason: unknown) => setStatus(name, { loading: false, error: toError(reason) })
+    );
+}
+
+// How many hooks show each collection now.
+const mounted = new Map<string, number>();
+let followingSync = false;
+
+// While AppxPrompt's preview syncs, the lists on the page load again, as useCollection's do. The local backend's
+// lists are its own collections, which it loads again itself.
+function followSync() {
+  if (followingSync) return;
+  followingSync = true;
+  onPreviewSync(() => {
+    if (backendConfig.provider !== "cloudhike") return;
+    for (const [name, count] of mounted) if (count > 0) void load(name);
+  });
+}
+
 /** Every record of a collection, for the site's owner, with functions to change them. The same shape as useCollection. */
 export function useAdminCollection<T extends Document = Document>(name: string) {
-  const subscribe = useCallback((listener: () => void) => adminList<T>(name).subscribe(listener), [name]);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      followSync();
+      mounted.set(name, (mounted.get(name) ?? 0) + 1);
+      const unsubscribe = adminList<T>(name).subscribe(listener);
+      return () => {
+        mounted.set(name, (mounted.get(name) ?? 1) - 1);
+        unsubscribe();
+      };
+    },
+    [name]
+  );
   const items = useSyncExternalStore<T[]>(subscribe, () => adminList<T>(name).peek(), serverItems);
   const { loading, error } = useSyncExternalStore(subscribeStatus, () => statuses.get(name) ?? LOADING, serverStatus);
 
-  const reload = useCallback(
-    () =>
-      adminList<T>(name)
-        .list()
-        .then(
-          () => setStatus(name, { loading: false, error: null }),
-          (reason: unknown) => setStatus(name, { loading: false, error: toError(reason) })
-        ),
-    [name]
-  );
+  const reload = useCallback(() => load(name), [name]);
 
   useEffect(() => {
     void reload();
