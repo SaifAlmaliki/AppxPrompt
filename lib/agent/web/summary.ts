@@ -3,7 +3,17 @@
 import type { Locale } from "@/i18n/config"
 import { listNames } from "@/lib/agent/builder"
 import { isolate } from "@/lib/i18n/activity"
-import { translatorFor } from "@/lib/i18n/server"
+import { translatorFor, type Translator } from "@/lib/i18n/server"
+
+/** What a finished build says of the site's data: set up on CloudHike just now, or where it's saved. */
+export type SiteBackendNote = "local" | "cloud" | { ok: true } | { ok: false; message: string }
+
+function backendNote(note: SiteBackendNote | null | undefined, t: Translator<"agentMessages">): string {
+  if (!note) return ""
+  if (note === "local") return ` ${t("backendLocal")}`
+  if (note === "cloud") return ` ${t("backendCloud")}`
+  return ` ${note.ok ? t("backendSynced") : t("backendFailed", { message: note.message })}`
+}
 
 export type SiteBuildOutcome = {
   siteName: string
@@ -17,16 +27,18 @@ export type SiteBuildOutcome = {
   unavailable: boolean
   /** The credits given back. */
   refunded: number
+  /** Said after a site that's ready. */
+  backend?: SiteBackendNote | null
 }
 
 /** What the build did, in the project's chat language. Page names are agent-authored, so in Arabic each keeps its own direction. */
-export function siteBuildSummary({ siteName, done, failed, gateFailed, unavailable, refunded }: SiteBuildOutcome, locale: Locale): string {
+export function siteBuildSummary({ siteName, done, failed, gateFailed, unavailable, refunded, backend }: SiteBuildOutcome, locale: Locale): string {
   const t = translatorFor(locale, "agentMessages")
   const names = (list: string[]) => listNames(locale === "ar" ? list.map(isolate) : list, locale)
   const refundNote = refunded > 0 ? ` ${t("refund", { credits: refunded })}` : ""
 
   if (failed.length === 0 && !gateFailed && !unavailable) {
-    return t("siteReady", { siteName, count: done.length, names: names(done) })
+    return `${t("siteReady", { siteName, count: done.length, names: names(done) })}${backendNote(backend, t)}`
   }
   if (unavailable) return t("siteBuildUnavailable", { refundNote })
   // When pages failed too, naming them says more than the gate does.
@@ -56,11 +68,13 @@ export type SiteChangesOutcome = {
   unavailable: boolean
   /** The credits given back. */
   refunded: number
+  /** Said after a round that's done. */
+  backend?: SiteBackendNote | null
 }
 
 /** What a round of changes did, in the project's chat language, as mobile's changes summary says it. Names keep their own direction in Arabic. */
 export function siteChangesSummary(
-  { added, updated, removed, kept, notAdded, gateFailed, unavailable, refunded }: SiteChangesOutcome,
+  { added, updated, removed, kept, notAdded, gateFailed, unavailable, refunded, backend }: SiteChangesOutcome,
   locale: Locale,
 ): string {
   const t = translatorFor(locale, "agentMessages")
@@ -77,7 +91,7 @@ export function siteChangesSummary(
   const notAddedNote = notAdded.length > 0 ? t("siteChangesNotAdded", { names: names(notAdded) }) : null
 
   if (kept.length === 0 && !gateFailed) {
-    return t("changesSummary", { what: what ?? t("changesNone"), missed: notAddedNote ? ` ${notAddedNote}` : "" })
+    return `${t("changesSummary", { what: what ?? t("changesNone"), missed: notAddedNote ? ` ${notAddedNote}` : "" })}${backendNote(backend, t)}`
   }
   const parts = [
     what,

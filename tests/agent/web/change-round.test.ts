@@ -157,6 +157,7 @@ function harness(start: { plan: SitePlan; pages?: Row[]; files?: SiteFile[]; bui
     refund: vi.fn(async (_buildId: string, opts: { all?: boolean } = {}) =>
       opts.all ? CHARGED : Math.min(CHARGED, buildCost(state.plan, sitePageCosts(state.pages, new Map(state.files)))),
     ),
+    backend: { isLinked: vi.fn(async () => false), setUp: vi.fn() },
     sleep: vi.fn(async () => {}),
     now: () => 0,
   }

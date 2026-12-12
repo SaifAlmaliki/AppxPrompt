@@ -27,7 +27,7 @@ import {
 } from "@/lib/agent/web/pages-store"
 import { agentWrittenPaths, filesInOutput, nextGateStep, runGateStep } from "@/lib/agent/web/quality-gate"
 import { mergeSitePlan } from "@/lib/agent/web/site-plan"
-import { siteBuildSummary, siteChangesSummary } from "@/lib/agent/web/summary"
+import { type SiteBackendNote, siteBuildSummary, siteChangesSummary } from "@/lib/agent/web/summary"
 import { siteFileKind } from "@/lib/agent/web/validate-site-file"
 import {
   fixSiteFile,
@@ -40,11 +40,12 @@ import {
   writeSiteFile,
 } from "@/lib/agent/web/writers"
 import { refundUnfinishedBuild } from "@/lib/billing/credits"
+import { isBackendLinked, setUpBackend } from "@/lib/cloudhike/backend"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { staleSitePaths, unbuiltPagePaths } from "@/lib/generated-site/stale"
 import { deleteSiteFiles, listSiteFiles, putSiteFiles } from "@/lib/generated-site/store"
-import { chatLocale } from "@/lib/i18n/server"
+import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { fillGeneratedImages, hasGeneratedImages } from "@/lib/imagekit"
 import type { ProjectStatus } from "@/lib/projects"
 import { getSiteRunner, SiteNotRunningError, type SiteRunner } from "@/lib/site-sandbox/runner"
@@ -163,6 +164,7 @@ export type SiteBuildDeps = {
   writers: { foundation: typeof generateSiteFoundation; write: typeof writeSiteFile; fix: typeof fixSiteFile; review: typeof reviewSitePage }
   fillImages: typeof fillGeneratedImages
   refund: typeof refundUnfinishedBuild
+  backend: { isLinked: typeof isBackendLinked; setUp: typeof setUpBackend }
   sleep(ms: number): Promise<void>
   now(): number
 }
@@ -195,6 +197,7 @@ export function productionSiteBuildDeps(): SiteBuildDeps {
     writers: { foundation: generateSiteFoundation, write: writeSiteFile, fix: fixSiteFile, review: reviewSitePage },
     fillImages: fillGeneratedImages,
     refund: refundUnfinishedBuild,
+    backend: { isLinked: isBackendLinked, setUp: setUpBackend },
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
   }
@@ -1042,6 +1045,34 @@ async function gateFixStep(c: Step) {
 
 // ---- The end ----
 
+/**
+ * Brings the CloudHike backend of a build where nothing failed up to date, as a mobile build does. Deploying can take
+ * minutes, so it gets a step of its own: the first finish says so, notes it in the plan and asks for another step
+ * ("next-step"), and the finish after sets it up, which is safe to repeat. A setup that fails never fails the build.
+ * Otherwise, what the summary says of the site's data.
+ */
+async function finishBackend(c: Step, clean: boolean): Promise<SiteBackendNote | "next-step" | null> {
+  if (!clean) return null
+  if (!(await c.deps.backend.isLinked(c.project))) return c.plan.backend ? "cloud" : "local"
+  c.log.emit(statusEvent("settingUpBackend"))
+  if (c.plan.buildSteps?.backendBuild !== c.log.buildId) {
+    await c.log.flush()
+    const plan = await c.deps.mergePlan(c.project.id, { buildSteps: { foundation: true, shell: true, backendBuild: c.log.buildId } })
+    c.log.emit({ type: "site-plan", plan })
+    return "next-step"
+  }
+  let result: Awaited<ReturnType<typeof setUpBackend>>
+  try {
+    result = await c.deps.backend.setUp(c.project, { emit: (event) => c.log.emit(event) })
+  } catch (error) {
+    throwIfLost(c, error)
+    console.error(`Setting up the backend of ${c.project.id} after its build failed`, error)
+    result = { ok: false, message: translatorFor(chatLocale(c.project), "errors")("backendSetupFailed") }
+  }
+  await c.log.flush()
+  return result.ok ? { ok: true } : { ok: false, message: result.message }
+}
+
 async function finishStep(c: Step) {
   const { deps, project, plan, build } = c
   /** A round of changes, as it stands once finish has handed back what failed. */
@@ -1111,6 +1142,8 @@ async function finishStep(c: Step) {
   const gateUnblamed = gateFailure !== null && blamed.length === 0
   if (pending) return finishChanges(c, pending, { done, notDone, gateUnblamed, gateFailed: gateFailure !== null })
   const status: ProjectStatus = notDone.length === 0 && (build.gatePassed || done.length === 0) ? "ready" : "failed"
+  const backend = await finishBackend(c, status === "ready")
+  if (backend === "next-step") return true
 
   await c.log.flush()
   await deps.setProjectStatus(project.id, status)
@@ -1125,6 +1158,7 @@ async function finishStep(c: Step) {
       gateFailed: gateFailure !== null,
       unavailable: status === "failed" && build.vmUnavailable,
       refunded,
+      backend,
     },
     chatLocale(project),
   )
@@ -1157,6 +1191,8 @@ async function finishChanges(
   const unchangedComponents = leftQueue.filter((label) => !pending.added.includes(label))
   const ok = notDone.length === 0 && kept.length === 0 && failedEdits.length === 0 && unchangedComponents.length === 0
   const status: ProjectStatus = ok && (build.gatePassed || done.length === 0) ? "ready" : "failed"
+  const backend = await finishBackend(c, status === "ready")
+  if (backend === "next-step") return true
 
   await c.log.flush()
   await deps.setProjectStatus(project.id, status)
@@ -1186,6 +1222,8 @@ async function finishChanges(
       gateFailed: gateFailed && gateUnblamed,
       unavailable: status === "failed" && build.vmUnavailable,
       refunded,
+      // As on mobile, a round of changes only mentions the backend it just set up.
+      backend: backend === "local" || backend === "cloud" ? null : backend,
     },
     chatLocale(project),
   )

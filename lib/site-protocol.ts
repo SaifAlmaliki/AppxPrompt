@@ -87,8 +87,11 @@ export type SitePendingChanges = {
   removed: string[]
 }
 
-/** The build's whole-site steps that have finished: the generated foundation files and the site's shell. */
-export type SiteBuildSteps = { foundation: boolean; shell: boolean }
+/**
+ * The build's whole-site steps that have finished: the generated foundation files and the site's shell.
+ * `backendBuild` is the build whose finish has given its backend setup a step of its own.
+ */
+export type SiteBuildSteps = { foundation: boolean; shell: boolean; backendBuild?: string }
 
 export type SitePlan = {
   siteName: string

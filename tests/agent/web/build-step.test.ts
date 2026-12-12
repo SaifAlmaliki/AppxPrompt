@@ -122,6 +122,7 @@ function harness(start: { plan?: SitePlan; pages?: Row[]; files?: SiteFile[]; bu
     },
     fillImages: vi.fn(async (_projectId: string, value: unknown) => value),
     refund: vi.fn(async () => 0),
+    backend: { isLinked: vi.fn(async () => false), setUp: vi.fn() },
     sleep: vi.fn(async (ms: number) => void (clock += ms)),
     now: () => clock,
   }
@@ -400,7 +401,7 @@ describe("finishing", () => {
     expect(h.state.status).toBe("ready")
     expect(h.deps.saveMessage).toHaveBeenCalledWith(
       "p1",
-      "Harbour Physio is ready! I built all 2 pages: Home and Treatments. Open each one in the preview and try it at phone, tablet and desktop widths.",
+      "Harbour Physio is ready! I built all 2 pages: Home and Treatments. Open each one in the preview and try it at phone, tablet and desktop widths. Everything you add is saved on the device for now. Click Connect Backend at the top when you'd like it in the cloud.",
       true,
     )
     expect(h.deps.refund).not.toHaveBeenCalled()
