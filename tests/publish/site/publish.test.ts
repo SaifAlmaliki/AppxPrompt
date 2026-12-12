@@ -766,6 +766,25 @@ describe("refresh", () => {
     c.clock.advance(15_000)
     expect(await c.publisher.refresh(ID)).toMatchObject({ status: "ready", liveUrl: `https://${HOST}` })
   })
+
+  it("fails going live once Vercel's side has kept failing for longer than PUBLISH_STALE_MS", async () => {
+    const c = setup()
+    const live = await c.goLive()
+    expect(live.live).toMatchObject({ status: "ready" })
+    c.vercel.calls.addDomain.length = 0
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    c.vercel.state("dpl_2", "ready")
+    const down = () => new VercelError("GET", "/v9/projects/prj_1/domains", 503, null, null)
+    c.vercel.failNext("listDomains", down(), down(), down())
+    expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "going-live" })
+    c.clock.advance(PUBLISH_STALE_MS / 2)
+    expect(await c.publisher.refresh(ID)).toMatchObject({ status: "deploying", step: "going-live" })
+    c.clock.advance(PUBLISH_STALE_MS / 2 + 1_000)
+    const row = (await c.publisher.refresh(ID))!
+    expect(row).toMatchObject({ status: "failed", liveUrl: `https://${HOST}` })
+    expect(failureText(row.error, t)).toBe(text("sitePublishNeverReached"))
+  })
 })
 
 describe("counted publishes", () => {

@@ -2,30 +2,36 @@
 // the VM, run `next build` in it, then upload to the site's Vercel project and create the production deployment.
 // Jobs delivers at least once and drops a delivery that times out, so each stage is claimed by compare-and-set before
 // it runs, and later looks (`refresh`) queue a stage again whose delivery died. Those looks also follow the deployment
-// and, once it's READY, move the domains and the live address. Every dependency is injected. Server only.
+// and, once it's READY, move the domains and the live address. Every dependency is injected; productionSiteDeps, at
+// the end, wires this server's. Server only.
 
 import { randomUUID } from "node:crypto"
+import { and, count, eq } from "drizzle-orm"
 
-import type { Project, SitePublish } from "@/db"
+import { db, projects, sitePages, users, type Project, type SitePublish } from "@/db"
 import type { GateResult } from "@/lib/agent/web/quality-gate"
 import type { SiteFile } from "@/lib/generated-site/files"
+import { siteTemplateFiles } from "@/lib/generated-site/template-files"
 import type { ErrorKey, ErrorValues, Translator } from "@/lib/i18n/server"
+import { jobTimeoutSeconds, startJobRun } from "@/lib/jobs"
+import { isWebPlatform } from "@/lib/projects"
 import { PublishBlockedError } from "@/lib/publish/builds"
 import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
-import { isPublishedPath, publishFiles } from "@/lib/publish/site/bundle"
-import { siteHost, siteProjectName, type SitesConfig } from "@/lib/publish/site/config"
-import { envRequirements, scrubSecrets, siteEnvVars, type SiteEnvContext } from "@/lib/publish/site/env"
-import { normalizeSiteName, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
+import { isPublishedPath, publishedBinaryFiles, publishFiles } from "@/lib/publish/site/bundle"
+import { appOriginReady, siteHost, siteProjectName, sitePublishingAvailable, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
+import { envRequirements, publishedSiteCredentials, scrubSecrets, siteEnvVars, type SiteEnvContext } from "@/lib/publish/site/env"
+import { normalizeSiteName, randomSuffix, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
 import { reconcileSiteDomains } from "@/lib/publish/site/reconcile"
 import {
   checkIsDue,
+  dbSitePublishStore,
   PUBLISH_STALE_MS,
   publishDay,
   type SitePublishAttemptPatch,
   type SitePublishStore,
   type StageExpectation,
 } from "@/lib/publish/site/store"
-import type { SiteDeploymentFile, VercelSites } from "@/lib/publish/site/vercel"
+import { createVercelSites, type SiteDeploymentFile, type VercelSites } from "@/lib/publish/site/vercel"
 import { PLANS, type PlanId } from "@/lib/plans"
 import type { SessionUser } from "@/lib/session"
 import type { SitePublishSummary } from "@/lib/site-publish-protocol"
@@ -413,8 +419,13 @@ export function createSitePublisher(deps: SitePublishDeps) {
       outcome = await reconcileSiteDomains(sites.vercel, sites.config, { vercelProjectId: going.vercelProjectId, name: going.name, customDomain: going.customDomain }, plan)
     } catch (error) {
       logFailure(row.projectId, "its domains", error)
-      // Vercel's side is tried again on every look; anything else only a few times.
-      if (isTransient(error)) return going
+      // Vercel's side is tried again on every look, until the publish has run for PUBLISH_STALE_MS; anything else
+      // only a few times.
+      if (isTransient(error)) {
+        const stale = going.startedAt !== null && now - going.startedAt.getTime() > PUBLISH_STALE_MS
+        if (!stale) return going
+        return (await fail(row.projectId, attemptId, "sitePublishNeverReached")) ?? deps.store.get(row.projectId)
+      }
       if (failures + 1 >= MAX_LIVE_FAILURES) return (await fail(row.projectId, attemptId, "sitePublishNeverReached")) ?? deps.store.get(row.projectId)
       return (await deps.store.updateAttempt(row.projectId, attemptId, { gateStep: queued("live", now, failures + 1) })) ?? deps.store.get(row.projectId)
     }
@@ -603,6 +614,129 @@ export function createSitePublisher(deps: SitePublishDeps) {
 }
 
 export type SitePublisher = ReturnType<typeof createSitePublisher>
+
+// ── Production ──
+
+/** The Jobs route that runs a publish's stages. Task 6's outputFileTracingIncludes keys on it. */
+export const SITE_PUBLISH_PATH = "/api/jobs/site-publish"
+/**
+ * The site-publish route's maxDuration, which the route has as a literal for Next to read, and the longest a Jobs run
+ * of it may take. Within STAGE_LEASE_MS, so a claim outlives the delivery that holds it.
+ */
+export const SITE_PUBLISH_MAX_DURATION_S = 300
+/** A stage is claimed before it runs, so a retried delivery of it is harmless. */
+const SITE_PUBLISH_RETRIES = 2
+
+const VM_NOT_RUNNING = "The site's VM isn't running, so its files couldn't be written to it."
+
+/** The publisher's dependencies on this server. The heavy ones load on first use, as createProductionSiteRunner's do. */
+export function productionSiteDeps(): SitePublishDeps {
+  let sites: { key: string; value: SiteSites } | null = null
+  return {
+    store: dbSitePublishStore,
+    sites() {
+      const config = sitesConfig()
+      if (!config) return null
+      const key = [config.token, config.teamId, config.domain, config.holdingProject].join("\n")
+      if (sites?.key !== key) sites = { key, value: { config, vercel: createVercelSites(config) } }
+      return sites.value
+    },
+    publishingAvailable: () => sitePublishingAvailable() && appOriginReady(),
+    async loadProject(projectId) {
+      const [project] = await db.select().from(projects).where(eq(projects.id, projectId))
+      return project && isWebPlatform(project.platform) ? project : null
+    },
+    async siteFiles(projectId) {
+      const { listSiteFiles } = await import("@/lib/generated-site/store")
+      return listSiteFiles(projectId)
+    },
+    async builtPages(projectId) {
+      const [row] = await db
+        .select({ count: count() })
+        .from(sitePages)
+        .where(and(eq(sitePages.projectId, projectId), eq(sitePages.status, "done")))
+      return Number(row?.count ?? 0)
+    },
+    template: () => ({ text: siteTemplateFiles(), binary: publishedBinaryFiles() }),
+    async refreshGenerated(projectId) {
+      const { refreshGeneratedSiteFiles } = await import("@/lib/generated-site/refresh")
+      return refreshGeneratedSiteFiles(projectId)
+    },
+    async openVm(projectId, userId) {
+      const { getSiteRunner } = await import("@/lib/site-sandbox/runner")
+      return getSiteRunner().openForBuild({ projectId, userId })
+    },
+    async gate(projectId, plan) {
+      const [{ getSiteRunner }, { listSiteFiles }, { runGateStep }] = await Promise.all([
+        import("@/lib/site-sandbox/runner"),
+        import("@/lib/generated-site/store"),
+        import("@/lib/agent/web/quality-gate"),
+      ])
+      // The gate's build step builds whatever the VM has, so it gets the stored files first.
+      const synced = await getSiteRunner()
+        .sync(projectId, await listSiteFiles(projectId))
+        .catch(() => false)
+      if (!synced) return { ok: false, step: "build", output: VM_NOT_RUNNING, retry: true }
+      return runGateStep(projectId, "build", { build: true, plan })
+    },
+    async runtimeSecrets(projectId) {
+      const { siteRuntimeSecrets } = await import("@/lib/site-sandbox/secrets")
+      return siteRuntimeSecrets(projectId, "live")
+    },
+    credentials: publishedSiteCredentials,
+    async ownerPlan(projectId) {
+      const [row] = await db.select({ plan: users.plan }).from(projects).innerJoin(users, eq(users.id, projects.userId)).where(eq(projects.id, projectId))
+      return row?.plan ?? null
+    },
+    async agentBusy(projectId) {
+      const { activeBuild } = await import("@/lib/agent/builds")
+      return Boolean(await activeBuild(projectId))
+    },
+    async enqueue(projectId, attemptId, delayMs = 0) {
+      // A JobsError carries the status Jobs answered, so a 429 or 5xx counts as passing.
+      await startJobRun({
+        path: SITE_PUBLISH_PATH,
+        body: { projectId, attemptId },
+        retries: SITE_PUBLISH_RETRIES,
+        delaySeconds: Math.ceil(Math.max(0, delayMs) / 1000),
+        timeoutSeconds: Math.min(jobTimeoutSeconds(), SITE_PUBLISH_MAX_DURATION_S),
+      })
+    },
+    now: () => Date.now(),
+    randomSuffix,
+  }
+}
+
+let production: { deps: SitePublishDeps; publisher: SitePublisher } | null = null
+
+function productionSite() {
+  if (!production) {
+    const deps = productionSiteDeps()
+    production = { deps, publisher: createSitePublisher(deps) }
+  }
+  return production
+}
+
+/** `createSitePublisher(productionSiteDeps())`, made once per process. */
+export function productionSitePublisher(): SitePublisher {
+  return productionSite().publisher
+}
+
+export const startSitePublish = (project: Project, user: SessionUser) => productionSitePublisher().start(project, user)
+export const refreshSitePublish = (projectId: string) => productionSitePublisher().refresh(projectId)
+export const renameSite = (project: Project, user: SessionUser, raw: string) => productionSitePublisher().rename(project, user, raw)
+export const setSiteBadge = (project: Project, user: SessionUser, show: boolean) => productionSitePublisher().setBadge(project, user, show)
+
+/**
+ * Takes the project's website offline and forgets it, before the project or its owner is deleted: the Vercel
+ * project goes, then the name is held for `userId` (the owner) and the row deleted. A failed teardown keeps the row,
+ * so deleting can be tried again.
+ */
+export async function deleteSiteHosting(projectId: string, userId: number | null): Promise<void> {
+  const { deps, publisher } = productionSite()
+  await publisher.teardown(projectId)
+  await deps.store.releaseAndForget(projectId, userId, new Date(deps.now()))
+}
 
 /** What the publish panel shows. The error and build output only when the last publish failed. */
 export function toSiteSummary(row: SitePublish | null, plan: PlanId, config: SitesConfig | null, t: Translator<"errors">): SitePublishSummary | null {

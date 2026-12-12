@@ -14,7 +14,11 @@ const mocks = vi.hoisted(() => ({
   format: vi.fn(),
   sync: vi.fn(),
   replace: vi.fn(),
+  /** Whether a publish is taking its snapshot of the site, after its dead publish was resolved. */
+  snapshot: vi.fn(),
 }))
+
+vi.mock("@/lib/publish/site/snapshot", () => ({ publishSnapshotRunning: mocks.snapshot }))
 
 vi.mock("@/lib/session", () => ({
   getCurrentUser: async () => {
@@ -98,9 +102,45 @@ beforeEach(() => {
     mocks.stored.set(path, content)
     return true
   })
+  mocks.snapshot.mockReset()
+  mocks.snapshot.mockResolvedValue(false)
 })
 
 afterEach(() => vi.unstubAllEnvs())
+
+describe("site-files while a publish takes its snapshot", () => {
+  const resync = (body: unknown) =>
+    POST(new Request("http://x/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), params())
+
+  it("refuses a save with 409 sitePublishRunning, formatting and storing nothing", async () => {
+    mocks.snapshot.mockResolvedValue(true)
+    const body = await expectError(await put({ path: ABOUT, code: page("About us"), previous: page("About") }), 409, "sitePublishRunning")
+    expect(body.reason).toBe("sitePublishRunning")
+    expect(mocks.snapshot).toHaveBeenCalledWith(expect.objectContaining({ id: PROJECT, platform: "web" }))
+    expect(mocks.format).not.toHaveBeenCalled()
+    expect(mocks.replace).not.toHaveBeenCalled()
+  })
+
+  it("refuses a save when a publish began its snapshot while the edit was formatted, and puts the VM back", async () => {
+    mocks.snapshot.mockResolvedValueOnce(false).mockResolvedValue(true)
+    await expectError(await put({ path: ABOUT, code: page("About us"), previous: page("About") }), 409, "sitePublishRunning")
+    expect(mocks.replace).not.toHaveBeenCalled()
+    expect(mocks.stored.get(ABOUT)).toBe(page("About"))
+    expect(mocks.sync).toHaveBeenCalledWith(PROJECT, [{ path: ABOUT, content: page("About") }])
+  })
+
+  it("refuses a resync with 409 sitePublishRunning, writing nothing into the VM", async () => {
+    mocks.snapshot.mockResolvedValue(true)
+    await expectError(await resync({ path: ABOUT }), 409, "sitePublishRunning")
+    expect(mocks.sync).not.toHaveBeenCalled()
+  })
+
+  it("saves and resyncs as usual otherwise", async () => {
+    expect((await put({ path: ABOUT, code: page("About us"), previous: page("About") })).status).toBe(200)
+    expect((await resync({ path: ABOUT })).status).toBe(200)
+    expect(mocks.snapshot).toHaveBeenCalled()
+  })
+})
 
 describe("PUT site-files", () => {
   it("gets the same 300 s as the other routes that wait on the VM", () => {

@@ -5,6 +5,7 @@ import { activeBuild } from "@/lib/agent/builds"
 import { getRun } from "@/lib/agent/runs"
 import { saveSiteTheme } from "@/lib/generated-site/theme"
 import { errorResponse, type ErrorKey } from "@/lib/i18n/server"
+import { publishSnapshotRunning } from "@/lib/publish/site/snapshot"
 import { requireSiteOwner } from "@/lib/web-projects/guard"
 
 // Rewriting the theme's files and syncing them into the preview's VM.
@@ -33,6 +34,8 @@ export async function PUT(request: Request, { params }: Context) {
   const parsed = themeSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return error("invalidRequest", 400)
   if (project.status === "building" || getRun(project.id) || (await activeBuild(project.id))) return error("siteThemeBuilding", 409)
+  // A publish checking or uploading the site ships the files as they were when it began.
+  if (await publishSnapshotRunning(project)) return error("sitePublishRunning", 409)
 
   const saved = await saveSiteTheme(project.id, parsed.data.themeId)
   if (!saved) return error("themeNotFound", 404)

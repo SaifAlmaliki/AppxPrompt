@@ -7,6 +7,7 @@ import { disconnectProject, getBackendStatus, linkProject } from "@/lib/cloudhik
 import { siteBackendChanged } from "@/lib/generated-site/refresh"
 import { errorResponse, serverT, type ErrorKey } from "@/lib/i18n/server"
 import { isWebPlatform, type ProjectPlatform } from "@/lib/projects"
+import { publishSnapshotRunning } from "@/lib/publish/site/snapshot"
 import { getCurrentUser } from "@/lib/session"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
@@ -28,11 +29,15 @@ async function ownedProject(projectId: string) {
   return { project, user }
 }
 
-/** Why a website's backend can't change right now, or null. A build writes the files a backend change rewrites. */
+/**
+ * Why a website's backend can't change right now, or null. A build writes the files a backend change rewrites, and a
+ * publish checking or uploading the site ships them (and its server key) as they were when it began.
+ */
 async function siteRefusal(project: { id: string; platform: ProjectPlatform; status: string }) {
   if (!isWebPlatform(project.platform)) return null
   if (!webProjectsEnabled()) return error("webNotYet", 409)
   if (project.status === "building" || (await activeBuild(project.id))) return error("agentBusy", 409)
+  if (await publishSnapshotRunning(project)) return error("sitePublishRunning", 409)
   return null
 }
 

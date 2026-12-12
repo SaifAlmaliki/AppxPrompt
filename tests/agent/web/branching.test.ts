@@ -13,7 +13,11 @@ const s = vi.hoisted(() => ({
   updated: [] as { table: string; set: unknown }[],
   // The events every BuildLog saved.
   events: [] as AgentEvent[],
+  // Whether a publish is taking its snapshot of the site.
+  snapshot: vi.fn(),
 }))
+
+vi.mock("@/lib/publish/site/snapshot", () => ({ publishSnapshotRunning: s.snapshot }))
 
 vi.mock("@/db", async () => {
   const schema = await import("@/db/schema")
@@ -177,6 +181,8 @@ beforeEach(() => {
   s.inserted = []
   s.updated = []
   s.events = []
+  s.snapshot.mockReset()
+  s.snapshot.mockResolvedValue(false)
 })
 
 afterEach(() => {
@@ -329,6 +335,86 @@ describe("agent route", () => {
     expect(response.status).toBe(200)
     await response.text()
     expect(runPlannerTurn).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("agent route while a publish takes its snapshot", () => {
+  const sitePublishRunning = { key: "sitePublishRunning" }
+
+  it("refuses a website's message with 409 sitePublishRunning, storing nothing", async () => {
+    s.snapshot.mockResolvedValue(true)
+    s.rows.projects = [webProject({ status: "ready" })]
+    const response = await agent({ action: "message", content: "Add a prices page" })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(sitePublishRunning)
+    expect(s.snapshot).toHaveBeenCalledWith(expect.objectContaining({ id: PROJECT_ID, platform: "web" }))
+    expect(inserts("messages")).toEqual([])
+    expect(runWebPlannerTurn).not.toHaveBeenCalled()
+  })
+
+  it("refuses to confirm a website's plan, charging and building nothing", async () => {
+    s.snapshot.mockResolvedValue(true)
+    s.rows.projects = [webProject()]
+    const response = await agent({ action: "confirm" })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(sitePublishRunning)
+    expect(inserts("credit_transactions")).toEqual([])
+    expect(startBuild).not.toHaveBeenCalled()
+  })
+
+  it("refuses to pick a website's build back up on start", async () => {
+    s.snapshot.mockResolvedValue(true)
+    s.rows.projects = [webProject({ status: "building" })]
+    const response = await agent({ action: "start" })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(sitePublishRunning)
+    expect(startBuild).not.toHaveBeenCalled()
+  })
+
+  it("still attaches to a build that's running", async () => {
+    s.snapshot.mockResolvedValue(true)
+    s.rows.projects = [webProject({ status: "building" })]
+    s.rows.builds = [BUILD]
+    const response = await agent({ action: "start" })
+    expect(response.status).toBe(200)
+    await response.text()
+    expect(startBuild).not.toHaveBeenCalled()
+  })
+
+  it("saves no chat changes when a publish began its snapshot during the planner's turn", async () => {
+    const plan = { ...sitePlanFixture(), buildSteps: { foundation: true, shell: true } }
+    s.rows.projects = [webProject({ status: "ready", plan })]
+    const next = { ...plan, navigation: { ...plan.navigation, footer: [] } }
+    vi.mocked(runWebPlannerTurn).mockImplementationOnce(async () => {
+      s.snapshot.mockResolvedValue(true)
+      return { confirmed: false, plan: next, changes: { plan: next, removedPageIds: [], removedFiles: [], moves: [], free: true } }
+    })
+    const sent = (await (await agent({ action: "message", content: "Take the footer links out" })).text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as AgentEvent)
+    expect(applySiteChanges).not.toHaveBeenCalled()
+    expect(startBuild).not.toHaveBeenCalled()
+    expect(sent).toContainEqual({ type: "error", message: "This site is already being published. Wait for it to finish." })
+  })
+
+  it("leaves a mobile project alone, never looking for a publish", async () => {
+    s.snapshot.mockResolvedValue(true)
+    s.rows.projects = [mobileProject()]
+    const response = await agent({ action: "message", content: "A habit tracker" })
+    expect(response.status).toBe(200)
+    await response.text()
+    expect(runPlannerTurn).toHaveBeenCalledTimes(1)
+    expect(s.snapshot).not.toHaveBeenCalled()
+  })
+
+  it("works as usual for a website otherwise", async () => {
+    s.rows.projects = [webProject()]
+    const response = await agent({ action: "message", content: "A site for my physio clinic" })
+    expect(response.status).toBe(200)
+    await response.text()
+    expect(runWebPlannerTurn).toHaveBeenCalledTimes(1)
+    expect(s.snapshot).toHaveBeenCalled()
   })
 })
 

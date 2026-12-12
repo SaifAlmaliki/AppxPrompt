@@ -16,7 +16,10 @@ const mocks = vi.hoisted(() => ({
   sync: vi.fn(),
   spendCredits: vi.fn(),
   spendCreditParts: vi.fn(),
+  snapshot: vi.fn(),
 }))
+
+vi.mock("@/lib/publish/site/snapshot", () => ({ publishSnapshotRunning: mocks.snapshot }))
 
 vi.mock("@/lib/session", () => ({ getCurrentUser: async () => mocks.user }))
 vi.mock("@/db", () => ({
@@ -86,6 +89,8 @@ beforeEach(() => {
   mocks.sync.mockResolvedValue(true)
   mocks.spendCredits.mockReset()
   mocks.spendCreditParts.mockReset()
+  mocks.snapshot.mockReset()
+  mocks.snapshot.mockResolvedValue(false)
 })
 
 afterEach(() => vi.unstubAllEnvs())
@@ -242,6 +247,16 @@ describe("PUT site-theme", () => {
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ key: "siteThemeBuilding", reason: "siteThemeBuilding" })
     expect(mocks.merge).not.toHaveBeenCalled()
+  })
+
+  it("409 sitePublishRunning while a publish takes its snapshot, changing nothing", async () => {
+    mocks.snapshot.mockResolvedValue(true)
+    const response = await put({ themeId: "sea-glass" })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ key: "sitePublishRunning", reason: "sitePublishRunning" })
+    expect(mocks.snapshot).toHaveBeenCalledWith(expect.objectContaining({ id: PROJECT, platform: "web" }))
+    expect(mocks.merge).not.toHaveBeenCalled()
+    expect(mocks.put).not.toHaveBeenCalled()
   })
 
   it("200 for the owner, with the saved plan and the files it rewrote", async () => {

@@ -21,11 +21,26 @@ export function sitesConfig(env: Env = process.env): SitesConfig | null {
   return { token, teamId, domain, holdingProject }
 }
 
+/** A legacy cookie window longer than this keeps publishing off for long enough to be a mistake worth a warning. */
+const LEGACY_WINDOW_WARN_MS = 14 * 24 * 60 * 60 * 1000
+
+let warnedLegacyWindow = false
+
+/** Warns once per process when SESSION_COOKIE_LEGACY_UNTIL is far off. Never logs the date itself. */
+function warnLongLegacyWindow(env: Env, now: number) {
+  if (warnedLegacyWindow) return
+  const until = Date.parse(env.SESSION_COOKIE_LEGACY_UNTIL ?? "")
+  if (!Number.isFinite(until) || until - now <= LEGACY_WINDOW_WARN_MS) return
+  warnedLegacyWindow = true
+  console.warn("SESSION_COOKIE_LEGACY_UNTIL is more than 14 days away, so publishing websites stays off until then.")
+}
+
 /**
  * Publishing needs the sites team and the encryption key, and waits until the legacy session cookie (which a
  * published site on a sibling subdomain could set) is no longer accepted.
  */
 export function sitePublishingAvailable(env: Env = process.env, now = Date.now()): boolean {
+  warnLongLegacyWindow(env, now)
   return sitesConfig(env) !== null && Boolean(env.CLOUDHIKE_ENCRYPTION_KEY) && !legacySessionAccepted(now, env)
 }
 

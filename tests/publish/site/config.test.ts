@@ -53,6 +53,50 @@ describe("sitePublishingAvailable", () => {
   })
 })
 
+describe("the legacy cookie window", () => {
+  const ready = { ...BASE, CLOUDHIKE_ENCRYPTION_KEY: "key" }
+  const DAY = 24 * 60 * 60 * 1000
+
+  async function freshConfig() {
+    vi.resetModules()
+    return import("@/lib/publish/site/config")
+  }
+
+  it("warns once per process, without the date, when it ends more than 14 days away", async () => {
+    vi.stubEnv("NODE_ENV", "production")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const config = await freshConfig()
+      const until = new Date(NOW + 15 * DAY).toISOString()
+      const env = { ...ready, SESSION_COOKIE_LEGACY_UNTIL: until }
+      expect(config.sitePublishingAvailable(env, NOW)).toBe(false)
+      config.sitePublishingAvailable(env, NOW)
+      expect(warn).toHaveBeenCalledTimes(1)
+      const message = String(warn.mock.calls[0][0])
+      expect(message).toContain("more than 14 days away")
+      expect(message).not.toContain(until)
+      expect(message).not.toContain(until.slice(0, 10))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("says nothing when it ends within 14 days, has ended, or isn't set", async () => {
+    vi.stubEnv("NODE_ENV", "production")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const config = await freshConfig()
+      for (const until of [new Date(NOW + 13 * DAY).toISOString(), new Date(NOW - DAY).toISOString(), "", "soon"]) {
+        config.sitePublishingAvailable({ ...ready, SESSION_COOKIE_LEGACY_UNTIL: until }, NOW)
+      }
+      config.sitePublishingAvailable(ready, NOW)
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})
+
 describe("appOriginReady", () => {
   it("needs AppxPrompt's public https address", () => {
     expect(appOriginReady({ NEXT_PUBLIC_APP_URL: "https://appxprompt.com" })).toBe(true)

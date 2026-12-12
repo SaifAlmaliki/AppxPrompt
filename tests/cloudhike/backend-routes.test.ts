@@ -9,7 +9,10 @@ const mocks = vi.hoisted(() => ({
   disconnectProject: vi.fn(),
   linkProject: vi.fn(),
   siteBackendChanged: vi.fn(),
+  snapshot: vi.fn(),
 }))
+
+vi.mock("@/lib/publish/site/snapshot", () => ({ publishSnapshotRunning: mocks.snapshot }))
 
 vi.mock("@/lib/session", () => ({ getCurrentUser: async () => mocks.user }))
 vi.mock("@/db", () => ({
@@ -51,6 +54,8 @@ beforeEach(() => {
   mocks.linkProject.mockReset()
   mocks.siteBackendChanged.mockReset()
   mocks.siteBackendChanged.mockResolvedValue([])
+  mocks.snapshot.mockReset()
+  mocks.snapshot.mockResolvedValue(false)
 })
 
 afterEach(() => vi.unstubAllEnvs())
@@ -143,6 +148,18 @@ describe("POST and DELETE backend for a website", () => {
     expect((await link()).status).toBe(200)
     expect(mocks.linkProject).toHaveBeenCalledWith(PROJECT)
   })
+
+  it("409 sitePublishRunning while a publish takes its snapshot, changing nothing", async () => {
+    mocks.snapshot.mockResolvedValue(true)
+    for (const response of [await link(), await unlink()]) {
+      expect(response.status).toBe(409)
+      expect((await response.json()).key).toBe("sitePublishRunning")
+    }
+    expect(mocks.snapshot).toHaveBeenCalledWith(expect.objectContaining({ id: PROJECT, platform: "web" }))
+    expect(mocks.linkProject).not.toHaveBeenCalled()
+    expect(mocks.disconnectProject).not.toHaveBeenCalled()
+    expect(mocks.siteBackendChanged).not.toHaveBeenCalled()
+  })
 })
 
 describe("POST and DELETE backend for a mobile app", () => {
@@ -158,6 +175,7 @@ describe("POST and DELETE backend for a mobile app", () => {
     expect((await unlink()).status).toBe(200)
     expect(mocks.disconnectProject).toHaveBeenCalledWith(PROJECT, 7)
     expect(mocks.siteBackendChanged).not.toHaveBeenCalled()
+    expect(mocks.snapshot).not.toHaveBeenCalled()
   })
 
   it("still refuses with connectCloudHikeFirst and backendBusy", async () => {

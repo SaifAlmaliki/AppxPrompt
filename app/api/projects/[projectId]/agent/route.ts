@@ -15,6 +15,7 @@ import { requestLocale } from "@/i18n/request"
 import { detectChatLanguage } from "@/lib/i18n/chat-language"
 import { chatLocale, errorResponse, serverT, translatorFor, type ErrorKey, type ErrorValues, type Translator } from "@/lib/i18n/server"
 import { isWebPlatform, MAX_PROMPT_LENGTH, mobilePlanOf } from "@/lib/projects"
+import { publishSnapshotRunning } from "@/lib/publish/site/snapshot"
 import { redactKeys } from "@/lib/services/key-patterns"
 import { listServiceSummaries } from "@/lib/services/store"
 import { getCurrentUser, type SessionUser } from "@/lib/session"
@@ -72,10 +73,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     return streamRun(active, request)
   }
 
+  // A publish checking or uploading a website ships its files and plan as they were when it began, so nothing that
+  // changes them starts until then: no planner turn, change round or build.
+  const publishing = () => (web ? publishSnapshotRunning(project) : Promise.resolve(false))
+
   if (body.action === "message") {
     const { text: content } = redactKeys(String(body.content ?? "").trim())
     if (!content) return error("writeMessageFirst", 400)
     if (content.length > MAX_PROMPT_LENGTH) return error("messageTooLong", 400, { max: MAX_PROMPT_LENGTH })
+    if (await publishing()) return error("sitePublishRunning", 409)
     try {
       assertCanUseAgent(user.credits, t)
     } catch (cause) {
@@ -99,6 +105,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     if (!plan || (project.status !== "planning" && project.status !== "failed")) {
       return error("noPlanWaiting", 409)
     }
+    if (await publishing()) return error("sitePublishRunning", 409)
     let charge: BuildCharge
     try {
       charge = await chargeForBuild(project, plan, user.plan, t)
@@ -137,6 +144,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
   // "start": pick up wherever the project is.
   const plan = buildPlanOf(project)
   if (project.status === "building" && plan) {
+    if (await publishing()) return error("sitePublishRunning", 409)
     const started = await startBuild(project, plan)
     return streamBuild(started.id, request)
   }
@@ -147,6 +155,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     .orderBy(desc(messages.createdAt))
     .limit(1)
   if (last?.role === "user") {
+    if (await publishing()) return error("sitePublishRunning", 409)
     return streamRun(startRun(project.id, (run) => respond(run, project, user, t), t("agentRunFailed")), request)
   }
   return streamEvents([{ type: "done" }])
@@ -215,6 +224,11 @@ async function respondToSite(
   { confirmed, plan, changes }: { confirmed: boolean; plan: SitePlan | null; changes: SiteChanges | null }
 ) {
   if (!changes && (!confirmed || !plan)) return
+  // A publish may have begun its snapshot while the planner worked.
+  if (await publishSnapshotRunning(project)) {
+    run.emit({ type: "error", message: t("sitePublishRunning") })
+    return
+  }
   const before = isSitePlan(project.plan) ? project.plan : null
 
   if (changes?.free) {

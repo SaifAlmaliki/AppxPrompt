@@ -10,6 +10,7 @@ import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
 import { isStamped } from "@/lib/generated-site/stamp-marks"
 import { listSiteFiles, readSiteFiles, replaceSiteFile } from "@/lib/generated-site/store"
 import { errorResponse, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
+import { publishSnapshotRunning } from "@/lib/publish/site/snapshot"
 import type { SiteRejection } from "@/lib/site-edit-state"
 import { isSitePlan, type SitePlan, siteFileOwner } from "@/lib/site-protocol"
 import { getSiteRunner, SITE_FORMAT_LIMITS } from "@/lib/site-sandbox/runner"
@@ -83,6 +84,8 @@ export async function POST(request: Request, { params }: Context) {
   const { path } = parsed.data
   if (!editable(isSitePlan(project.plan) ? project.plan : null, path)) return error("siteFileNotEditable", 404)
   if (await isBusy(project.id, project.status)) return error("agentBusyEdit", 409)
+  // The publish's check builds what the VM has.
+  if (await publishSnapshotRunning(project)) return error("sitePublishRunning", 409)
   const [file] = await readSiteFiles(project.id, [path])
   if (!file) return error("siteFileNotEditable", 404)
   const synced = await getSiteRunner()
@@ -124,6 +127,8 @@ async function saveFile(request: Request, { params }: Context) {
 
   const busy = (status: string | undefined) => isBusy(project.id, status)
   if (await busy(project.status)) return error("agentBusyEdit", 409)
+  // A publish checking or uploading the site ships the files as they were when it began.
+  if (await publishSnapshotRunning(project)) return error("sitePublishRunning", 409)
 
   // A planned file that was never written, or one that changed since the edit began, isn't worth formatting.
   const [stored] = await readSiteFiles(project.id, [path])
@@ -169,6 +174,11 @@ async function saveFile(request: Request, { params }: Context) {
   if (await busy(now?.status)) {
     await restoreVm()
     return error("agentBusyEdit", 409)
+  }
+  // So may a publish's snapshot, and the VM it checks gets the stored file back.
+  if (await publishSnapshotRunning(project)) {
+    await restoreVm()
+    return error("sitePublishRunning", 409)
   }
   if (!(await replaceSiteFile(project.id, path, previous, formatted))) {
     await restoreVm()

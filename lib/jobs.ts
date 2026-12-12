@@ -34,8 +34,34 @@ export function jobTimeoutSeconds() {
   return Number(process.env.JOBS_TIMEOUT_SECONDS) || 300
 }
 
-/** Starts a run that POSTs `body` to `path` on this app. Results are read by polling, so no webhook is sent. */
-export async function startJobRun({ path, body, retries }: { path: string; body: unknown; retries: number }) {
+/** Jobs refused to start a run. `status` is its HTTP answer, so a caller can tell a 429 or 5xx from the rest. */
+export class JobsError extends Error {
+  readonly status: number
+
+  constructor(status: number, detail: string) {
+    super(`CloudHike Jobs answered ${status}: ${detail}`)
+    this.name = "JobsError"
+    this.status = status
+  }
+}
+
+/**
+ * Starts a run that POSTs `body` to `path` on this app, `delaySeconds` from now. Results are read by polling, so no
+ * webhook is sent. `timeoutSeconds` defaults to `jobTimeoutSeconds()`.
+ */
+export async function startJobRun({
+  path,
+  body,
+  retries,
+  delaySeconds = 0,
+  timeoutSeconds,
+}: {
+  path: string
+  body: unknown
+  retries: number
+  delaySeconds?: number
+  timeoutSeconds?: number
+}) {
   const response = await jobsRequest("/runs", {
     method: "POST",
     body: JSON.stringify({
@@ -44,11 +70,12 @@ export async function startJobRun({ path, body, retries }: { path: string; body:
       body,
       retries,
       // The longest on the Free plan. Pro allows up to 3600.
-      timeoutSeconds: jobTimeoutSeconds(),
+      timeoutSeconds: timeoutSeconds ?? jobTimeoutSeconds(),
+      ...(delaySeconds > 0 ? { delaySeconds } : {}),
       callbackUrl: null,
     }),
   })
-  if (!response.ok) throw new Error(`CloudHike Jobs answered ${response.status}: ${await response.text()}`)
+  if (!response.ok) throw new JobsError(response.status, await response.text())
   const run = (await response.json()) as JobRun
   return run.id
 }
