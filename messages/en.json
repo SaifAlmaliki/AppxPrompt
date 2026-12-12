@@ -827,6 +827,10 @@
       "title": "Publish to the app stores with Pro",
       "description": "Exporting for iOS and Android is part of Pro. On Free, you can still publish your app as a website."
     },
+    "remove-badge": {
+      "title": "Remove the badge with Pro",
+      "description": "On Free, published sites show a small \"Made with AppxPrompt\" link. Join Pro to turn it off."
+    },
     "highlightCredits": "{credits} every month",
     "alreadyPro": {
       "title": "You've used this month's credits",
@@ -2077,7 +2081,12 @@
     "cloudhikeAuthLost": "CloudHike no longer accepts this connection. Connect your account again.",
     "serviceNotFound": "This service isn't part of the app.",
     "serviceValuesInvalid": "Some of those values can't be saved.",
-    "serverKeyResetFailed": "We couldn't reset the server key. Please try again."
+    "serverKeyResetFailed": "We couldn't reset the server key. Please try again.",
+    "siteNameInvalid": "Use 3 to 40 lowercase letters, digits and single hyphens, starting and ending with a letter or digit.",
+    "siteNameReserved": "That address is reserved. Choose another.",
+    "siteNameTaken": "Another site already uses that address. Choose another.",
+    "siteNameBusy": "Wait for publishing to finish before changing the address.",
+    "siteNameStillInUse": "That address is still being released. Try again in a minute."
   },
   "status": {
     "readingMessage": "Reading your message…",

@@ -16,6 +16,7 @@ const REASON_ICONS: Record<UpgradeReason, LucideIcon> = {
   screens: LayersIcon,
   credits: CoinsIcon,
   "native-publish": SmartphoneIcon,
+  "remove-badge": SparklesIcon,
 }
 
 /** Sends the browser to a billing page from `/api/billing`. */

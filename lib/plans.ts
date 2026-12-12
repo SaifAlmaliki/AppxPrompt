@@ -31,6 +31,12 @@ export const PLANS: Record<
      * total in site_preview_usage.build_usage_ms). The preview allowance is separate.
      */
     siteBuildDailyMs: number
+    /** How many times a person may publish websites per UTC day, across all their projects. */
+    sitePublishDailyLimit: number
+    /** Whether a published website may use the person's own domain. */
+    customDomain: boolean
+    /** Whether a published website may hide its "Made with AppxPrompt" badge. */
+    removeBadge: boolean
   }
 > = {
   free: {
@@ -40,6 +46,9 @@ export const PLANS: Record<
     nativePublish: false,
     sitePreviewDailyMs: { project: 45 * 60_000, user: 45 * 60_000 },
     siteBuildDailyMs: 60 * 60_000,
+    sitePublishDailyLimit: 10,
+    customDomain: false,
+    removeBadge: false,
   },
   pro: {
     name: "Pro",
@@ -48,6 +57,9 @@ export const PLANS: Record<
     nativePublish: true,
     sitePreviewDailyMs: { project: 3 * 3_600_000, user: 5 * 3_600_000 },
     siteBuildDailyMs: 4 * 3_600_000,
+    sitePublishDailyLimit: 30,
+    customDomain: true,
+    removeBadge: true,
   },
 }
 
@@ -55,7 +67,7 @@ export const PLANS: Record<
 export const PRO_PRICE_LABEL = process.env.NEXT_PUBLIC_PRO_PRICE_LABEL || "$19"
 
 /** A limit the person ran into, which an upgrade prompt explains. API errors carry it as `code`. */
-export const UPGRADE_REASONS = ["projects", "screens", "credits", "native-publish"] as const
+export const UPGRADE_REASONS = ["projects", "screens", "credits", "native-publish", "remove-badge"] as const
 export type UpgradeReason = (typeof UPGRADE_REASONS)[number]
 
 export function isUpgradeReason(value: unknown): value is UpgradeReason {
