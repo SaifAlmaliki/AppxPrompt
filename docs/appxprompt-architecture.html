@@ -368,7 +368,7 @@
 
         <!-- Labels -->
         <text x="244" y="68" fill="#fbbf24" font-size="10" font-weight="600">AppxPrompt server · Next.js App Router</text>
-        <text x="252" y="192" fill="#fb7185" font-size="8">appxprompt_session · HttpOnly · owner or shared viewer</text>
+        <text x="252" y="192" fill="#fb7185" font-size="8">__Host-appxprompt_session · HttpOnly · owner or shared viewer</text>
 
         <text x="110" y="100" fill="white" font-size="11" font-weight="600" text-anchor="middle">Person</text>
         <text x="110" y="118" fill="#94a3b8" font-size="9" text-anchor="middle">Browser</text>
@@ -601,6 +601,7 @@
         </div>
         <ul>
           <li>• Sign-in is CloudHike Auth. The session cookie is HttpOnly for 7 days.</li>
+          <li>• In production it's <code>__Host-appxprompt_session</code>, so a published site on a sibling subdomain can't set it; in development it's plain <code>appxprompt_session</code>.</li>
           <li>• CloudHike, GitHub, and Expo tokens are encrypted at rest.</li>
           <li>• Job callbacks need a recent HMAC over the raw body.</li>
           <li>• Ship a ZIP, a GitHub branch, or EAS native and web builds.</li>

@@ -17,9 +17,17 @@ import { jobTimeoutSeconds, startJobRun } from "@/lib/jobs"
 import { isWebPlatform } from "@/lib/projects"
 import { PublishBlockedError } from "@/lib/publish/builds"
 import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
-import { isPublishedPath, publishedBinaryFiles, publishFiles } from "@/lib/publish/site/bundle"
+import { isPublishedPath, PublishBundleError, publishedBinaryFiles, publishFiles } from "@/lib/publish/site/bundle"
 import { siteHost, siteProjectName, sitePublishOpen, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
-import { envRequirements, publishedSiteCredentials, scrubSecrets, siteEnvVars, type SiteEnvContext } from "@/lib/publish/site/env"
+import {
+  EnvFileError,
+  envRequirements,
+  publishedSiteCredentials,
+  scrubSecrets,
+  siteEnvVars,
+  type EnvRequirement,
+  type SiteEnvContext,
+} from "@/lib/publish/site/env"
 import { normalizeSiteName, randomSuffix, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
 import { reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
 import {
@@ -31,7 +39,7 @@ import {
   type SitePublishStore,
   type StageExpectation,
 } from "@/lib/publish/site/store"
-import { createVercelSites, type SiteDeploymentFile, type VercelSites } from "@/lib/publish/site/vercel"
+import { createVercelSites, fileRef, VercelMissingFilesError, type SiteDeploymentFile, type VercelSites } from "@/lib/publish/site/vercel"
 import { PLANS, type PlanId } from "@/lib/plans"
 import type { SessionUser } from "@/lib/session"
 import type { SitePublishSummary } from "@/lib/site-publish-protocol"
@@ -184,18 +192,13 @@ function logFailure(projectId: string, what: string, error: unknown) {
 
 const siteUrl = (name: string, config: SitesConfig) => `https://${siteHost(name, config)}`
 
-async function uploadAll(vercel: VercelSites, files: { path: string; data: Buffer }[]): Promise<SiteDeploymentFile[]> {
-  const out: SiteDeploymentFile[] = new Array(files.length)
+/** Sends each of `data` to the team, UPLOAD_CONCURRENCY at once. */
+async function uploadAll(vercel: VercelSites, data: Buffer[]): Promise<void> {
   let next = 0
   const worker = async () => {
-    while (next < files.length) {
-      const index = next++
-      const { sha, size } = await vercel.uploadFile(files[index].data)
-      out[index] = { file: files[index].path, sha, size }
-    }
+    while (next < data.length) await vercel.uploadFile(data[next++])
   }
-  await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, files.length) }, worker))
-  return out
+  await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, data.length) }, worker))
 }
 
 /** A stage this delivery has claimed. `claimed` is the token every write of it expects. */
@@ -242,8 +245,11 @@ export function createSitePublisher(deps: SitePublishDeps) {
     return { projectId, siteUrl: siteUrl(name, config), runtimeSecrets, credentials }
   }
 
-  /** The value of every variable a publish sends, to hide from build output. Null when they can't be loaded. */
-  async function sentValues(projectId: string, name: string, config: SitesConfig): Promise<string[] | null> {
+  /**
+   * The value of every secret a publish sends, and every runtime secret and credential, to hide from build output.
+   * Not the plain ones (SITE_URL, APPX_PROJECT_ID), which the owner may read. Null when they can't be loaded.
+   */
+  async function secretValues(projectId: string, name: string, config: SitesConfig): Promise<string[] | null> {
     let ctx: SiteEnvContext
     try {
       ctx = await envContext(projectId, name, config)
@@ -253,16 +259,16 @@ export function createSitePublisher(deps: SitePublishDeps) {
     }
     let sent: string[] = []
     try {
-      sent = siteEnvVars([], ctx).vars.map((v) => v.value)
+      sent = siteEnvVars([], ctx).vars.flatMap((v) => (v.secret ? [v.value] : []))
     } catch {
       // A credential with a name that can't be sent is still hidden, below.
     }
     return [...new Set([...sent, ...Object.values(ctx.runtimeSecrets), ...Object.values(ctx.credentials)])]
   }
 
-  /** Output with every sent value hidden, or nothing when those values couldn't be loaded. */
+  /** Output with every secret hidden, or nothing when those values couldn't be loaded. */
   async function scrubbed(projectId: string, name: string, config: SitesConfig, output: string): Promise<string | null> {
-    const secrets = await sentValues(projectId, name, config)
+    const secrets = await secretValues(projectId, name, config)
     return secrets ? scrubSecrets(output, secrets) : null
   }
 
@@ -308,8 +314,17 @@ export function createSitePublisher(deps: SitePublishDeps) {
     const [files, ownerPlan] = await Promise.all([deps.siteFiles(projectId), deps.ownerPlan(projectId)])
     const template = deps.template()
     const badge = row.badge || !PLANS[ownerPlan ?? "free"].removeBadge
-    const bundled = publishFiles(plan, files, { badge, template: template.text })
-    const required = envRequirements(bundled.find((file) => file.path === ENV_PATH)?.content ?? "")
+    let bundled: SiteFile[]
+    let required: EnvRequirement[]
+    try {
+      bundled = publishFiles(plan, files, { badge, template: template.text })
+      required = envRequirements(bundled.find((file) => file.path === ENV_PATH)?.content ?? "")
+    } catch (error) {
+      // The site's own files are why: the message names the file and the reason, never a value, so the owner sees
+      // it, and Fix it can send it to the agent.
+      if (error instanceof PublishBundleError || error instanceof EnvFileError) return stopAfter(failRun(run, "sitePublishBuildFailed", { errorOutput: error.message }))
+      throw error
+    }
     const { vars, missing } = siteEnvVars(required, await envContext(projectId, row.name, config))
     if (missing.length > 0) return stopAfter(failRun(run, "sitePublishMissingEnv", { values: { names: missing.join(", ") } }))
 
@@ -326,13 +341,48 @@ export function createSitePublisher(deps: SitePublishDeps) {
       const byPath = new Map<string, Buffer>()
       for (const file of template.binary) if (isPublishedPath(file.path)) byPath.set(file.path, file.data)
       for (const file of bundled) byPath.set(file.path, Buffer.from(file.content, "utf8"))
-      const deployed = await uploadAll(vercel, [...byPath].map(([path, data]) => ({ path, data })))
-      if (!(await move(run, {}))) return null
-      const meta = { appxAttempt: attemptId, appxProject: projectId }
-      deploymentId = (await vercel.createDeployment({ projectId: vercelProjectId, name, files: deployed, meta })).id
+      const deployed = await deployMissing(run, vercelProjectId, name, byPath)
+      if (deployed === null) return null
+      deploymentId = deployed
     }
     await move(run, { deploymentId, step: "building", gateStep: null })
     return null
+  }
+
+  /**
+   * Creates the production deployment from sha references alone, and uploads only the files Vercel says the team
+   * lacks, then asks once more. The sites team shares its files, so the template's are sent once, not per publish,
+   * which keeps within Vercel's daily upload limit. Null when the claim was lost, or the publish failed.
+   */
+  async function deployMissing(run: Run, vercelProjectId: string, name: string, byPath: Map<string, Buffer>): Promise<string | null> {
+    const { vercel } = run.sites
+    const bySha = new Map<string, Buffer>()
+    const files: SiteDeploymentFile[] = []
+    for (const [path, data] of byPath) {
+      const { sha, size } = fileRef(data)
+      bySha.set(sha, data)
+      files.push({ file: path, sha, size })
+    }
+    const meta = { appxAttempt: run.attemptId, appxProject: run.projectId }
+    const create = async () => (await vercel.createDeployment({ projectId: vercelProjectId, name, files, meta })).id
+
+    if (!(await move(run, {}))) return null
+    try {
+      return await create()
+    } catch (error) {
+      if (!(error instanceof VercelMissingFilesError)) throw error
+      const missing = [...new Set(error.missing)].map((sha) => bySha.get(sha)).filter((data): data is Buffer => data !== undefined)
+      await uploadAll(vercel, missing)
+    }
+    if (!(await move(run, {}))) return null
+    try {
+      return await create()
+    } catch (error) {
+      if (!(error instanceof VercelMissingFilesError)) throw error
+      logFailure(run.projectId, "creating its deployment after uploading the missing files", error)
+      await failRun(run, "sitePublishStartFailed")
+      return null
+    }
   }
 
   const STAGES: Record<Exclude<StageName, "live">, (run: Run) => Promise<Next>> = { open: openStage, build: buildStage, upload: uploadStage }
@@ -794,8 +844,8 @@ export const setSiteBadge = (project: Project, user: SessionUser, show: boolean)
 
 /**
  * Takes the project's website offline and forgets it, before the project or its owner is deleted: the Vercel
- * project goes, then the name is held for `userId` (the owner) and the row deleted. A failed teardown keeps the row,
- * so deleting can be tried again.
+ * project goes, then the name is held for `userId` (the owner), or for no one when the site is suspended, and the
+ * row deleted. A failed teardown keeps the row, so deleting can be tried again.
  */
 export async function deleteSiteHosting(projectId: string, userId: number | null): Promise<void> {
   const { deps, publisher } = productionSite()
@@ -819,5 +869,18 @@ export function toSiteSummary(row: SitePublish | null, plan: PlanId, config: Sit
     badge: row.badge || !PLANS[plan].removeBadge,
     badgeSaved: row.badge,
     canRemoveBadge: PLANS[plan].removeBadge,
+    moving: siteIsMoving(row, config),
   }
+}
+
+/** The live address isn't the name's: the site was renamed, and moves at its next READY deployment. */
+function siteIsMoving(row: SitePublish, config: SitesConfig | null): boolean {
+  if (!row.liveUrl || !row.name || !config) return false
+  let host: string
+  try {
+    host = new URL(row.liveUrl).host
+  } catch {
+    return false
+  }
+  return host !== siteHost(row.name, config)
 }

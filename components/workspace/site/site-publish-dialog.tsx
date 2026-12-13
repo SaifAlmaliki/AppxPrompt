@@ -83,13 +83,7 @@ export function SitePublishDialog({
   const tErrors = useTranslations("errors")
   const openUpgrade = useUpgradeDialog()
   const { state, starting, active, error, publish, refresh } = publishState
-  const [moved, setMoved] = React.useState(false)
   const site = state?.site ?? null
-
-  function changeOpen(next: boolean) {
-    if (!next) setMoved(false)
-    onOpenChange(next)
-  }
 
   function start() {
     void publish().then((code) => {
@@ -99,10 +93,12 @@ export function SitePublishDialog({
 
   function fixIt(output: string) {
     onFixIt(fixItMessage(t("fixItMessage"), output))
-    changeOpen(false)
+    onOpenChange(false)
   }
 
   const suspended = site?.status === "suspended"
+  // From the server, so it's still said after a reload, until the site has moved.
+  const moving = Boolean(state?.available && site?.moving && !suspended)
   const failed = !active && site?.status === "failed"
   const live = !active && site?.status === "ready" && site.url !== null
   const settings = Boolean(state?.available && site && !suspended)
@@ -195,7 +191,7 @@ export function SitePublishDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       {/* The column is fixed to the dialog's width, or one long word in a build's output stretches everything in it. */}
       <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] gap-5 overflow-y-auto rounded-3xl p-6 sm:max-w-md">
         <DialogHeader className="flex-row items-center gap-3">
@@ -208,7 +204,7 @@ export function SitePublishDialog({
         {/* Tall enough for the steps, so moving between states doesn't make the dialog jump. */}
         <div className="flex min-h-40 min-w-0 flex-col justify-center gap-4">{body}</div>
 
-        {moved && (
+        {moving && (
           <p role="status" className="flex items-start gap-2 rounded-2xl bg-violet-500/5 px-3 py-2.5 text-xs leading-relaxed text-violet-800">
             <CheckIcon className="mt-px size-3.5 shrink-0" />
             {t("address.moving")}
@@ -218,7 +214,7 @@ export function SitePublishDialog({
         {settings && site && (
           <div className="space-y-3 border-t border-border/60 pt-4">
             {site.name && site.address && !active && (
-              <AddressRow key={site.name} name={site.name} address={site.address} live={site.url !== null} rename={publishState.rename} onMoved={() => setMoved(true)} />
+              <AddressRow key={site.name} name={site.name} address={site.address} rename={publishState.rename} />
             )}
             <BadgeRow site={site} setBadge={publishState.setBadge} />
           </div>
@@ -374,20 +370,7 @@ function OpenLiveAdmin({ projectId }: { projectId: string }) {
   )
 }
 
-function AddressRow({
-  name,
-  address,
-  live,
-  rename,
-  onMoved,
-}: {
-  name: string
-  address: string
-  /** A live site republishes to move to the new address. */
-  live: boolean
-  rename: SitePublishHook["rename"]
-  onMoved: () => void
-}) {
+function AddressRow({ name, address, rename }: { name: string; address: string; rename: SitePublishHook["rename"] }) {
   const t = useTranslations("workspace.site.publish.address")
   const host = hostOf(address)
   const domain = host.slice(name.length + 1)
@@ -407,7 +390,6 @@ function AddressRow({
     setSaving(false)
     if (refused) return setProblem(refused)
     setEditing(false)
-    if (live) onMoved()
   }
 
   if (!editing) {

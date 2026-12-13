@@ -13,6 +13,14 @@ export type EnvRequirement = { name: string; scope: "server" | "client" }
 
 export type EnvDeclaration = EnvRequirement & { required: boolean }
 
+/** lib/env.ts can't be read. The message names the file and why, never anything in it, so the owner may see it. */
+export class EnvFileError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "EnvFileError"
+  }
+}
+
 // Babel's node types are large and we only touch a few fields of them.
 type Node = { type: string; [key: string]: any }
 
@@ -66,7 +74,7 @@ export function envDeclarations(envSource: string): EnvDeclaration[] {
   try {
     program = parse(envSource, { sourceType: "module", plugins: ["typescript"] }).program as unknown as Node
   } catch {
-    throw new Error("lib/env.ts doesn't parse, so its variables can't be read")
+    throw new EnvFileError("lib/env.ts doesn't parse, so its variables can't be read")
   }
   let options = null as Node | null
   walk(program, (node) => {

@@ -25,6 +25,25 @@ export class VercelError extends Error {
   }
 }
 
+/**
+ * Vercel refused a deployment because the team doesn't have some of the files it names by sha (`missing_files`).
+ * `missing` is those shas, as @vercel/client reads them from `error.missing`: upload them, then ask again.
+ */
+export class VercelMissingFilesError extends VercelError {
+  readonly missing: string[]
+
+  constructor(method: string, path: string, status: number, missing: string[]) {
+    super(method, path, status, "missing_files", `${missing.length} files missing`)
+    this.name = "VercelMissingFilesError"
+    this.missing = missing
+  }
+}
+
+/** A file's sha1 and size, as a deployment names it. Worked out here, with no request. */
+export function fileRef(data: Buffer): { sha: string; size: number } {
+  return { sha: createHash("sha1").update(data).digest("hex"), size: data.byteLength }
+}
+
 export type SiteEnvVar = { key: string; value: string; secret: boolean }
 
 export type DeploymentState = "building" | "ready" | "error" | "canceled"
@@ -35,6 +54,7 @@ export interface VercelSites {
   ensureProject(name: string): Promise<{ id: string }>
   upsertEnv(projectId: string, vars: SiteEnvVar[]): Promise<void>
   uploadFile(data: Buffer): Promise<{ sha: string; size: number }>
+  /** Throws VercelMissingFilesError when the team lacks some of `files`. */
   createDeployment(input: {
     projectId: string
     name: string
@@ -192,8 +212,7 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
     },
 
     async uploadFile(data) {
-      const sha = createHash("sha1").update(data).digest("hex")
-      const size = data.byteLength
+      const { sha, size } = fileRef(data)
       await call("POST", "/v2/files", {
         bytes: data,
         headers: { "content-type": "application/octet-stream", "x-vercel-digest": sha, "content-length": String(size) },
@@ -203,7 +222,7 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
 
     async createDeployment({ projectId, name, files, meta }) {
       const path = "/v13/deployments"
-      const reply = await call("POST", path, {
+      const reply = await send("POST", path, {
         query: { skipAutoDetectionConfirmation: "1" },
         json: {
           name,
@@ -214,6 +233,14 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
           projectSettings: { framework: "nextjs", nodeVersion: "24.x", installCommand: "npm ci" },
         },
       })
+      if (!reply.ok) {
+        const error = isRecord(reply.data) ? reply.data.error : undefined
+        if (isRecord(error) && error.code === "missing_files") {
+          const missing = Array.isArray(error.missing) ? error.missing.filter((sha): sha is string => typeof sha === "string") : []
+          throw new VercelMissingFilesError("POST", path, reply.status, missing)
+        }
+        throw vercelError("POST", path, reply)
+      }
       return { id: idOf("POST", path, reply) }
     },
 

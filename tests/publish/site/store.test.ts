@@ -252,6 +252,17 @@ describe("site names", () => {
     expect(await store.claimName(B, "physio", OWNER, at(2000))).toBe(true)
   })
 
+  it("holds a suspended site's name from everyone, its owner too, when the project goes", async () => {
+    await store.claimName(A, "physio", OWNER, T0)
+    await store.suspend(A, { by: OTHER, reason: "phishing", at: T0 })
+    await store.releaseAndForget(A, OWNER, at(1000))
+    expect(store.rows.has(A)).toBe(false)
+    expect(store.released.get("physio")).toEqual({ name: "physio", userId: null, releasedAt: at(1000) })
+    expect(await store.claimName(B, "physio", OWNER, at(2000))).toBe(false)
+    expect(await store.claimName(B, "physio", OWNER, at((RELEASED_NAME_HOLD_DAYS - 1) * DAY_MS))).toBe(false)
+    expect(await store.claimName(B, "physio", OTHER, at(2000))).toBe(false)
+  })
+
   it("forgets a site with no name, or none at all, without releasing anything", async () => {
     await store.setBadge(A, false)
     await store.releaseAndForget(A, OWNER, T0)

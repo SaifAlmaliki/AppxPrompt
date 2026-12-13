@@ -4,6 +4,7 @@ import { z } from "zod"
 
 import { db, projects } from "@/db"
 import { errorResponse } from "@/lib/i18n/server"
+import { isWebPlatform } from "@/lib/projects"
 import { isSiteAdmin } from "@/lib/publish/site/admins"
 import { productionSiteDeps } from "@/lib/publish/site/publish"
 import { suspendSite, unsuspendSite } from "@/lib/publish/site/suspend"
@@ -28,8 +29,8 @@ function describeError(error: unknown): string {
 
 /**
  * Suspends a project's website, or restores it: AppxPrompt's admins only (SITE_ADMIN_USERS). Anyone else gets 404,
- * so the route isn't revealed. Works for a project never published: suspending makes its row, which blocks
- * publishing. The reason is kept on the row and never logged.
+ * so the route isn't revealed, and so does a project that isn't a website. Works for a website never published:
+ * suspending makes its row, which blocks publishing. The reason is kept on the row and never logged.
  */
 export async function POST(request: Request, { params }: Context) {
   const { projectId } = await params
@@ -46,8 +47,9 @@ export async function POST(request: Request, { params }: Context) {
   const parsed = suspendSchema.safeParse(await request.json().catch(() => undefined))
   if (!parsed.success) return errorResponse("invalidRequest", 400)
 
-  const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId))
-  if (!project) return errorResponse("projectNotFound", 404)
+  const [project] = await db.select({ id: projects.id, platform: projects.platform }).from(projects).where(eq(projects.id, projectId))
+  // Only a website has a site to suspend: any other project answers as a missing one does.
+  if (!project || !isWebPlatform(project.platform)) return errorResponse("projectNotFound", 404)
 
   const deps = productionSiteDeps()
   try {

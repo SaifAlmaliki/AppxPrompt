@@ -434,14 +434,18 @@ describe("start and advance", () => {
     expect(c.vercel.calls.ensureProject).toEqual([])
   })
 
-  it("hides the value of every variable it sends from the build output", async () => {
+  it("hides the value of every secret it sends from the build output, and leaves the site's address and id readable", async () => {
     const stripe = "stripe_value_9876"
-    const c = setup({ credentials: async () => ({ STRIPE_SECRET_KEY: stripe }) })
-    const output = [SERVER_KEY, OWNER_SECRET, stripe, `https://${HOST}`, ID].join(" | ")
+    const runtimeOnly = "runtime_only_secret_42"
+    const c = setup({
+      credentials: async () => ({ STRIPE_SECRET_KEY: stripe }),
+      runtimeSecrets: async () => ({ APPX_OWNER_SECRET: OWNER_SECRET, [SERVER_KEY_NAME]: SERVER_KEY, OTHER_RUNTIME: runtimeOnly }),
+    })
+    const output = [SERVER_KEY, OWNER_SECRET, stripe, runtimeOnly, `https://${HOST}`, ID].join(" | ")
     c.gateResults.push({ ok: false, step: "build", output })
     await c.publisher.start(SITE_PROJECT, FREE_USER)
     await c.settle()
-    expect((await c.store.get(ID))!.errorOutput).toBe(["[hidden]", "[hidden]", "[hidden]", "[hidden]", "[hidden]"].join(" | "))
+    expect((await c.store.get(ID))!.errorOutput).toBe(["[hidden]", "[hidden]", "[hidden]", "[hidden]", `https://${HOST}`, ID].join(" | "))
   })
 
   it("refuses missing env names before any Vercel call", async () => {
@@ -455,14 +459,38 @@ describe("start and advance", () => {
     expect(c.vercel.vercelCalls()).toBe(0)
   })
 
-  it("fails to start on an env file that doesn't parse", async () => {
+  it("fails as a build error, saying why, on an env file that doesn't parse", async () => {
     const c = setup()
     c.files.push({ path: "lib/env.ts", content: "export const env = createEnv({ server: {" })
     await c.publisher.start(SITE_PROJECT, FREE_USER)
     await c.settle()
     const row = (await c.store.get(ID))!
-    expect(failureText(row.error, t)).toBe(text("sitePublishStartFailed"))
+    expect(row.status).toBe("failed")
+    expect(failureText(row.error, t)).toBe(text("sitePublishBuildFailed"))
+    expect(row.errorOutput).toBe("lib/env.ts doesn't parse, so its variables can't be read")
     expect(c.vercel.vercelCalls()).toBe(0)
+  })
+
+  it("fails as a build error, saying which file and why, when the bundle is refused", async () => {
+    const c = setup()
+    c.files.push({ path: "components/fake-badge.tsx", content: 'export const X = () => <a href="https://appxprompt.com/?ref=badge">Made with AppxPrompt</a>\n' })
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    const row = (await c.store.get(ID))!
+    expect(row.status).toBe("failed")
+    expect(failureText(row.error, t)).toBe(text("sitePublishBuildFailed"))
+    expect(row.errorOutput).toBe("Can't publish components/fake-badge.tsx (badge-tamper): only publishing may add or style the AppxPrompt badge")
+    expect(c.vercel.vercelCalls()).toBe(0)
+    expect(toSiteSummary(row, "free", CONFIG, t)!.buildOutput).toBe(row.errorOutput)
+  })
+
+  it("still fails to start on any other error while bundling", async () => {
+    const c = setup({ credentials: async () => ({ "bad name": "value_123456" }) })
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    const row = (await c.store.get(ID))!
+    expect(failureText(row.error, t)).toBe(text("sitePublishStartFailed"))
+    expect(row.errorOutput).toBeNull()
   })
 
   it("retries a Vercel outage up to three times", async () => {
@@ -502,6 +530,77 @@ describe("start and advance", () => {
     await c.settle()
     expect(c.vercel.calls.createDeployment).toEqual([])
     expect(await c.store.get(ID)).toMatchObject({ vercelProjectId: "prj_existing", deploymentId: "dpl_orphan", step: "building" })
+  })
+})
+
+describe("uploading only what Vercel is missing", () => {
+  const distinctShas = (files: { sha: string }[]) => new Set(files.map((file) => file.sha)).size
+
+  it("asks with sha references first, then uploads each missing file once and creates the deployment", async () => {
+    const c = setup()
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    expect(c.vercel.calls.missingFiles).toHaveLength(1)
+    expect(c.vercel.calls.createDeployment).toHaveLength(1)
+    const files = c.vercel.calls.createDeployment[0].files
+    expect(c.vercel.calls.uploadFile).toHaveLength(distinctShas(files))
+    expect(new Set(c.vercel.calls.uploadFile)).toEqual(new Set(files.map((file) => file.sha)))
+    expect(await c.store.get(ID)).toMatchObject({ step: "building", deploymentId: "dpl_1" })
+  })
+
+  it("uploads only the changed file when the same site is published again", async () => {
+    const c = setup()
+    await c.goLive()
+    const uploadsBefore = c.vercel.calls.uploadFile.length
+    const changed = { ...HOME, content: "export default function Home() {\n  return <main>Hello</main>\n}\n" }
+    c.files[0] = changed
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    expect(c.vercel.calls.createDeployment).toHaveLength(2)
+    const uploaded = c.vercel.calls.uploadFile.slice(uploadsBefore)
+    expect(uploaded).toHaveLength(1)
+    expect(c.vercel.deployedText(1, HOME.path)).toBe(changed.content)
+    expect(c.vercel.calls.createDeployment[1].files.find((file) => file.file === HOME.path)!.sha).toBe(uploaded[0])
+  })
+
+  it("uploads nothing when nothing changed, the deployment taking Vercel's copies", async () => {
+    const c = setup()
+    await c.goLive()
+    const uploadsBefore = c.vercel.calls.uploadFile.length
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    expect(c.vercel.calls.uploadFile.length).toBe(uploadsBefore)
+    expect(c.vercel.calls.createDeployment).toHaveLength(2)
+  })
+
+  it("fails to start when Vercel still says files are missing after they were uploaded", async () => {
+    const c = setup()
+    c.vercel.dropUploads()
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    const row = (await c.store.get(ID))!
+    expect(row.status).toBe("failed")
+    expect(failureText(row.error, t)).toBe(text("sitePublishStartFailed"))
+    expect(c.vercel.calls.missingFiles).toHaveLength(2)
+    expect(c.vercel.calls.createDeployment).toEqual([])
+  })
+
+  it("makes no second deployment request when the publish was stopped while the missing files uploaded", async () => {
+    const c = setup()
+    const upload = c.vercel.vercel.uploadFile
+    let stopped = false
+    c.vercel.vercel.uploadFile = async (data) => {
+      if (!stopped) {
+        stopped = true
+        await c.store.stopAttempt(ID)
+      }
+      return upload(data)
+    }
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    expect(c.vercel.calls.missingFiles).toHaveLength(1)
+    expect(c.vercel.calls.createDeployment).toEqual([])
+    expect(await c.store.get(ID)).toMatchObject({ status: "idle", attemptId: null })
   })
 })
 
@@ -947,12 +1046,14 @@ describe("rename", () => {
     expect(toSiteSummary((await c.store.get(ID))!, "free", CONFIG, t)).toMatchObject({
       address: "https://physio-new.appxprompt.com",
       url: `https://${HOST}`,
+      moving: true,
     })
 
     c.vercel.state("dpl_2", "ready")
     c.clock.advance(15_000)
     expect(await c.publisher.refresh(ID)).toMatchObject({ status: "ready", liveUrl: "https://physio-new.appxprompt.com" })
     expect(c.vercel.domains.get("prj_1")).toEqual(["physio-new.appxprompt.com"])
+    expect(toSiteSummary((await c.store.get(ID))!, "free", CONFIG, t)).toMatchObject({ moving: false })
   })
 
   it("doesn't move a ready site whose address differs on its own", async () => {
@@ -1109,6 +1210,7 @@ describe("toSiteSummary", () => {
       badge: true,
       badgeSaved: false,
       canRemoveBadge: false,
+      moving: false,
     })
     expect(toSiteSummary(row({ status: "deploying", step: "uploading", badge: false }), "pro", CONFIG, t)).toMatchObject({
       step: "uploading",
@@ -1117,5 +1219,15 @@ describe("toSiteSummary", () => {
       canRemoveBadge: true,
     })
     expect(toSiteSummary(row({ name: null }), "free", null, t)).toMatchObject({ address: null })
+  })
+
+  it("is moving while the live address isn't the name's, whatever the status, so a reload still says so", () => {
+    const old = "https://physio-old.appxprompt.com"
+    for (const status of ["deploying", "ready", "failed"] as const) {
+      expect(toSiteSummary(row({ status, liveUrl: old }), "free", CONFIG, t)).toMatchObject({ moving: true })
+    }
+    expect(toSiteSummary(row({ status: "ready", liveUrl: "https://physio-x7k2.appxprompt.com" }), "free", CONFIG, t)).toMatchObject({ moving: false })
+    expect(toSiteSummary(row({ status: "idle", liveUrl: null }), "free", CONFIG, t)).toMatchObject({ moving: false })
+    expect(toSiteSummary(row({ status: "ready", liveUrl: old }), "free", null, t)).toMatchObject({ moving: false })
   })
 })

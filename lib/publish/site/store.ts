@@ -72,8 +72,9 @@ export interface SitePublishStore {
   /** Holds a name a site no longer has for `userId`, from `at`. Releasing it again restarts the hold. */
   releaseName(name: string, userId: number | null, at: Date): Promise<void>
   /**
-   * Holds the site's name for `userId` from `at`, and deletes its row. Call it before the project or its owner is
-   * deleted, since the cascade would drop the name without holding it.
+   * Holds the site's name for `userId` from `at`, or for no one when the site is suspended (`releasedNameHolder`), and
+   * deletes its row. Call it before the project or its owner is deleted, since the cascade would drop the name
+   * without holding it.
    */
   releaseAndForget(projectId: string, userId: number | null, at: Date): Promise<void>
   setBadge(projectId: string, show: boolean): Promise<SitePublish>
@@ -108,6 +109,14 @@ export function publishDay(at: Date): string {
 /** Whether `released` keeps `userId` from claiming the name at `at`. */
 export function nameIsHeld(released: Pick<ReleasedSiteName, "userId" | "releasedAt"> | null | undefined, userId: number, at: Date): boolean {
   return !!released && released.userId !== userId && at.getTime() - released.releasedAt.getTime() < RELEASED_NAME_HOLD_MS
+}
+
+/**
+ * Who a forgotten site's name is held for: its owner, except when the site was taken down. Then no one may have it
+ * for 90 days, so the owner can't delete the project, make it again and publish the same site at the same address.
+ */
+export function releasedNameHolder(status: SitePublishStatus, userId: number | null): number | null {
+  return status === "suspended" ? null : userId
 }
 
 /** Whether a publish starting at `startedAt` may take over `row`. */
@@ -308,12 +317,13 @@ export const dbSitePublishStore: SitePublishStore = {
         const [row] = await tx.select({ name: sitePublishes.name }).from(sitePublishes).where(eq(sitePublishes.projectId, projectId))
         if (!row) return true
         if (row.name !== null) await lockName(tx, row.name)
-        const deleted = await tx
+        const [deleted] = await tx
           .delete(sitePublishes)
           .where(and(eq(sitePublishes.projectId, projectId), nameIs(row.name)))
-          .returning({ projectId: sitePublishes.projectId })
-        if (deleted.length === 0) return false
-        if (row.name !== null) await holdName(tx, row.name, userId, at)
+          .returning({ projectId: sitePublishes.projectId, status: sitePublishes.status })
+        if (!deleted) return false
+        // The status as the row was deleted, so a suspension that landed after the read still counts.
+        if (row.name !== null) await holdName(tx, row.name, releasedNameHolder(deleted.status, userId), at)
         return true
       })
       if (done) return

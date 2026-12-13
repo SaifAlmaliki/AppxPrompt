@@ -96,6 +96,7 @@ function summary(overrides: Partial<SitePublishSummary> = {}): SitePublishSummar
     badge: true,
     badgeSaved: true,
     canRemoveBadge: false,
+    moving: false,
     ...overrides,
   }
 }
@@ -427,9 +428,18 @@ describe("useSitePublish", () => {
     expect(dialog().querySelector('[role="alert"]')?.textContent).toBe("That address is reserved. Choose another.")
 
     await act(async () => (field.form as HTMLFormElement).requestSubmit())
-    await server.answer(200, { site: summary({ status: "deploying", step: "checking", name: "physio-clinic" }) })
+    await server.answer(200, { site: summary({ status: "deploying", step: "checking", name: "physio-clinic", moving: true }) })
     expect(dialog().querySelector('input[type="text"]')).toBeNull()
     expect(dialog().textContent).toContain("Your new address is saved. The site moves to it within a few minutes, and the old address stops working.")
+  })
+
+  it("says the site is moving from what the server says, so it survives a reload, and stops once it has moved", async () => {
+    const moving = "Your new address is saved. The site moves to it within a few minutes, and the old address stops working."
+    const { render } = mount()
+    await render(dialogOf(fakeHook({ available: true, site: summary({ status: "deploying", step: "building", name: "physio-clinic", moving: true }) })))
+    expect(dialog().textContent).toContain(moving)
+    await render(dialogOf(fakeHook({ available: true, site: summary({ name: "physio-clinic", moving: false }) })))
+    expect(dialog().textContent).not.toContain(moving)
   })
 
   it("sends the badge as exactly { show }, and opens the upgrade dialog when Free can't hide it", async () => {

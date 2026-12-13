@@ -9,10 +9,11 @@ import {
   checkIsDue,
   nameIsHeld,
   outcomeValues,
+  releasedNameHolder,
   stageIs,
   type SitePublishStore,
 } from "@/lib/publish/site/store"
-import type { DeploymentState, SiteDeploymentFile, SiteEnvVar, VercelSites } from "@/lib/publish/site/vercel"
+import { VercelMissingFilesError, type DeploymentState, type SiteDeploymentFile, type SiteEnvVar, type VercelSites } from "@/lib/publish/site/vercel"
 
 type VercelMethod = keyof VercelSites
 
@@ -23,8 +24,12 @@ export function fakeVercel() {
   const calls = {
     ensureProject: [] as string[],
     upsertEnv: [] as { projectId: string; vars: SiteEnvVar[] }[],
+    /** The sha of each file sent. */
     uploadFile: [] as string[],
+    /** The deployments made: a request refused for missing files is in `missingFiles` instead. */
     createDeployment: [] as { projectId: string; name: string; files: SiteDeploymentFile[]; meta: Record<string, string> }[],
+    /** The shas each refused deployment request lacked. */
+    missingFiles: [] as string[][],
     getDeployment: [] as string[],
     findDeploymentByMeta: [] as [string, string, string][],
     buildLogTail: [] as string[],
@@ -38,8 +43,9 @@ export function fakeVercel() {
   /** Each project's domains, by project id. */
   const domains = new Map<string, string[]>()
   const deployments = new Map<string, FakeDeployment>()
-  /** Uploaded file contents, by sha. */
+  /** The team's files, by sha: what a deployment may name without sending it again. */
   const uploads = new Map<string, Buffer>()
+  let keepUploads = true
   const failures = new Map<VercelMethod, unknown[]>()
   let logTail = ""
   let projectCount = 0
@@ -70,12 +76,18 @@ export function fakeVercel() {
       const sha = createHash("sha1").update(data).digest("hex")
       calls.uploadFile.push(sha)
       maybeFail("uploadFile")
-      uploads.set(sha, Buffer.from(data))
+      if (keepUploads) uploads.set(sha, Buffer.from(data))
       return { sha, size: data.byteLength }
     },
     async createDeployment(input) {
-      calls.createDeployment.push(input)
       maybeFail("createDeployment")
+      // As Vercel does: a request naming a sha the team has never been sent is refused with what it lacks.
+      const missing = [...new Set(input.files.map((file) => file.sha).filter((sha) => !uploads.has(sha)))]
+      if (missing.length > 0) {
+        calls.missingFiles.push(missing)
+        throw new VercelMissingFilesError("POST", "/v13/deployments", 400, missing)
+      }
+      calls.createDeployment.push(input)
       const id = `dpl_${++deploymentCount}`
       deployments.set(id, { ...input, state: "building", errorMessage: null })
       return { id }
@@ -140,6 +152,10 @@ export function fakeVercel() {
     },
     setLogTail(text: string) {
       logTail = text
+    },
+    /** From now on, uploads are accepted but never kept, so a deployment keeps lacking them. */
+    dropUploads() {
+      keepUploads = false
     },
     failNext(method: VercelMethod, ...errors: unknown[]) {
       failures.set(method, [...(failures.get(method) ?? []), ...errors])
@@ -305,7 +321,7 @@ export function memorySitePublishStore(): SitePublishStore & {
     async releaseAndForget(projectId, userId, at) {
       const row = rows.get(projectId)
       if (!row) return
-      if (row.name !== null) released.set(row.name, { name: row.name, userId, releasedAt: at })
+      if (row.name !== null) released.set(row.name, { name: row.name, userId: releasedNameHolder(row.status, userId), releasedAt: at })
       rows.delete(projectId)
     },
     async setBadge(projectId, show) {

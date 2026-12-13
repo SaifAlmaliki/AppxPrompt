@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { SitesConfig } from "@/lib/publish/site/config"
-import { VercelError, createVercelSites } from "@/lib/publish/site/vercel"
+import { VercelError, VercelMissingFilesError, createVercelSites, fileRef } from "@/lib/publish/site/vercel"
 
 const CONFIG: SitesConfig = { token: "sites_tok", teamId: "team_s", domain: "appxprompt.com", holdingProject: "prj_h" }
 
@@ -157,6 +157,37 @@ describe("createDeployment", () => {
     expect((body.files as unknown[])[0]).toEqual(file)
     expect((body.meta as Record<string, string>).appxAttempt).toBe("att_1")
     expect(body.projectSettings).toEqual({ framework: "nextjs", nodeVersion: "24.x", installCommand: "npm ci" })
+  })
+
+  it("answers Vercel's missing_files with the shas it needs", async () => {
+    const { impl } = fakeFetch({
+      "POST /v13/deployments": {
+        status: 400,
+        json: { error: { code: "missing_files", message: "Missing files", missing: ["abc", "def", 3] } },
+      },
+    })
+    const error = await createVercelSites(CONFIG, impl)
+      .createDeployment({ projectId: "prj_1", name: "site-p1", files: [{ file: "a", sha: "abc", size: 1 }], meta: {} })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(VercelMissingFilesError)
+    expect(error).toBeInstanceOf(VercelError)
+    expect(error).toMatchObject({ name: "VercelMissingFilesError", status: 400, code: "missing_files", missing: ["abc", "def"] })
+  })
+
+  it("keeps any other 400 a plain VercelError", async () => {
+    const { impl } = fakeFetch({ "POST /v13/deployments": { status: 400, json: { error: { code: "bad_request", message: "nope" } } } })
+    const error = await createVercelSites(CONFIG, impl)
+      .createDeployment({ projectId: "prj_1", name: "site-p1", files: [], meta: {} })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(VercelError)
+    expect(error).not.toBeInstanceOf(VercelMissingFilesError)
+  })
+})
+
+describe("fileRef", () => {
+  it("is the sha1 and size, worked out without a request", () => {
+    const data = Buffer.from("hello")
+    expect(fileRef(data)).toEqual({ sha: createHash("sha1").update("hello").digest("hex"), size: 5 })
   })
 })
 

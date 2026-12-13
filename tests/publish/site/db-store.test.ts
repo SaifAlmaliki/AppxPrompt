@@ -8,6 +8,7 @@ const fake = await vi.hoisted(async () => {
   const state = {
     log: [] as string[],
     wheres: [] as string[],
+    values: [] as unknown[],
     respond: (_label: string): unknown => [],
   }
   const defaultRespond = (label: string): unknown => (label === "insert site_publishes" || label === "delete site_publishes" ? [{ projectId: "p1" }] : [])
@@ -29,6 +30,7 @@ const fake = await vi.hoisted(async () => {
           }
           return (...args: unknown[]) => {
             if (key === "from" && is(args[0], PgTable)) name = getTableName(args[0])
+            if (key === "values") state.values.push(args[0])
             if (key === "where" && is(args[0], SQL)) {
               const { sql, params } = dialect.sqlToQuery(args[0])
               state.wheres.push(`${sql} ${JSON.stringify(params)}`)
@@ -89,6 +91,7 @@ function respond(answers: Record<string, unknown>) {
 beforeEach(() => {
   fake.state.log = []
   fake.state.wheres = []
+  fake.state.values = []
   fake.state.respond = fake.defaultRespond
 })
 
@@ -203,6 +206,14 @@ describe("dbSitePublishStore.releaseAndForget", () => {
     respond({ "select site_publishes": [{ name: "physio" }] })
     await dbSitePublishStore.releaseAndForget("p1", 7, T0)
     expect(fake.state.log).toEqual(["begin", "select site_publishes", lock("physio"), "delete site_publishes", "insert released_site_names", "commit"])
+    expect(fake.state.values).toEqual([{ name: "physio", userId: 7, releasedAt: T0 }])
+  })
+
+  it("holds a suspended site's name for no one, as the row was when it was deleted", async () => {
+    respond({ "select site_publishes": [{ name: "physio" }], "delete site_publishes": [{ projectId: "p1", status: "suspended" }] })
+    await dbSitePublishStore.releaseAndForget("p1", 7, T0)
+    expect(fake.state.log).toEqual(["begin", "select site_publishes", lock("physio"), "delete site_publishes", "insert released_site_names", "commit"])
+    expect(fake.state.values).toEqual([{ name: "physio", userId: null, releasedAt: T0 }])
   })
 
   it("deletes a row with no name without releasing anything", async () => {

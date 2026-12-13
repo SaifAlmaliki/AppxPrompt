@@ -1,5 +1,7 @@
 // Types shared by the site publish routes (server) and the publish panel (client).
 
+import { MAX_PROMPT_LENGTH } from "@/lib/projects"
+
 export const SITE_PUBLISH_STATUSES = ["idle", "deploying", "ready", "failed", "suspended"] as const
 export type SitePublishStatus = (typeof SITE_PUBLISH_STATUSES)[number]
 
@@ -24,6 +26,8 @@ export type SitePublishSummary = {
   /** The owner's own choice. Free shows the badge whatever it is, so off on Free means it comes back. */
   badgeSaved: boolean
   canRemoveBadge: boolean
+  /** The site is online at an address that isn't its name's: renamed, it moves once a publish of it is READY. */
+  moving: boolean
 }
 
 /** What `GET /publish/site` answers. */
@@ -41,10 +45,22 @@ export function stepIndex(step: SitePublishStep | null): number {
   return step === null ? -1 : SITE_PUBLISH_STEPS.indexOf(step)
 }
 
+const FENCE_END = "\n```"
+const CUT_MARK = "…\n"
+
 /**
  * The website chat message Fix it sends: the intro, then what the build said in a fence. A run of three or more
- * backticks in the output is cut to two, so nothing in it can close the fence early.
+ * backticks in the output is cut to two, so nothing in it can close the fence early. The whole message fits the
+ * chat's MAX_PROMPT_LENGTH: a longer output keeps only its end, where the error is, after a "…" line.
  */
 export function fixItMessage(intro: string, output: string): string {
-  return `${intro}\n\n\`\`\`\n${output.replace(/`{3,}/g, "``")}\n\`\`\``
+  const start = `${intro}\n\n\`\`\`\n`
+  const body = output.replace(/`{3,}/g, "``")
+  const room = MAX_PROMPT_LENGTH - start.length - FENCE_END.length
+  if (body.length <= room) return `${start}${body}${FENCE_END}`
+  const keep = Math.max(0, room - CUT_MARK.length)
+  let tail = keep > 0 ? body.slice(-keep) : ""
+  // Never start on the second half of a surrogate pair.
+  if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1)
+  return `${start}${CUT_MARK}${tail}${FENCE_END}`
 }

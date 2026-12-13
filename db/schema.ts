@@ -669,7 +669,7 @@ export const sitePublishes = pgTable(
     step: text("step").$type<SitePublishStep>(),
     /**
      * Where the running publish is within its step, and how often that stage was retried: one Jobs delivery each.
-     * Written and read only by lib/publish/site/publish.ts (`SitePublishStage`).
+     * Written and read only by lib/publish/site/publish.ts, as a `StageToken` (see "The stage token" there).
      */
     gateStep: text("gate_step"),
     /** The publish allowed to write. An older one's writes are ignored. */

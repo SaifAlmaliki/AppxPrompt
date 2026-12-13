@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { SitePublish } from "@/db/schema"
 import { BADGE_PATH } from "@/lib/publish/site/bundle"
-import { republishForPlanChange, republishEligible, type RepublishDeps } from "@/lib/publish/site/republish"
+import { REPUBLISH_STATUSES, republishForPlanChange, republishEligible, type RepublishDeps } from "@/lib/publish/site/republish"
 import type { PlanId } from "@/lib/plans"
 
 import { blankSitePublish } from "./fakes"
@@ -48,6 +48,12 @@ describe("startSystemPublish", () => {
     c.clock.advance(15_000)
     expect(await c.publisher.refresh(ID)).toMatchObject({ status: "ready", liveUrl: `https://${HOST}` })
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST])
+  })
+
+  it("republishes a live site whose last update failed", async () => {
+    const c = publisherHarness({ ownerPlan: async () => "free" })
+    livePro(c, { status: "failed" })
+    expect(await c.publisher.startSystemPublish(ID)).toMatchObject({ status: "deploying", liveUrl: `https://${HOST}` })
   })
 
   it("refuses a suspended site", async () => {
@@ -98,10 +104,17 @@ describe("republishEligible", () => {
     expect(republishEligible(live({ badge: false, customDomain: "physio.com" }), "free")).toBe(true)
   })
 
+  it("is a live site whose last update failed, since the live version is still the one without the badge", () => {
+    expect(REPUBLISH_STATUSES).toEqual(["ready", "failed"])
+    expect(republishEligible(live({ status: "failed", badge: false }), "free")).toBe(true)
+    expect(republishEligible(live({ status: "failed", customDomain: "physio.com" }), "free")).toBe(true)
+    expect(republishEligible(live({ status: "failed", badge: false, liveUrl: null }), "free")).toBe(false)
+  })
+
   it("isn't a site that already shows the badge and has no custom domain, one that isn't live, or one on Pro", () => {
     expect(republishEligible(live({ badge: true }), "free")).toBe(false)
     expect(republishEligible(live({ badge: false, liveUrl: null }), "free")).toBe(false)
-    for (const status of ["idle", "deploying", "failed", "suspended"] as const) expect(republishEligible(live({ badge: false, status }), "free")).toBe(false)
+    for (const status of ["idle", "deploying", "suspended"] as const) expect(republishEligible(live({ badge: false, status }), "free")).toBe(false)
     expect(republishEligible(live({ badge: false, customDomain: "physio.com" }), "pro")).toBe(false)
   })
 })
@@ -132,10 +145,11 @@ describe("republishForPlanChange", () => {
       site(B, { customDomain: "b.com" }),
       site(C, { badge: true }),
       site(D, { badge: false, status: "failed" }),
+      site("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", { badge: false, status: "failed", liveUrl: null }),
     ])
-    expect(await republishForPlanChange(7, d)).toEqual([A, B])
+    expect(await republishForPlanChange(7, d)).toEqual([A, B, D])
     expect(d.sites).toHaveBeenCalledWith(7)
-    expect(d.startSystemPublish.mock.calls).toEqual([[A], [B]])
+    expect(d.startSystemPublish.mock.calls).toEqual([[A], [B], [D]])
   })
 
   it("does nothing on a plan that keeps both, or for someone who's gone", async () => {

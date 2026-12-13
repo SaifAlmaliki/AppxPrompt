@@ -119,6 +119,7 @@ describe("GET /publish/site", () => {
         badge: true,
         badgeSaved: true,
         canRemoveBadge: false,
+        moving: false,
       },
     })
     expect(mocks.refresh).toHaveBeenCalledWith(ID)

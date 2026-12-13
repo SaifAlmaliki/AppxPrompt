@@ -298,6 +298,16 @@ describe("POST /api/admin/sites/[projectId]/suspend", () => {
     expect(c.store.rows.size).toBe(0)
   })
 
+  it("404s a project that isn't a website, as if it were missing", async () => {
+    for (const platform of ["ios-android", "ios", "android"]) {
+      mocks.project = { ...SITE_PROJECT, platform }
+      const response = await post({ suspended: true })
+      expect(response.status, platform).toBe(404)
+      expect((await response.json()).key).toBe("projectNotFound")
+    }
+    expect(c.store.rows.size).toBe(0)
+  })
+
   it("400s a bad body", async () => {
     for (const body of ["{", {}, { suspended: "yes" }, { suspended: true, extra: 1 }, { suspended: true, reason: 3 }, { suspended: true, reason: "x".repeat(501) }]) {
       const response = await post(body)
