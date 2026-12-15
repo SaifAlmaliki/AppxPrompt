@@ -131,6 +131,16 @@ describe("siteEnvVars", () => {
     }
   })
 
+  it("throws on a credential the website's name rules refuse", () => {
+    for (const name of ["PATH", "VERCEL_URL", "NPM_TOKEN", "HTTPS_PROXY", "APPX_SECRET_NAMES", "NODE_OPTIONS"]) {
+      expect(() => siteEnvVars([], { ...ctx, credentials: { [name]: "secret-value-123" } }), name).toThrow(name)
+    }
+  })
+
+  it("never puts a malformed credential name in its error, since it may be a pasted value", () => {
+    expect(() => siteEnvVars([], { ...ctx, credentials: { "sk-live-abcdef123456": "x" } })).toThrow(/^(?!.*sk-live)/)
+  })
+
   it("reports a required client variable it has no value for", () => {
     expect(siteEnvVars([{ name: "NEXT_PUBLIC_MAPS_KEY", scope: "client" }], ctx).missing).toEqual(["NEXT_PUBLIC_MAPS_KEY"])
   })

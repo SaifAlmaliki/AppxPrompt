@@ -56,8 +56,11 @@ export type SiteComponent = {
 /** What a generated site needs to reach its backend. Safe to ship inside the site. */
 export type SiteBackend = AppBackend
 
-/** Placeholder until Phase 7 defines web server routes; `SitePlan.serverRoutes` is always [] before then. */
-export type SiteServerRoute = PlannedServerRoute
+/**
+ * A website's server function: a POST route at `app/api/<id>/route.ts` (the path always comes from the id). Its
+ * access takes the page values, and websites have no agent routes.
+ */
+export type SiteServerRoute = Omit<PlannedServerRoute, "access" | "kind"> & { kind: "function"; access: PageAccess }
 
 /** A component change that's written and being checked: its code before, the pages it passed on, and its fixes so far. */
 export type SiteComponentRewrite = { previousCode: string; checked: string[]; fixRounds: number }

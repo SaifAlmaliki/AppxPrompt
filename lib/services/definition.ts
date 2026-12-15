@@ -4,7 +4,7 @@ import { findKeys } from "@/lib/services/key-patterns"
 import { MAX_NOTES_LENGTH } from "@/lib/services/lessons"
 import { envPrefix, SYSTEM_SERVICE_SLUG, type ServiceCheck, type ServiceDefinition, type ServiceField } from "@/lib/services/protocol"
 
-const SLUG = /^[a-z][a-z0-9-]{1,39}$/
+export const SERVICE_SLUG = /^[a-z][a-z0-9-]{1,39}$/
 const FIELD_NAME = /^[A-Z][A-Z0-9_]{1,63}$/
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/
@@ -125,7 +125,7 @@ function checkReason(
 
 /** Tidies a proposed service, or returns why it can't be used. */
 export function normalizeService(input: z.infer<typeof serviceDefinitionSchema>): ServiceDefinition | string {
-  if (!SLUG.test(input.slug)) {
+  if (!SERVICE_SLUG.test(input.slug)) {
     return `The slug "${input.slug}" must be lowercase letters, digits and dashes, starting with a letter, 2 to 40 characters.`
   }
   if (input.slug === SYSTEM_SERVICE_SLUG) return `The slug ${SYSTEM_SERVICE_SLUG} is reserved.`

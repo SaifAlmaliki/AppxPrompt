@@ -8,6 +8,7 @@ import { parse } from "@babel/parser"
 
 import type { SiteEnvVar } from "@/lib/publish/site/vercel"
 import { SERVER_KEY_NAME } from "@/lib/services/protocol"
+import { siteEnvNameProblem } from "@/lib/site-server/env-names"
 
 export type EnvRequirement = { name: string; scope: "server" | "client" }
 
@@ -154,11 +155,14 @@ export const PREVIEW_ONLY_ENV: readonly string[] = [
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/
 const isClient = (name: string) => name.startsWith("NEXT_PUBLIC_")
 
+// The malformed name isn't repeated: it may be a value pasted in the wrong place.
 function checkCredentialName(name: string) {
-  if (!ENV_NAME.test(name)) throw new Error(`The credential ${JSON.stringify(name)} isn't an environment variable name`)
+  if (!ENV_NAME.test(name)) throw new Error("A credential's name isn't an environment variable name")
   if (isClient(name)) throw new Error(`The credential ${name} would be sent to browsers`)
   if (Object.hasOwn(SITE_ENV_SOURCES, name)) throw new Error(`The credential ${name} takes a name AppxPrompt sets`)
   if (PREVIEW_ONLY_ENV.includes(name)) throw new Error(`The credential ${name} takes a name only the preview has`)
+  const problem = siteEnvNameProblem(name)
+  if (problem) throw new Error(`The credential ${name} can't be sent: ${problem}`)
 }
 
 /**
