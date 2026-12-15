@@ -61,7 +61,12 @@ export type ServerKitConfig = {
   appUrl: () => string | undefined
   projectId: () => string | undefined
   serverKey: () => string | undefined
-  /** Whether x-forwarded-for comes from a proxy the site trusts (Vercel's), so its first entry is the visitor. */
+  /**
+   * Whether x-forwarded-for comes from a proxy the site trusts (Vercel's), so its first entry is the visitor.
+   * Outside Vercel no proxy vouches for the IP headers, and a visitor can set any of them (x-vercel-forwarded-for
+   * and x-real-ip included). That's accepted: a spoofed IP only weakens the per-visitor form limit (a new bucket per
+   * made-up IP); it never gets a call past the honeypot, the schema or anything else.
+   */
   trustForwardedFor: boolean
   source: "preview" | "live"
   /** after() from next/server. */
@@ -241,6 +246,18 @@ function retryAfterOf(header: string | null): number {
   return value && /^\d+$/.test(value) ? Number(value) : DEFAULT_RETRY_AFTER_SECONDS
 }
 
+// A thrown error's message, service and field can reach the answer, so one carrying a secret is answered as
+// unexpected: generically, with only its scrubbed description in the diagnostic.
+function carriesSecret(error: unknown, scrubber: Scrubber): boolean {
+  if (!error || typeof error !== "object") return false
+  try {
+    const { message, service, field } = error as { message?: unknown; service?: unknown; field?: unknown }
+    return [message, service, field].some((text) => typeof text === "string" && scrubber.leaks(text))
+  } catch {
+    return true
+  }
+}
+
 const SERVICE_NAME = /^[A-Za-z0-9_.-]{1,60}$/
 
 // The code and service a route's own error answer names, for its report.
@@ -301,7 +318,10 @@ export function createServerKit(config: ServerKitConfig) {
     if (error instanceof RateLimited)
       return coded("rate_limited", messages.tooMany, { headers: { "retry-after": String(error.retryAfterSeconds) } })
     if (error instanceof BadRequest) return coded("bad_request", error.message)
-    if (error instanceof SiteError) return coded(error.code, error.message, { service: error.service })
+    // A code server/http.ts doesn't know is an unexpected error, answered as one.
+    if (error instanceof SiteError) {
+      return isSiteErrorCode(error.code) ? coded(error.code, error.message, { service: error.service }) : null
+    }
     if (isNamed(error, "HttpError") && isSiteErrorCode(error.code)) {
       return coded(error.code, error.message, { service: typeof error.service === "string" ? error.service : undefined })
     }
@@ -405,11 +425,8 @@ export function createServerKit(config: ServerKitConfig) {
       const method = (options.method ?? "GET").toUpperCase()
       const toGet =
         response.status === 303 ? method !== "HEAD" : (response.status === 301 || response.status === 302) && method === "POST"
-      const headers = new Headers(options.headers)
-      if (next.hostname !== url.hostname) {
-        headers.delete("authorization")
-        headers.delete("cookie")
-      }
+      // A caller's headers were meant for the host it called: across hosts none of them follow (the kit adds none).
+      const headers = next.hostname === url.hostname ? new Headers(options.headers) : new Headers()
       options = { ...options, headers }
       if (toGet) {
         options = { ...options, method: "GET", body: undefined }
@@ -498,7 +515,8 @@ export function createServerKit(config: ServerKitConfig) {
 
   // A cross-site form can't send JSON without a preflight, so insisting on it keeps other sites from posting here.
   async function readBody(request: Request): Promise<unknown> {
-    if (!(request.headers.get("content-type") ?? "").toLowerCase().includes("json")) throw new BadRequest(messages.badInput)
+    const mediaType = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase()
+    if (mediaType !== "application/json" && !mediaType.endsWith("+json")) throw new BadRequest(messages.badInput)
     const text = await readText(request)
     try {
       return JSON.parse(text) as unknown
@@ -611,7 +629,7 @@ export function createServerKit(config: ServerKitConfig) {
     } catch (error) {
       // redirect(), notFound() and the like are Next's to answer: they leave here unchanged and aren't reported.
       config.rethrow(error)
-      const known = error instanceof AnswerRefused ? null : knownAnswer(error)
+      const known = error instanceof AnswerRefused || carriesSecret(error, state.scrubber) ? null : knownAnswer(error)
       if (known) return known
       if (isZodError(error)) return coded("bad_request", messages.badInput)
       state.thrown = state.scrubber.describeThrown(error)

@@ -13,6 +13,7 @@ import {
   SITE_ERROR_STATUS,
   ServiceNotConnected,
   SignInRequired,
+  SiteError,
 } from "@/site-template/lib/appx-server/errors"
 import { createServerKit, type ServerKitConfig } from "@/site-template/lib/appx-server/runtime"
 import { createScrubber } from "@/site-template/lib/appx-server/scrub"
@@ -219,6 +220,43 @@ describe("route: errors and scrubbing", () => {
     if (error instanceof Conflict) expect(body.error.field).toBe("slot")
   })
 
+  it.each([
+    ["a BadRequest message", () => new BadRequest(`Bad key ${SECRET}`)],
+    ["an HttpError message", () => Object.assign(new Error(`Upstream said ${SECRET}`), { name: "HttpError", code: "unavailable" })],
+    ["a SiteError message", () => new SiteError("conflict", `Taken by ${SECRET}`)],
+    ["a Conflict field", () => new Conflict(SECRET)],
+    ["a ServiceNotConnected service", () => new ServiceNotConnected(SECRET)],
+  ])("never answers with a secret carried by %s", async (_label, make) => {
+    const { kit } = setup({ secrets: [SECRET], internal: "i" })
+    const POST = kit.route(async () => {
+      throw make()
+    })
+    for (const headers of [{}, INTERNAL]) {
+      const res = await POST(req("/api/x", { headers }), {})
+      expect(res.status).toBe(500)
+      const text = await res.text()
+      expect(JSON.parse(text)).toEqual({ error: { code: "unavailable", message: MESSAGES.failed } })
+      expect(text).not.toContain("SENTINEL")
+      expect(JSON.stringify([...res.headers])).not.toContain("SENTINEL")
+    }
+    const d = diagnosticOf(await POST(req("/api/x", { headers: INTERNAL }), {}))
+    expect(d.thrown).toBeDefined()
+    expect(JSON.stringify(d)).not.toContain("SENTINEL")
+  })
+
+  it("answers a SiteError with an unknown code as an unexpected error", async () => {
+    const { kit } = setup({ internal: "i" })
+    const POST = kit.route(async () => {
+      throw new SiteError("teapot" as never, "Short and stout")
+    })
+    const res = await POST(req("/api/x", { headers: INTERNAL }), {})
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: { code: "unavailable", message: MESSAGES.failed } })
+    expect(diagnosticOf(res).thrown?.name).toBe("SiteError")
+    const answered = kit.jsonError(new SiteError("teapot" as never, "Short and stout"))
+    expect([answered.status, await answered.json()]).toEqual([500, { error: { code: "unavailable", message: MESSAGES.failed } }])
+  })
+
   it("answers a ZodError with badInput", async () => {
     const { kit } = setup()
     const POST = kit.route(async () => {
@@ -283,6 +321,22 @@ describe("readJson, readText and idempotencyKeyOf", () => {
     expect((await res.json()).error.code).toBe("bad_request")
   })
 
+  it("takes only application/json or a +json media type", async () => {
+    const { kit } = setup()
+    const POST = kit.route(async (r) => kit.ok(await kit.readJson(r, Schema)))
+    const FormPOST = kit.route(async (r) => kit.ok(await kit.readForm(r, Schema, { bucket: "contact", limit: 5, windowSeconds: 600 })))
+    const send = (handler: typeof POST, type: string) =>
+      handler(req("/api/x", { headers: { "content-type": type }, body: '{"name":"a"}' }), {}).then((res) => res.status)
+    for (const handler of [POST, FormPOST]) {
+      for (const type of ["text/plain;charset=json", "text/json-ish", "application/jsonp", "multipart/form-data; boundary=json"]) {
+        expect([type, await send(handler, type)]).toEqual([type, 400])
+      }
+      for (const type of ["application/json", " Application/JSON ; charset=utf-8", "application/ld+json"]) {
+        expect([type, await send(handler, type)]).toEqual([type, 200])
+      }
+    }
+  })
+
   it("answers bad JSON with badInput and a schema failure with its path", async () => {
     const { kit } = setup()
     const POST = kit.route(async (r) => kit.ok(await kit.readJson(r, Schema)))
@@ -338,7 +392,18 @@ describe("serverFetch", () => {
     expect((await plain(req("/api/x"), {})).status).toBe(500)
   })
 
-  it("follows an allowed redirect, dropping authorization across hosts", async () => {
+  it("keeps the caller's headers on a redirect within the same host", async () => {
+    const { kit, calls } = setup({
+      allowedHosts: ["a.example.com"],
+      reply: (url) =>
+        url.endsWith("/start") ? new Response(null, { status: 307, headers: { location: "/next" } }) : new Response("done", { status: 200 }),
+    })
+    const POST = kit.route(async () => kit.ok({ text: await (await kit.serverFetch("https://a.example.com/start", { headers: { "x-api-key": "k-123" } })).text() }))
+    expect(await (await POST(req("/api/x"), {})).json()).toEqual({ text: "done" })
+    expect(calls.map((call) => new Headers(call.init.headers).get("x-api-key"))).toEqual(["k-123", "k-123"])
+  })
+
+  it("follows an allowed redirect, dropping every caller header across hosts", async () => {
     const { kit, calls } = setup({
       internal: "i",
       allowedHosts: ["a.example.com", "b.example.com"],
@@ -348,15 +413,16 @@ describe("serverFetch", () => {
           : new Response("done", { status: 200 }),
     })
     const POST = kit.route(async () => {
-      const answer = await kit.serverFetch("https://a.example.com/start", { headers: { authorization: "Bearer t", "x-other": "1" } })
+      const answer = await kit.serverFetch("https://a.example.com/start", {
+        headers: { authorization: "Bearer t", "x-api-key": "k-123", cookie: "c=1", "x-other": "1" },
+      })
       return kit.ok({ text: await answer.text() })
     })
     const res = await POST(req("/api/x", { headers: INTERNAL }), {})
     expect(await res.json()).toEqual({ text: "done" })
     expect(calls.map((call) => call.url)).toEqual(["https://a.example.com/start", "https://b.example.com/next"])
-    const headers = new Headers(calls[1].init.headers)
-    expect(headers.get("authorization")).toBeNull()
-    expect(headers.get("x-other")).toBe("1")
+    expect(new Headers(calls[0].init.headers).get("x-api-key")).toBe("k-123")
+    expect([...new Headers(calls[1].init.headers)]).toEqual([])
     expect(calls.every((call) => call.init.redirect === "manual")).toBe(true)
     expect(diagnosticOf(res).fetches).toEqual([expect.objectContaining({ host: "a.example.com", status: 200 })])
   })
