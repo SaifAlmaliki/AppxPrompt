@@ -41,7 +41,7 @@ describe("siteRuntimeSecrets", () => {
     expect(store.loadProjectEnvironment).toHaveBeenCalledWith(A)
   })
 
-  it("leaves the services' secrets for Phase 7", async () => {
+  it("leaves the services' secrets out with the integrations off", async () => {
     expect(Object.keys(await siteRuntimeSecrets(A, "preview"))).not.toContain("OPENAI_API_KEY")
   })
 

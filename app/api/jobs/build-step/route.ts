@@ -8,6 +8,7 @@ import { runSiteBuildStep } from "@/lib/agent/web/build-step"
 import { verifyJobSignature } from "@/lib/jobs"
 import { isWebPlatform } from "@/lib/projects"
 import { isSitePlan } from "@/lib/site-protocol"
+import { stopSitePreviewIfStale } from "@/lib/site-server/credentials-changed"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 // Jobs decides when a step has run too long; this only has to outlast its longest timeout on the plan in use.
@@ -40,7 +41,11 @@ export async function POST(request: Request) {
     const more = web ? await runSiteBuildStep(log, project) : await runBuildStep(log, project)
     await log.flush()
     if (more) await queueNextStep(buildId, step)
-    else await finishBuild(buildId, log)
+    else {
+      await finishBuild(buildId, log)
+      // Credentials that changed while the build used the preview are applied now. Never throws.
+      if (web) await stopSitePreviewIfStale(project.id)
+    }
     return NextResponse.json({ more })
   } catch (error) {
     if (log.signal.aborted || error instanceof BuildLostError) return NextResponse.json({ superseded: true })

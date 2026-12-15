@@ -23,6 +23,8 @@ export type SiteSandboxState = {
   buildUsageMs?: number
   /** Which allowance paid for the current session, so its unused time goes back there. Absent reads as "preview". */
   chargedTo?: SiteSessionCharge
+  /** siteCredentialsFingerprint of what the running VM was started with. Absent or null reads as unknown. */
+  credentialsFingerprint?: string | null
 }
 
 export type SiteSessionCharge = "preview" | "build"
@@ -40,7 +42,14 @@ export interface SiteSandboxStore {
   saveStarted(
     projectId: string,
     claim: Date,
-    s: { sandboxId: string; domain: string; sessionStartedAt: Date; deadlineAt: Date; chargedTo: SiteSessionCharge },
+    s: {
+      sandboxId: string
+      domain: string
+      sessionStartedAt: Date
+      deadlineAt: Date
+      chargedTo: SiteSessionCharge
+      credentialsFingerprint: string
+    },
   ): Promise<boolean>
   /** Ends the claim `claim` as a failed start: clears it, counts one more failure and stamps `at`. Only while it is still `claim`. */
   failStart(projectId: string, claim: Date, at: Date): Promise<boolean>
@@ -134,7 +143,7 @@ export const dbSiteSandboxStore: SiteSandboxStore = {
   async clearIfCurrent(projectId, sandboxId) {
     const rows = await db
       .update(siteSandboxes)
-      .set({ sandboxId: null, domain: null, sessionStartedAt: null, deadlineAt: null })
+      .set({ sandboxId: null, domain: null, sessionStartedAt: null, deadlineAt: null, credentialsFingerprint: null })
       .where(and(eq(siteSandboxes.projectId, projectId), eq(siteSandboxes.sandboxId, sandboxId)))
       .returning({ projectId: siteSandboxes.projectId })
     return rows.length > 0

@@ -25,7 +25,7 @@ import {
   SiteNotRunningError,
   type SiteRunner,
 } from "@/lib/site-sandbox/runner"
-import { siteRuntimeSecrets } from "@/lib/site-sandbox/secrets"
+import { siteCredentialsFingerprint, siteRuntimeSecrets } from "@/lib/site-sandbox/secrets"
 import type { SiteSandboxState, SiteSandboxStore, SiteSessionCharge } from "@/lib/site-sandbox/state"
 import { createSitePreviewToken, siteInternalSecret, sitePreviewEnterUrl, sitePreviewSecret } from "@/lib/site-sandbox/token"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
@@ -425,6 +425,7 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
         sessionStartedAt: new Date(startedAt),
         deadlineAt: new Date(startedAt + sessionMs),
         chargedTo,
+        credentialsFingerprint: siteCredentialsFingerprint(credentials),
       })
       if (!saved) {
         // Stop ended it, the project is gone, or another start took over: not the VM's failure.
@@ -832,16 +833,25 @@ function maxRunningFromEnv() {
 export async function createProductionSiteRunner(): Promise<SiteRunner> {
   const snapshotId = process.env.SITE_TEMPLATE_SNAPSHOT_ID
   if (!snapshotId) throw new Error("SITE_TEMPLATE_SNAPSHOT_ID is not set")
-  const [{ Sandbox }, { dbSiteSandboxStore }, { listSiteFiles, putSiteFiles }, { projectSiteHosts }, { db, users }, { eq }, { after }] =
-    await Promise.all([
-      import("@vercel/sandbox"),
-      import("@/lib/site-sandbox/state"),
-      import("@/lib/generated-site/store"),
-      import("@/lib/site-sandbox/site-hosts"),
-      import("@/db"),
-      import("drizzle-orm"),
-      import("next/server"),
-    ])
+  const [
+    { Sandbox },
+    { dbSiteSandboxStore },
+    { listSiteFiles, putSiteFiles },
+    { projectSiteHosts },
+    { siteVmAllowedHosts },
+    { db, users },
+    { eq },
+    { after },
+  ] = await Promise.all([
+    import("@vercel/sandbox"),
+    import("@/lib/site-sandbox/state"),
+    import("@/lib/generated-site/store"),
+    import("@/lib/site-sandbox/site-hosts"),
+    import("@/lib/site-server/credentials"),
+    import("@/db"),
+    import("drizzle-orm"),
+    import("next/server"),
+  ])
   const { VERCEL_TEAM_ID: teamId, VERCEL_PROJECT_ID: projectId, VERCEL_TOKEN: token } = process.env
   const auth = teamId && projectId && token ? { teamId, projectId, token } : {}
   const wrap = (sandbox: InstanceType<typeof Sandbox>): SiteSandboxHandle => ({
@@ -872,7 +882,8 @@ export async function createProductionSiteRunner(): Promise<SiteRunner> {
     },
     // The preview's owner secret, never the live site's: this VM runs the agent's code.
     credentials: (id) => siteRuntimeSecrets(id, "preview"),
-    allowedHosts: async () => siteAllowedHosts(),
+    // Phase 1's hosts and the connected services', which the site's routes call.
+    allowedHosts: siteVmAllowedHosts,
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),
     snapshotId,

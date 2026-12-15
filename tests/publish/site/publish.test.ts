@@ -448,6 +448,31 @@ describe("start and advance", () => {
     expect((await c.store.get(ID))!.errorOutput).toBe(["[hidden]", "[hidden]", "[hidden]", "[hidden]", `https://${HOST}`, ID].join(" | "))
   })
 
+  it("leaves the runtime's host and secret names readable in the build output", async () => {
+    const hosts = "api.openai.com,auth.cloudhike.dev"
+    const c = setup({
+      runtimeSecrets: async () => ({ APPX_OWNER_SECRET: OWNER_SECRET, APPX_ALLOWED_HOSTS: hosts, APPX_SECRET_NAMES: "OPENAI_API_KEY" }),
+    })
+    c.gateResults.push({ ok: false, step: "build", output: `${OWNER_SECRET} | ${hosts} | OPENAI_API_KEY` })
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    expect((await c.store.get(ID))!.errorOutput).toBe(`[hidden] | ${hosts} | OPENAI_API_KEY`)
+  })
+
+  it("checks the preview's credentials after each stage, whose failure doesn't stop the publish", async () => {
+    const stageRan = vi.fn(async (_projectId: string) => {
+      throw new Error("db down")
+    })
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    const c = setup({ stageRan })
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    errors.mockRestore()
+    // open, build and upload each ran once.
+    expect(stageRan.mock.calls).toEqual([[ID], [ID], [ID]])
+    expect((await c.store.get(ID))!.step).toBe("building")
+  })
+
   it("refuses missing env names before any Vercel call", async () => {
     const c = setup()
     c.files.push({ path: "lib/env.ts", content: ENV_TS("STRIPE_SECRET_KEY: z.string(), SITE_URL: z.string()") })

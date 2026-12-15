@@ -11,6 +11,7 @@ import {
   saveServiceValues,
 } from "@/lib/services/store"
 import { getCurrentUser } from "@/lib/session"
+import { afterSiteCredentialsChanged } from "@/lib/site-server/credentials-changed"
 
 type Context = { params: Promise<{ projectId: string; slug: string }> }
 
@@ -55,6 +56,8 @@ export async function PUT(request: Request, context: Context) {
     if (action === "retest") {
       const service = await retestService(project.id, slug)
       if (!service) return errorResponse("serviceNotFound", 404)
+      // A new check result can connect or disconnect the service, which changes what a website's preview gets.
+      afterSiteCredentialsChanged(project.id)
       return NextResponse.json({ service })
     }
 
@@ -64,6 +67,7 @@ export async function PUT(request: Request, context: Context) {
     if (typeof checked === "string") return errorResponse("serviceValuesInvalid", 400)
     const service = await saveServiceValues(project.id, slug, checked)
     if (!service) return errorResponse("serviceNotFound", 404)
+    afterSiteCredentialsChanged(project.id)
     return NextResponse.json({ service })
   } catch {
     console.error("Saving service values failed")
@@ -83,5 +87,6 @@ export async function DELETE(request: Request, context: Context) {
 
   if (scope === "values") await removeServiceValues(project.id, slug)
   else await removeService(project.id, slug)
+  afterSiteCredentialsChanged(project.id)
   return NextResponse.json({ ok: true })
 }

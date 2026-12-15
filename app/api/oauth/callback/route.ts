@@ -8,6 +8,7 @@ import { oauthRedirectUri, type ServiceConnectResult } from "@/lib/services/prot
 import { unapprovedHosts } from "@/lib/services/rules"
 import { loadServiceSecrets, saveRefreshToken } from "@/lib/services/store"
 import { getCurrentUser } from "@/lib/session"
+import { afterSiteCredentialsChanged } from "@/lib/site-server/credentials-changed"
 
 /**
  * Where the service returns the browser. The project and service come from this
@@ -61,6 +62,7 @@ export async function GET(request: NextRequest) {
     })
     if ("error" in exchanged) return finish(exchanged.error === "no_refresh_token" ? "no_refresh_token" : "error")
     await saveRefreshToken(projectId, slug, exchanged.refreshToken)
+    afterSiteCredentialsChanged(projectId)
     return finish("connected")
   } catch {
     console.error("Connecting a service failed")

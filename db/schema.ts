@@ -307,6 +307,11 @@ export const siteSandboxes = pgTable(
     buildUsageMs: integer("build_usage_ms").default(0).notNull(),
     /** Which allowance paid for the current session, so unused time goes back to it. */
     chargedTo: text("charged_to").$type<"preview" | "build">().default("preview").notNull(),
+    /**
+     * A sha256 of the credential names and values the running VM was started with (never a value), so a build or
+     * publish that held off stopping it after the credentials changed can tell it's stale when it ends.
+     */
+    credentialsFingerprint: text("credentials_fingerprint"),
     updatedAt: timestamp("updated_at")
       .defaultNow()
       .notNull()

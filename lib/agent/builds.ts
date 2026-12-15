@@ -249,6 +249,9 @@ export async function failBuild(buildId: string, reason: "buildStopped" | "build
     log.emit({ type: "project-status", status: "failed" })
     log.emit({ type: "error", message })
     await finishBuild(buildId, log)
+    // Credentials that changed while the build used the preview are applied now. Never throws.
+    const { stopSitePreviewIfStale } = await import("@/lib/site-server/credentials-changed")
+    await stopSitePreviewIfStale(build.projectId)
     return
   }
 

@@ -24,6 +24,7 @@ import {
   envRequirements,
   publishedSiteCredentials,
   scrubSecrets,
+  SITE_ENV_SOURCES,
   siteEnvVars,
   type EnvRequirement,
   type SiteEnvContext,
@@ -103,6 +104,11 @@ export type SitePublishDeps = {
    * `status` it got, so a 429 or 5xx counts as passing.
    */
   enqueue(projectId: string, attemptId: string, delayMs?: number): Promise<void>
+  /**
+   * Runs after each stage a delivery ran, which may have ended the snapshot: `stopSitePreviewIfStale`, which stops a
+   * preview VM left running with stale credentials once nothing uses it. Its failures are its own.
+   */
+  stageRan?(projectId: string): Promise<void>
   now(): number
   randomSuffix(): string
 }
@@ -264,7 +270,11 @@ export function createSitePublisher(deps: SitePublishDeps) {
     } catch {
       // A credential with a name that can't be sent is still hidden, below.
     }
-    return [...new Set([...sent, ...Object.values(ctx.runtimeSecrets), ...Object.values(ctx.credentials)])]
+    // The runtime's host and secret names aren't hidden: SITE_ENV_SOURCES sends them as plain values.
+    const runtime = Object.entries(ctx.runtimeSecrets).flatMap(([key, value]) =>
+      Object.hasOwn(SITE_ENV_SOURCES, key) && !SITE_ENV_SOURCES[key].secret ? [] : [value],
+    )
+    return [...new Set([...sent, ...runtime, ...Object.values(ctx.credentials)])]
   }
 
   /** Output with every secret hidden, or nothing when those values couldn't be loaded. */
@@ -422,13 +432,15 @@ export function createSitePublisher(deps: SitePublishDeps) {
         await failRun(run, "sitePublishStartFailed")
       }
     }
-    if (next === null) return
     // The transition is saved. If this fails, a later look queues the stage again.
-    try {
-      await deps.enqueue(projectId, attemptId, next)
-    } catch (error) {
-      logFailure(projectId, "queueing its next stage", error)
+    if (next !== null) {
+      try {
+        await deps.enqueue(projectId, attemptId, next)
+      } catch (error) {
+        logFailure(projectId, "queueing its next stage", error)
+      }
     }
+    await deps.stageRan?.(projectId).catch((error) => logFailure(projectId, "checking its preview's credentials", error))
   }
 
   // ── Following the publish ──
@@ -817,6 +829,10 @@ export function productionSiteDeps(): SitePublishDeps {
         delaySeconds: Math.ceil(Math.max(0, delayMs) / 1000),
         timeoutSeconds: Math.min(jobTimeoutSeconds(), SITE_PUBLISH_MAX_DURATION_S),
       })
+    },
+    async stageRan(projectId) {
+      const { stopSitePreviewIfStale } = await import("@/lib/site-server/credentials-changed")
+      await stopSitePreviewIfStale(projectId)
     },
     now: () => Date.now(),
     randomSuffix,
