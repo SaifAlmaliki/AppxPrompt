@@ -1420,6 +1420,7 @@
         "timeout": "{host} timed out",
         "network": "Couldn't reach {host}",
         "thrown": "The function threw {name}: {message}",
+        "thrownName": "The function threw {name}",
         "calls": "{count, plural, one {# outgoing call} other {# outgoing calls}}",
         "timed": "{line} · {count} ms"
       },

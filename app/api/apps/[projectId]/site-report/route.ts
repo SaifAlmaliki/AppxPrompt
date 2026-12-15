@@ -80,6 +80,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const text = await readCapped(request)
   const read = text === null ? null : readSiteReport(parse(text), routeUrls)
   if (!read) return answer(400)
+  // Only failures are reported live, and the site's code isn't trusted to hold to that.
+  if (read.source === "live" && read.status < 500) return answer(204)
 
   const secrets = await secretsOf(projectId, read)
   // Without the secrets, the message can't be checked, so it isn't kept.

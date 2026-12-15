@@ -196,6 +196,26 @@ describe("POST /api/apps/[projectId]/site-report", () => {
     expect(mocks.order.at(-1)).toBe("dedupe")
   })
 
+  it("drops a live report below 500 without storing it, whatever the site sent", async () => {
+    for (const status of [200, 302, 404, 429, 499]) {
+      const response = await post(report({ source: "live", status, errorCode: null }))
+      expect(response.status).toBe(204)
+    }
+    expect(mocks.record).not.toHaveBeenCalled()
+    expect(mocks.order).not.toContain("env")
+    expect(mocks.order).not.toContain("dedupe")
+  })
+
+  it("still stores a live 500 and a preview call under 500", async () => {
+    await post(report({ source: "live", status: 500 }))
+    await post(report({ source: "preview", status: 200, errorCode: null }))
+    expect(mocks.record).toHaveBeenCalledTimes(2)
+    expect(mocks.record.mock.calls.map(([call]) => [call.source, call.status])).toEqual([
+      ["live", 500],
+      ["preview", 200],
+    ])
+  })
+
   it("doesn't dedupe preview reports", async () => {
     mocks.duplicate = true
     await post(report())

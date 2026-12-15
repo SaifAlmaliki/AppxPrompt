@@ -7,7 +7,7 @@ export const SERVER_CALL_ERROR_CODES = [...APP_CALL_ERROR_CODES, "forbidden", "c
 export type ServerCallErrorCode = (typeof SERVER_CALL_ERROR_CODES)[number]
 
 import { failurePath, type ServerFailureContext } from "@/lib/agent-protocol"
-import type { CallDiagnostic, FetchDiagnostic } from "@/lib/sandbox/diagnostic"
+import type { CallDiagnostic, FetchDiagnostic, ThrownDiagnostic } from "@/lib/sandbox/diagnostic"
 
 export type ServerCallEntry = {
   id: number
@@ -30,6 +30,12 @@ export type FetchDescription = { key: "status" | "blocked" | "timeout" | "networ
 export function describeFetch(fetch: FetchDiagnostic): FetchDescription {
   if (fetch.error) return { key: fetch.error, host: fetch.host }
   return { key: "status", host: fetch.host, status: fetch.status }
+}
+
+/** Words for what a call threw, under preview.activity.detail: its name and message, or its name alone when no message was kept (as on a live site's call). */
+export function describeThrown(thrown: ThrownDiagnostic): { key: "thrown" | "thrownName"; values: { name: string; message?: string } } {
+  if (thrown.message.trim() === "") return { key: "thrownName", values: { name: thrown.name } }
+  return { key: "thrown", values: { name: thrown.name, message: thrown.message } }
 }
 
 /** The outgoing call that most likely explains a failure: one that was blocked, timed out, couldn't connect or answered an error. */

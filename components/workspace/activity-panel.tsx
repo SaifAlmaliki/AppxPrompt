@@ -9,6 +9,7 @@ import type { FetchDiagnostic } from "@/lib/sandbox/diagnostic"
 import {
   canFixCall,
   describeFetch,
+  describeThrown,
   failingFetch,
   fixMessage,
   serverCallResult,
@@ -32,14 +33,14 @@ function CallDetail({ call, failed }: { call: ServerCallEntry; failed: boolean }
     return t(key, { host, status: status ?? 0 })
   }
   const problem = failed ? failingFetch(detail) : null
-  const thrown = failed ? detail.thrown : undefined
+  const thrown = failed && detail.thrown ? describeThrown(detail.thrown) : undefined
 
   return (
     <>
       {problem && <p dir="auto" className="mt-1 break-words text-foreground">{line(problem)}</p>}
       {thrown && (
         <p dir="auto" className="mt-1 break-words text-foreground">
-          {t("thrown", { name: thrown.name, message: thrown.message })}
+          {t(thrown.key, { name: thrown.values.name, message: thrown.values.message ?? "" })}
         </p>
       )}
       {detail.fetches.length > 0 && (
