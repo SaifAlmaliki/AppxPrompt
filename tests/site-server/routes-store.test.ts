@@ -1,9 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const TX = vi.hoisted(() => ({ tx: true }))
+const stored = vi.hoisted(() => ({ plan: null as unknown, files: new Map<string, string>() }))
 
-vi.mock("@/db", () => ({ db: { transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work(TX)) } }))
-vi.mock("@/lib/generated-site/store", () => ({ putSiteFiles: vi.fn(async () => {}), deleteSiteFiles: vi.fn(async () => {}) }))
+vi.mock("@/db", async () => ({
+  ...(await vi.importActual<object>("@/db/schema")),
+  db: {
+    transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work(TX)),
+    select: () => ({ from: () => ({ where: async () => [{ plan: stored.plan }] }) }),
+  },
+}))
+vi.mock("@/lib/generated-site/store", () => ({
+  putSiteFiles: vi.fn(async () => {}),
+  deleteSiteFiles: vi.fn(async () => {}),
+  readSiteFiles: vi.fn(async (_p: string, paths: string[]) => paths.filter((path) => stored.files.has(path)).map((path) => ({ path, content: stored.files.get(path)! }))),
+}))
 vi.mock("@/lib/server-routes/store", () => ({
   finishServerRoute: vi.fn(async (_p: string, path: string) => ({ path, status: "done" })),
   saveServerHelper: vi.fn(async (_p: string, path: string) => ({ path, kind: "helper" })),
@@ -37,10 +48,13 @@ import {
   finishSiteServerRoute,
   isAgentServerFile,
   prepareSiteServerRoutes,
+  restoreStoppedSiteServerRoutes,
   saveSiteServerHelper,
   siteChangeServerBlame,
   siteServerBlame,
 } from "@/lib/site-server/routes-store"
+
+import { sitePlanFixture } from "../agent/web/fixtures"
 
 beforeEach(() => vi.clearAllMocks())
 
@@ -114,6 +128,47 @@ describe("the website's route saves", () => {
     await prepareSiteServerRoutes("p1", plan as never)
     expect(requeueServerRoutes).toHaveBeenCalledWith(TX, "p1", ["app/api/book/route.ts"])
     expect(listServerRoutes).toHaveBeenCalledTimes(2)
+  })
+
+  describe("a round of changes that stops", () => {
+    const BOOK = "app/api/book/route.ts"
+    const NEW = "app/api/quote/route.ts"
+    const row = (path: string, extra: object) => ({ path, kind: "function", purpose: path, status: "generating", code: null, selfTest: null, selfTestDetail: null, ...extra })
+
+    beforeEach(() => {
+      stored.plan = {
+        ...sitePlanFixture(),
+        pendingChanges: { edits: {}, serverRoutes: { [BOOK]: "re-check the slot", [NEW]: "" }, added: [], updated: [], removed: [] },
+      }
+      stored.files = new Map([[BOOK, "old route, as formatted"]])
+    })
+
+    it("restores an edited route still waiting: done again, with its old code, self-test and queued change", async () => {
+      vi.mocked(listServerRoutes).mockResolvedValueOnce([
+        row(BOOK, { code: "old route", selfTest: "passed", selfTestDetail: null }),
+        // A brand-new route waiting has no code to go back to, so it's left to fail.
+        row(NEW, { status: "pending" }),
+        row("app/api/other/route.ts", { status: "done", code: "x" }),
+      ] as never)
+
+      const restored = await restoreStoppedSiteServerRoutes("p1")
+
+      expect(finishServerRoute).toHaveBeenCalledTimes(1)
+      expect(finishServerRoute).toHaveBeenCalledWith("p1", BOOK, "old route, as formatted", { status: "passed", detail: null }, TX)
+      expect(putSiteFiles).toHaveBeenCalledWith("p1", [{ path: BOOK, content: "old route, as formatted" }], TX)
+      expect(restored.files).toEqual([{ path: BOOK, content: "old route, as formatted" }])
+      expect(restored.rows).toEqual([{ path: BOOK, status: "done" }])
+      // finishServerRoute took its change out of the queue; the round's update puts it back.
+      const update = vi.mocked(updateSitePendingChanges).mock.calls[0][1]
+      expect(update({ edits: {}, serverRoutes: { [NEW]: "" }, added: [], updated: [], removed: [] })?.serverRoutes).toEqual({ [NEW]: "", [BOOK]: "re-check the slot" })
+    })
+
+    it("restores nothing when no edited route is waiting", async () => {
+      vi.mocked(listServerRoutes).mockResolvedValueOnce([row(NEW, { status: "pending" })] as never)
+      expect(await restoreStoppedSiteServerRoutes("p1")).toEqual({ rows: [], files: [] })
+      expect(db.transaction).not.toHaveBeenCalled()
+      expect(finishServerRoute).not.toHaveBeenCalled()
+    })
   })
 
   it("drops the routes a change removed and unbuilds those whose access changed, with their files, in the given transaction", async () => {

@@ -83,7 +83,15 @@ vi.mock("@/lib/agent/changes", () => ({ applyAppChanges: vi.fn() }))
 vi.mock("@/lib/agent/services-event", () => ({ emitServices: vi.fn() }))
 vi.mock("@/lib/services/store", () => ({ listServiceSummaries: vi.fn(async () => []) }))
 vi.mock("@/lib/server-routes/gate", () => ({ ifIntegrations: vi.fn(async () => []) }))
-vi.mock("@/lib/site-server/routes-store", () => ({ prepareSiteServerRoutes: vi.fn(async () => ({ rows: [], removed: [] })) }))
+const runner = vi.hoisted(() => ({ sync: vi.fn(async () => true), exec: vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "" })) }))
+vi.mock("@/lib/site-sandbox/runner", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getSiteRunner: () => runner,
+}))
+vi.mock("@/lib/site-server/routes-store", () => ({
+  prepareSiteServerRoutes: vi.fn(async () => ({ rows: [], removed: [] })),
+  restoreStoppedSiteServerRoutes: vi.fn(async () => ({ rows: [], files: [] })),
+}))
 vi.mock("@/lib/server-routes/store", () => ({
   failWaitingServerRoutes: vi.fn(async () => []),
   listServerRoutes: vi.fn(async () => []),
@@ -130,7 +138,7 @@ import { runWebPlannerTurn } from "@/lib/agent/web/planner"
 import { listSiteFiles } from "@/lib/generated-site/store"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { failWaitingServerRoutes, prepareServerRoutes } from "@/lib/server-routes/store"
-import { prepareSiteServerRoutes } from "@/lib/site-server/routes-store"
+import { prepareSiteServerRoutes, restoreStoppedSiteServerRoutes } from "@/lib/site-server/routes-store"
 import type { Project, ServerRoute } from "@/db"
 
 import { rowsFrom, sitePlanFixture } from "./fixtures"
@@ -682,6 +690,42 @@ describe("startBuild and failBuild", () => {
 
     expect(failWaitingServerRoutes).toHaveBeenCalledWith(PROJECT_ID)
     expect(s.events).toContainEqual({ type: "server-route", route: expect.objectContaining({ path: "app/api/book/route.ts", status: "failed" }) })
+  })
+
+  it("failBuild restores a stopped change round's edited route, which isn't failed, and puts its old code in the VM", async () => {
+    s.rows.projects = [{ chatLanguage: "en", platform: "web" }]
+    vi.mocked(ifIntegrations).mockImplementationOnce(async (read) => read())
+    const kept = { projectId: PROJECT_ID, path: "app/api/book/route.ts", kind: "function", purpose: "Books", code: "old", status: "done", selfTest: "passed", selfTestDetail: null } as ServerRoute
+    vi.mocked(restoreStoppedSiteServerRoutes).mockResolvedValueOnce({ rows: [kept], files: [{ path: kept.path, content: "old" }] })
+    runner.sync.mockClear()
+    runner.exec.mockClear()
+
+    await failBuild("b1")
+
+    expect(restoreStoppedSiteServerRoutes).toHaveBeenCalledWith(PROJECT_ID)
+    // Restored before the waiting routes fail, so failWaitingServerRoutes no longer finds it.
+    expect(vi.mocked(restoreStoppedSiteServerRoutes).mock.invocationCallOrder.at(-1)!).toBeLessThan(vi.mocked(failWaitingServerRoutes).mock.invocationCallOrder.at(-1)!)
+    expect(runner.sync).toHaveBeenCalledWith(PROJECT_ID, [{ path: kept.path, content: "old" }])
+    expect(runner.exec).not.toHaveBeenCalledWith(PROJECT_ID, "rm", expect.arrayContaining([kept.path]), expect.any(Number))
+    expect(s.events).toContainEqual({ type: "server-route", route: expect.objectContaining({ path: kept.path, status: "done", code: "old", selfTest: "passed" }) })
+    expect(s.events.slice(-3)).toEqual([
+      { type: "project-status", status: "failed" },
+      { type: "error", message: expect.any(String) },
+      { type: "done" },
+    ])
+  })
+
+  it("failBuild still fails a brand-new route that was waiting, and takes its attempt from the VM", async () => {
+    s.rows.projects = [{ chatLanguage: "en", platform: "web" }]
+    vi.mocked(ifIntegrations).mockImplementationOnce(async (read) => read())
+    const fresh = { projectId: PROJECT_ID, path: "app/api/quote/route.ts", kind: "function", purpose: "Quotes", code: null, status: "failed", selfTest: null, selfTestDetail: null } as ServerRoute
+    vi.mocked(failWaitingServerRoutes).mockResolvedValueOnce([fresh])
+    runner.exec.mockClear()
+
+    await failBuild("b1")
+
+    expect(s.events).toContainEqual({ type: "server-route", route: expect.objectContaining({ path: fresh.path, status: "failed", code: null }) })
+    expect(runner.exec).toHaveBeenCalledWith(PROJECT_ID, "rm", ["-f", fresh.path], expect.any(Number))
   })
 
   it("failBuild fails waiting pages of a web build and emits page events", async () => {

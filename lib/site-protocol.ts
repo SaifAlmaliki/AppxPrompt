@@ -73,8 +73,15 @@ export type SiteComponentRewrite = { previousCode: string; checked: string[]; fi
  */
 export type SitePendingComponent = { purpose: string; request: string; rewrite?: SiteComponentRewrite; failedBuild?: string; previousCode?: string }
 
-/** A server route or helper a round of changes saved: the request it was given, and its code before the round. */
-export type SiteServerBuilt = { request: string; previousCode: string | null }
+/**
+ * A server route or helper a round of changes saved: the request it was given, its code before the round, and for a
+ * route the self-test of that code, which it gets back with it.
+ */
+export type SiteServerBuilt = {
+  request: string
+  previousCode: string | null
+  previousSelfTest?: { status: "passed" | "failed" | "skipped"; detail: string | null } | null
+}
 
 /** A round of chat changes to a built site, until it's done. */
 export type SitePendingChanges = {

@@ -15,7 +15,7 @@ import { isWebPlatform } from "@/lib/projects"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { failWaitingServerRoutes, prepareServerRoutes } from "@/lib/server-routes/store"
 import { getSiteRunner, SiteNotRunningError } from "@/lib/site-sandbox/runner"
-import { prepareSiteServerRoutes } from "@/lib/site-server/routes-store"
+import { prepareSiteServerRoutes, restoreStoppedSiteServerRoutes } from "@/lib/site-server/routes-store"
 import { isSitePlan, pageFilePath, type ProjectPage, type SitePlan } from "@/lib/site-protocol"
 
 export const BUILD_WORKER_PATH = "/api/jobs/build-step"
@@ -252,16 +252,27 @@ export async function failBuild(buildId: string, reason: "buildStopped" | "build
       console.error(`Restoring the code of build ${buildId}'s changes failed`, error)
       return { pages: [], files: [] }
     })
-    if (restored.files.length > 0) {
-      log.emit({ type: "site-files", put: restored.files, removed: [] })
+    // An edited route still waiting is done again with the code and self-test it kept, so only the other waiting
+    // routes fail. A route is saved with its file only once it's done, so a failed one has none to remove from the
+    // store, only its try's attempt from the preview.
+    const [routes] = await ifIntegrations(async () => {
+      const kept = await restoreStoppedSiteServerRoutes(build.projectId).catch((error) => {
+        console.error(`Restoring the server routes of build ${buildId}'s changes failed`, error)
+        return { rows: [], files: [] }
+      })
+      return [{ kept, stuck: await failWaitingServerRoutes(build.projectId) }]
+    })
+    const keptRoutes = routes?.kept ?? { rows: [], files: [] }
+    const stuckRoutes = routes?.stuck ?? []
+    if (restored.files.length > 0) log.emit({ type: "site-files", put: restored.files, removed: [] })
+    // The preview may hold a kept route's attempt from its try, so the code it kept goes back there too.
+    const toSync = [...restored.files, ...keptRoutes.files]
+    if (toSync.length > 0) {
       await getSiteRunner()
-        .sync(build.projectId, restored.files)
+        .sync(build.projectId, toSync)
         .catch((error) => console.error(`Writing build ${buildId}'s restored files into its preview failed`, error))
     }
     const stuckPages = await failWaitingSitePages(build.projectId)
-    // A route is saved with its file only once it's done, so a waiting one has none to remove from the store, only
-    // its try's attempt from the preview.
-    const stuckRoutes = await ifIntegrations(() => failWaitingServerRoutes(build.projectId))
     await removeFromSitePreview(
       build.projectId,
       stuckRoutes.filter((row) => row.kind !== "helper").map((row) => row.path),
@@ -273,7 +284,7 @@ export async function failBuild(buildId: string, reason: "buildStopped" | "build
     const files = await listSiteFiles(build.projectId).catch(() => [])
     const pages = [...restored.pages, ...stuckPages].sort((a, b) => a.position - b.position)
     for (const page of sitePagesWithCode(pages, files)) log.emit({ type: "page", page })
-    for (const row of stuckRoutes) log.emit({ type: "server-route", route: toProjectServerRoute(row) })
+    for (const row of [...keptRoutes.rows, ...stuckRoutes]) log.emit({ type: "server-route", route: toProjectServerRoute(row) })
     log.emit({ type: "status", label: null })
     log.emit({ type: "project-status", status: "failed" })
     log.emit({ type: "error", message })

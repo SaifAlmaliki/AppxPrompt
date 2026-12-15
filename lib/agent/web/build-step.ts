@@ -53,7 +53,7 @@ import { fillGeneratedImages, hasGeneratedImages } from "@/lib/imagekit"
 import type { ProjectStatus } from "@/lib/projects"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { SELF_TEST_BUDGET_MS } from "@/lib/server-routes/self-test"
-import { listServerRoutes, setServerRouteStatus } from "@/lib/server-routes/store"
+import { listServerRoutes, setServerRouteStatus, startServerRouteEdit } from "@/lib/server-routes/store"
 import { listServiceDefinitions, listServiceSummaries } from "@/lib/services/store"
 import { getSiteRunner, SiteNotRunningError, type SiteRunner } from "@/lib/site-sandbox/runner"
 import { credentialNamesOf, siteServiceHosts } from "@/lib/site-server/credentials"
@@ -61,7 +61,9 @@ import { SITE_API_ROUTE_FILE } from "@/lib/site-server/paths"
 import {
   failSiteServerFiles,
   finishSiteServerRoute,
+  type RestoredServerFile,
   saveSiteServerHelper,
+  selfTestOf,
   type SiteServerBlame,
   siteChangeServerBlame,
   siteServerBlame,
@@ -185,6 +187,8 @@ export type SiteBuildDeps = {
   serverRoutes: {
     list(projectId: string): Promise<ServerRoute[]>
     setStatus: typeof setServerRouteStatus
+    /** A route with code being written again, keeping its code and self-test: see startServerRouteEdit. */
+    startEdit: typeof startServerRouteEdit
     finish: typeof finishSiteServerRoute
     saveHelper: typeof saveSiteServerHelper
     /** What the quality gate blamed: see failSiteServerFiles. */
@@ -217,6 +221,7 @@ export function productionSiteBuildDeps(): SiteBuildDeps {
     serverRoutes: {
       list: (projectId) => listServerRoutes(projectId),
       setStatus: setServerRouteStatus,
+      startEdit: startServerRouteEdit,
       finish: finishSiteServerRoute,
       saveHelper: saveSiteServerHelper,
       fail: failSiteServerFiles,
@@ -757,14 +762,18 @@ async function serverRouteStep(c: Step, path: string) {
   const changes = c.plan.pendingChanges
   const storedCode = (file: string) => c.files.find((candidate) => candidate.path === file)?.content ?? null
   const queued = own(changes?.serverRoutes, path)
-  const previous = changes ? (storedCode(path) ?? c.serverRows.find((row) => row.path === path)?.code ?? null) : null
+  const row = c.serverRows.find((candidate) => candidate.path === path)
+  const previous = changes ? (storedCode(path) ?? row?.code ?? null) : null
   const request = queued?.trim() || null
   /** The round's note of a save, as the store's last argument, or none outside a round of changes. */
-  const noted = (file: string, before: string | null, text = ""): [SitePendingUpdate] | [] =>
-    changes ? [serverBuilt(file, { request: text, previousCode: before })] : []
+  const noted = (file: string, before: string | null, text = "", selfTest: SiteServerBuilt["previousSelfTest"] = null): [SitePendingUpdate] | [] =>
+    changes ? [serverBuilt(file, { request: text, previousCode: before, ...(selfTest ? { previousSelfTest: selfTest } : {}) })] : []
+  // The row keeps the self-test of the code it had while the route is written again (startEdit).
+  const previousSelfTest = previous !== null ? selfTestOf(row) : null
 
-  const writing = await deps.serverRoutes.setStatus(project.id, path, "generating")
-  log.emit({ type: "server-route", route: toProjectServerRoute({ ...writing, code: null }) })
+  // A route with code keeps its self-test on its row while it's written again, so it keeps it if the change doesn't work.
+  const writing = previous !== null ? await deps.serverRoutes.startEdit(project.id, path) : await deps.serverRoutes.setStatus(project.id, path, "generating")
+  log.emit({ type: "server-route", route: toProjectServerRoute({ ...writing, code: null, selfTest: null, selfTestDetail: null }) })
   log.emit(statusEvent("writingServerFunction", { name: route.purpose }))
 
   /** The code a route whose change didn't work keeps, or null when it had none and fails. */
@@ -808,7 +817,7 @@ async function serverRouteStep(c: Step, path: string) {
 
     // A first build keeps a route that failed its try, as mobile does; a change to working code doesn't replace it.
     if ("code" in result && !(previous !== null && result.selfTest?.status === "failed")) {
-      saved = await deps.serverRoutes.finish(project.id, path, result.code, result.selfTest ?? null, ...noted(path, previous, queued ?? ""))
+      saved = await deps.serverRoutes.finish(project.id, path, result.code, result.selfTest ?? null, ...noted(path, previous, queued ?? "", previousSelfTest))
     } else {
       console.error(`Writing the site's server route ${path} failed`, "code" in result ? result.selfTest : result.problems)
       saved = await unchanged()
@@ -880,9 +889,9 @@ async function failBlamedServer(c: Step, blamed: SiteServerBlame): Promise<{ row
   const changes = c.plan.pendingChanges
   const entry = (path: string) => own(changes?.serverBuilt, path)
   const handled = changes ? [...blamed.routes, ...blamed.helpers].filter((path) => entry(path) !== undefined) : []
-  const restore: SiteFile[] = handled.flatMap((path) => {
-    const previousCode = entry(path)!.previousCode
-    return previousCode === null ? [] : [{ path, content: previousCode }]
+  const restore: RestoredServerFile[] = handled.flatMap((path) => {
+    const { previousCode, previousSelfTest } = entry(path)!
+    return previousCode === null ? [] : [{ path, content: previousCode, ...(previousSelfTest ? { selfTest: previousSelfTest } : {}) }]
   })
   const restored = new Set(restore.map((file) => file.path))
   const toFail = (paths: string[]) => paths.filter((path) => handled.includes(path) && !restored.has(path))
@@ -896,9 +905,10 @@ async function failBlamedServer(c: Step, blamed: SiteServerBlame): Promise<{ row
   const stored = new Set(c.files.map((file) => file.path))
   const gone = [...fail.routes, ...fail.helpers]
   const removed = gone.filter((path) => stored.has(path))
-  if (removed.length > 0 || restore.length > 0) c.log.emit({ type: "site-files", put: restore, removed })
+  const put = restore.map(({ path, content }) => ({ path, content }))
+  if (removed.length > 0 || put.length > 0) c.log.emit({ type: "site-files", put, removed })
   await removeInVm(c, gone)
-  if (restore.length > 0) await syncQuietly(c, restore)
+  if (put.length > 0) await syncQuietly(c, put)
   for (const row of rows) c.log.emit({ type: "server-route", route: toProjectServerRoute(row) })
   return { rows, handBack: changes ? handBack : (pending) => pending }
 }

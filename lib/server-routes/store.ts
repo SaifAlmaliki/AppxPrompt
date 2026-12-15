@@ -69,6 +69,20 @@ export async function setServerRouteStatus(
   return row
 }
 
+/**
+ * Marks a built route as being written again, keeping its code and the self-test of that code: a website's edit keeps
+ * both until its new code is saved, so a change that doesn't work, or a build that stops, can leave the route as it was.
+ */
+export async function startServerRouteEdit(projectId: string, path: string): Promise<ServerRoute> {
+  const [row] = await db
+    .update(serverRoutes)
+    .set({ status: "generating" })
+    .where(and(eq(serverRoutes.projectId, projectId), eq(serverRoutes.path, path)))
+    .returning()
+  if (!row) throw new Error(`The server route ${path} doesn't exist.`)
+  return row
+}
+
 /** How the one try of a built route went, as kept with it. */
 export type SelfTestRecord = { status: "passed" | "failed" | "skipped"; detail: string | null }
 

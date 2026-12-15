@@ -3,12 +3,14 @@
 // `server_routes` keeps the status, the self-test and the purpose, and the same code, which pricing reads. Every
 // save writes both in one transaction. Server only.
 
-import { db, type ServerRoute } from "@/db"
+import { eq } from "drizzle-orm"
+
+import { db, projects, type ServerRoute } from "@/db"
 import { importSources, scanCode } from "@/lib/agent/code-scan"
 import { serverImportTarget } from "@/lib/agent/validate-server-route"
 import { type SitePendingUpdate, updateSitePendingChanges } from "@/lib/agent/web/pages-store"
 import type { SiteFile } from "@/lib/generated-site/files"
-import { deleteSiteFiles, putSiteFiles } from "@/lib/generated-site/store"
+import { deleteSiteFiles, putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
 import {
   finishServerRoute,
   listServerRoutes,
@@ -20,7 +22,7 @@ import {
   unbuildServerRoutes,
 } from "@/lib/server-routes/store"
 import { SITE_API_ROUTE_FILE, SITE_SERVER_HELPER_FILE, SITE_SYSTEM_SERVER_FILES } from "@/lib/site-server/paths"
-import type { SitePlan } from "@/lib/site-protocol"
+import { isSitePlan, type SitePlan } from "@/lib/site-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -92,12 +94,13 @@ export async function dropSiteServerRoutes(projectId: string, routes: { removed:
  * The routes and helpers the quality gate failed: each route is waiting again with no code, each helper (and its
  * test) is gone, and all their files go from the site's files, in one transaction. In a round of changes, `restore`
  * holds the files that had code before the round: each gets it back, a route as done, and `pending` changes the round
- * in the same transaction. Returns the routes' rows, failed and restored.
+ * in the same transaction. A route restored with a `selfTest` gets that self-test back too. Returns the routes' rows,
+ * failed and restored.
  */
 export function failSiteServerFiles(
   projectId: string,
   blamed: SiteServerBlame,
-  restore?: { files: SiteFile[]; pending?: SitePendingUpdate },
+  restore?: { files: RestoredServerFile[]; pending?: SitePendingUpdate },
 ): Promise<ServerRoute[]> {
   return db.transaction(async (tx) => {
     const rows = await unbuildServerRoutes(tx, projectId, blamed.routes)
@@ -107,14 +110,47 @@ export function failSiteServerFiles(
 
     const files = restore.files
     const purposes = new Map((await listServerRoutes(projectId, tx)).map((row) => [row.path, row.purpose]))
-    await putSiteFiles(projectId, files, tx)
+    await putSiteFiles(projectId, files.map(({ path, content }) => ({ path, content })), tx)
     for (const file of files) {
-      if (SITE_API_ROUTE_FILE.test(file.path)) rows.push(await finishServerRoute(projectId, file.path, file.content, null, tx))
+      if (SITE_API_ROUTE_FILE.test(file.path)) rows.push(await finishServerRoute(projectId, file.path, file.content, file.selfTest ?? null, tx))
       else await saveServerHelper(projectId, file.path, purposes.get(file.path) ?? "", file.content, tx)
     }
     if (restore.pending) await updateSitePendingChanges(projectId, restore.pending, tx)
     return rows
   })
+}
+
+/** A server file put back with the code it had, and for a route the self-test of that code. */
+export type RestoredServerFile = SiteFile & { selfTest?: SelfTestRecord | null }
+
+/** A row's self-test as finishServerRoute takes it, or null when it has none. */
+export function selfTestOf(row: Pick<ServerRoute, "selfTest" | "selfTestDetail"> | undefined): SelfTestRecord | null {
+  if (!row) return null
+  const status = (["passed", "failed", "skipped"] as const).find((value) => value === row.selfTest)
+  return status ? { status, detail: row.selfTestDetail } : null
+}
+
+/**
+ * What a round of changes that stops mid-way puts back of its server routes, as restoreStoppedSiteChanges does for
+ * its pages: each edited route still waiting (it has code, kept while its change was written, and a queued change)
+ * is done again with that code and its self-test, in the store, and its change stays queued for a retry. Every other
+ * waiting route is left to fail, as before. Returns the restored rows and their files, for the preview.
+ */
+export async function restoreStoppedSiteServerRoutes(projectId: string): Promise<{ rows: ServerRoute[]; files: SiteFile[] }> {
+  const [project] = await db.select({ plan: projects.plan }).from(projects).where(eq(projects.id, projectId))
+  const queued = project && isSitePlan(project.plan) ? (project.plan.pendingChanges?.serverRoutes ?? {}) : {}
+  const edited = (await listServerRoutes(projectId)).filter(
+    (row) => row.kind !== "helper" && (row.status === "pending" || row.status === "generating") && row.code !== null && Object.hasOwn(queued, row.path),
+  )
+  if (edited.length === 0) return { rows: [], files: [] }
+  // As stored with the site's files, which the gate's formatter may have changed since the row's code was saved.
+  const stored = new Map((await readSiteFiles(projectId, edited.map((row) => row.path))).map((file) => [file.path, file.content]))
+  const files = edited.map((row) => ({ path: row.path, content: stored.get(row.path) ?? row.code!, selfTest: selfTestOf(row) }))
+  const requests = Object.fromEntries(edited.map((row) => [row.path, queued[row.path]]))
+  // finishServerRoute takes each one's change out of the queue, so it goes back in, in the same transaction.
+  const requeue: SitePendingUpdate = (pending) => pending && { ...pending, serverRoutes: { ...pending.serverRoutes, ...requests } }
+  const rows = await failSiteServerFiles(projectId, { routes: [], helpers: [] }, { files, pending: requeue })
+  return { rows, files: files.map(({ path, content }) => ({ path, content })) }
 }
 
 /** Whether a path is server code the agent writes: a route, or a helper or its test. */

@@ -11,7 +11,7 @@ import type { SiteFile } from "@/lib/generated-site/files"
 import { buildCostParts } from "@/lib/plans"
 import { SELF_TEST_BUDGET_MS } from "@/lib/server-routes/self-test"
 import type { ServiceDefinition, ServiceSummary } from "@/lib/services/protocol"
-import type { SiteServerBlame } from "@/lib/site-server/routes-store"
+import type { RestoredServerFile, SiteServerBlame } from "@/lib/site-server/routes-store"
 import { pageFilePath, siteComponentPath, type SitePendingChanges, type SitePlan, type SiteServerRoute } from "@/lib/site-protocol"
 
 import { rowsFrom, sitePlanFixture } from "./fixtures"
@@ -132,7 +132,11 @@ function harness(start: { plan?: SitePlan; pages?: SitePageRow[]; files?: SiteFi
     saveComponent: vi.fn(),
     serverRoutes: {
       list: vi.fn(async () => state.routes.map((row) => ({ ...row }))),
-      setStatus: vi.fn(async (_p: string, path: string, status: ServerRoute["status"]) => setRoute(path, { status })),
+      // As the store does: "generating" clears the self-test, and only startEdit keeps it.
+      setStatus: vi.fn(async (_p: string, path: string, status: ServerRoute["status"]) =>
+        setRoute(path, { status, ...(status === "generating" ? { selfTest: null, selfTestDetail: null } : {}) }),
+      ),
+      startEdit: vi.fn(async (_p: string, path: string) => setRoute(path, { status: "generating" })),
       finish: vi.fn(async (_p: string, path: string, code: string, selfTest: { status: string; detail: string | null } | null, pending?: SitePendingUpdate) => {
         state.files.set(path, code)
         // As finishServerRoute: the route's queued change leaves the plan, then the round's note is made.
@@ -147,7 +151,7 @@ function harness(start: { plan?: SitePlan; pages?: SitePageRow[]; files?: SiteFi
         state.routes = [...state.routes.filter((other) => other.path !== path), row]
         return row
       }),
-      fail: vi.fn(async (_p: string, blamed: SiteServerBlame, restore?: { files: SiteFile[]; pending?: SitePendingUpdate }) => {
+      fail: vi.fn(async (_p: string, blamed: SiteServerBlame, restore?: { files: RestoredServerFile[]; pending?: SitePendingUpdate }) => {
         for (const path of [...blamed.routes, ...blamed.helpers]) state.files.delete(path)
         state.routes = state.routes.filter((row) => !blamed.helpers.includes(row.path))
         const rows = blamed.routes.filter((path) => state.routes.some((row) => row.path === path)).map((path) => setRoute(path, { status: "failed", code: null }))
@@ -155,7 +159,7 @@ function harness(start: { plan?: SitePlan; pages?: SitePageRow[]; files?: SiteFi
           state.files.set(file.path, file.content)
           if (file.path.startsWith("app/api/")) {
             unqueue(file.path)
-            rows.push(setRoute(file.path, { status: "done", code: file.content, selfTest: null }))
+            rows.push(setRoute(file.path, { status: "done", code: file.content, selfTest: file.selfTest?.status ?? null, selfTestDetail: file.selfTest?.detail ?? null }))
           } else setRoute(file.path, { code: file.content })
         }
         applyPending(restore?.pending)
@@ -513,7 +517,7 @@ describe("a round of changes to server routes", () => {
     ]
     const routes = [
       // prepareSiteServerRoutes has set book's route waiting again, with its code.
-      routeRow(BOOK.path, { status: routeStatus, code: OLD_BOOK, purpose: BOOK.purpose }),
+      routeRow(BOOK.path, { status: routeStatus, code: OLD_BOOK, purpose: BOOK.purpose, selfTest: "passed", selfTestDetail: null }),
       routeRow(QUOTE.path, { status: "done", code: routeCode("quote"), purpose: QUOTE.purpose }),
       routeRow(HELPER, { kind: "helper", status: "done", code: OLD_HELPER, purpose: "Open times" }),
     ]
@@ -528,7 +532,13 @@ describe("a round of changes to server routes", () => {
     expect(ctx.request).toBe(REQUEST)
     expect(h.state.files.get(BOOK.path)).toBe(routeCode("book"))
     expect(h.state.plan.pendingChanges?.serverRoutes).toEqual({})
-    expect(h.state.plan.pendingChanges?.serverBuilt).toEqual({ [BOOK.path]: { request: REQUEST, previousCode: OLD_BOOK } })
+    expect(h.state.plan.pendingChanges?.serverBuilt).toEqual({
+      [BOOK.path]: { request: REQUEST, previousCode: OLD_BOOK, previousSelfTest: { status: "passed", detail: null } },
+    })
+    // Written again without dropping the old code's self-test, and the workspace isn't shown it while it's written.
+    expect(h.deps.serverRoutes.startEdit).toHaveBeenCalledWith("p1", BOOK.path)
+    expect(h.deps.serverRoutes.setStatus).not.toHaveBeenCalledWith("p1", BOOK.path, "generating")
+    expect(h.ofType("server-route")[0].route).toMatchObject({ path: BOOK.path, status: "generating", selfTest: null })
   })
 
   it("a change round where a route edit fails its self-test keeps the old code", async () => {
@@ -538,8 +548,8 @@ describe("a round of changes to server routes", () => {
 
     expect(await h.step()).toBe(true)
     expect(h.deps.serverRoutes.finish).not.toHaveBeenCalled()
-    // Still done with its old code, in the store, the row and the VM; not deleted.
-    expect(h.state.routes[0]).toMatchObject({ path: BOOK.path, status: "done", code: OLD_BOOK })
+    // Still done with its old code and its old self-test, in the store, the row and the VM; not deleted.
+    expect(h.state.routes[0]).toMatchObject({ path: BOOK.path, status: "done", code: OLD_BOOK, selfTest: "passed" })
     expect(h.state.files.get(BOOK.path)).toBe(OLD_BOOK)
     expect(h.deps.runner.sync).toHaveBeenLastCalledWith("p1", [{ path: BOOK.path, content: OLD_BOOK }])
     expect(h.deps.runner.exec).not.toHaveBeenCalledWith("p1", "rm", ["-f", BOOK.path], expect.any(Number))
@@ -569,9 +579,10 @@ describe("a round of changes to server routes", () => {
   })
 
   it("a gate failure in an edited route restores it", async () => {
-    const start = round({ serverRoutes: {}, serverBuilt: { [BOOK.path]: { request: REQUEST, previousCode: OLD_BOOK } } }, "done")
+    const previousSelfTest = { status: "passed" as const, detail: null }
+    const start = round({ serverRoutes: {}, serverBuilt: { [BOOK.path]: { request: REQUEST, previousCode: OLD_BOOK, previousSelfTest } } }, "done")
     const files = start.files.map((file) => (file.path === BOOK.path ? { ...file, content: NEW_BOOK } : file))
-    const routes = start.routes.map((row) => (row.path === BOOK.path ? { ...row, code: NEW_BOOK } : row))
+    const routes = start.routes.map((row) => (row.path === BOOK.path ? { ...row, code: NEW_BOOK, selfTest: "failed" } : row))
     const output = `${BOOK.path}(3,14): error TS2322: Type 'number' is not assignable to type 'string'.`
     const h = harness({ ...start, files, routes, build: { gateFailure: { step: "types", output }, gateRounds: 2 } })
 
@@ -579,10 +590,10 @@ describe("a round of changes to server routes", () => {
     expect(h.deps.serverRoutes.fail).toHaveBeenCalledWith(
       "p1",
       { routes: [], helpers: [] },
-      { files: [{ path: BOOK.path, content: OLD_BOOK }], pending: expect.any(Function) },
+      { files: [{ path: BOOK.path, content: OLD_BOOK, selfTest: previousSelfTest }], pending: expect.any(Function) },
     )
     expect(h.state.files.get(BOOK.path)).toBe(OLD_BOOK)
-    expect(h.state.routes[0]).toMatchObject({ status: "done", code: OLD_BOOK })
+    expect(h.state.routes[0]).toMatchObject({ status: "done", code: OLD_BOOK, selfTest: "passed" })
     expect(h.deps.runner.sync).toHaveBeenCalledWith("p1", [{ path: BOOK.path, content: OLD_BOOK }])
     expect(h.ofType("site-files")).toContainEqual({ type: "site-files", put: [{ path: BOOK.path, content: OLD_BOOK }], removed: [] })
     // Handed back: its change is queued again and the round no longer counts it as built.
