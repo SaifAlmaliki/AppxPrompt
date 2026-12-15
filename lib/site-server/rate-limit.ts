@@ -47,7 +47,7 @@ export function limitDecision(
  * over starts again at 1. The time left is measured by the database's clock, the one that set `window_start`.
  */
 export async function takeSiteLimit(projectId: string, req: LimitRequest): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
-  const expired = sql`${siteRateLimits.windowStart} <= now() - make_interval(secs => ${req.windowSeconds})`
+  const expired = sql`${siteRateLimits.windowStart} <= now() - make_interval(secs => ${req.windowSeconds}::double precision)`
   const [row] = await db
     .insert(siteRateLimits)
     .values({ projectId, bucket: req.bucket, subject: req.subject, windowStart: sql`now()`, count: 1 })
