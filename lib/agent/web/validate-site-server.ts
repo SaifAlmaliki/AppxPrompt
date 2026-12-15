@@ -99,7 +99,7 @@ const OBJECT_MEMBERS: ReadonlySet<string> = new Set(["keys", "values", "entries"
 // ---- Modules ----
 
 /** What each of the site's server modules may be imported for. Type imports are always fine. */
-const MODULE_EXPORTS: Readonly<Record<string, readonly string[]>> = {
+export const SITE_SERVER_MODULE_EXPORTS: Readonly<Record<string, readonly string[]>> = {
   "@/server/http": [
     "route", "ok", "fail", "jsonError", "readJson", "readForm", "readText", "serverFetch", "verifyHmacSignature", "idempotencyKeyOf",
     "requireCredential", "HttpError", "BadRequest", "Conflict", "Forbidden", "RateLimited", "ServiceNotConnected", "HoneypotTripped", "SiteError",
@@ -281,7 +281,7 @@ function importNameProblems(program: Node): string[] {
     if (node.type !== "ImportDeclaration" || node.importKind === "type") continue
     const source: string = node.source.value
     const specifiers: Node[] = (node.specifiers ?? []).filter((specifier: Node) => specifier.importKind !== "type")
-    const allowed = MODULE_EXPORTS[source]
+    const allowed = SITE_SERVER_MODULE_EXPORTS[source]
     if (allowed) {
       for (const specifier of specifiers) {
         if (specifier.type !== "ImportSpecifier") {
