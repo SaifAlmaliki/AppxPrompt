@@ -85,6 +85,8 @@ import {
 
 export const MAX_PAGE_FIX_ROUNDS = 2
 export const MAX_GATE_FIX_ROUNDS = 2
+/** The gate's rounds once it has run again after a failure only in server code: see finishStep. */
+export const GATE_RERUN_ROUNDS = MAX_GATE_FIX_ROUNDS + 1
 export const MAX_VM_WAITS = 5
 export const VM_WAIT_MS = 60_000
 export const VM_POLL_MS = 3_000
@@ -774,10 +776,7 @@ async function serverRouteStep(c: Step, path: string) {
     await log.flush()
 
     if ("code" in result) {
-      const file = { path, content: result.code }
       saved = await deps.serverRoutes.finish(project.id, path, result.code, result.selfTest ?? null)
-      log.emit({ type: "site-files", put: [file], removed: [] })
-      await syncQuietly(c, [file])
     } else {
       console.error(`Writing the site's server route ${path} failed`, result.problems)
       saved = await deps.serverRoutes.setStatus(project.id, path, "failed")
@@ -787,8 +786,15 @@ async function serverRouteStep(c: Step, path: string) {
     console.error(`Writing the site's server route ${path} failed`, error)
     saved = await deps.serverRoutes.setStatus(project.id, path, "failed")
   }
-  // Its try may have left an attempt in the VM, which the stored files don't have.
-  if (saved.status !== "done") await removeInVm(c, [path])
+  // After the try, so a sync that throws can't fail a route whose save committed.
+  if (saved.status === "done" && saved.code !== null) {
+    const file = { path, content: saved.code }
+    log.emit({ type: "site-files", put: [file], removed: [] })
+    await syncQuietly(c, [file])
+  } else {
+    // Its try may have left an attempt in the VM, which the stored files don't have.
+    await removeInVm(c, [path])
+  }
   log.emit({ type: "server-route", route: toProjectServerRoute(saved) })
   return true
 }
@@ -1291,6 +1297,13 @@ async function finishStep(c: Step) {
   }
   const serverBlamed = blamedServer.routes.length + blamedServer.helpers.length > 0
   const gateFailedRoutes = serverBlamed ? await failBlamedServer(c, blamedServer) : []
+  // Only server code was to blame, and it's gone now: the gate runs once more, so a page error the output's length
+  // cut off is still found and blamed. Its rounds go past the fixes' maximum, so no fix starts and this never repeats.
+  if (serverBlamed && blamed.length === 0 && !build.vmUnavailable && build.gateRounds <= MAX_GATE_FIX_ROUNDS) {
+    await c.log.flush()
+    await deps.build.update(c.log.buildId, { gateStep: null, gateFailure: null, gateRounds: GATE_RERUN_ROUNDS })
+    return true
+  }
   if (gateFailure) {
     for (const row of c.pages) {
       if (row.status !== "done" || !blamed.includes(row.pageId)) continue

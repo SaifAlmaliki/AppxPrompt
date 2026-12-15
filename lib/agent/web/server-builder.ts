@@ -37,7 +37,11 @@ export type SiteServerRouteContext = {
   services: ServerServiceContext[]
   /** The site's helpers and their tests, as `server/<name>.ts` and `server/<name>.test.ts`. */
   helpers: { path: string; code: string }[]
-  /** The hosts the site's server may call: siteServerAllowedHosts of the connected services. */
+  /**
+   * The hosts the site's server may call, as the VM allows them: the connected services' hosts and CloudHike Auth's
+   * (siteServiceHosts). siteRouteFileContext adds the route's planned services' own hosts from `services`, so a route
+   * is checked against the connected services' hosts, plus its planned services' own, plus the auth host.
+   */
   allowedHosts: string[]
 }
 

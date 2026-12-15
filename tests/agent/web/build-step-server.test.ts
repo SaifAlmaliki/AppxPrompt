@@ -4,7 +4,7 @@ import type { Project, ServerRoute } from "@/db"
 import type { AgentEvent } from "@/lib/agent-protocol"
 import type { BuildLog } from "@/lib/agent/builds"
 import type { SiteBuildRow } from "@/lib/agent/web/build-state"
-import { createSiteBuildStep, nextSiteStep, type SiteBuildDeps, type SiteStep } from "@/lib/agent/web/build-step"
+import { createSiteBuildStep, GATE_RERUN_ROUNDS, nextSiteStep, type SiteBuildDeps, type SiteStep } from "@/lib/agent/web/build-step"
 import type { SitePageRow } from "@/lib/agent/web/pages-store"
 import type { SiteServerRouteContext } from "@/lib/agent/web/server-builder"
 import type { SiteFile } from "@/lib/generated-site/files"
@@ -262,6 +262,17 @@ describe("the server route step", () => {
     expect(h.ofType("status")[0]).toMatchObject({ values: { name: "Books a treatment" } })
   })
 
+  it("keeps a saved route done when writing it to the VM throws", async () => {
+    const h = harness()
+    h.deps.runner.sync.mockRejectedValueOnce(new Error("the VM hung up"))
+    await expect(h.step()).rejects.toThrow("the VM hung up")
+    expect(h.state.routes[0]).toMatchObject({ path: BOOK.path, status: "done", code: routeCode("book") })
+    expect(h.deps.serverRoutes.setStatus).not.toHaveBeenCalledWith("p1", BOOK.path, "failed")
+    // The retried delivery goes on to the next route.
+    await h.step()
+    expect(h.deps.serverRoutes.finish).toHaveBeenLastCalledWith("p1", QUOTE.path, routeCode("quote"), { status: "passed", detail: null })
+  })
+
   it("tries the route as a dry run within the self-test budget, with the helpers and connected services", async () => {
     const h = harness({
       routes: [routeRow(BOOK.path), routeRow(QUOTE.path), routeRow(HELPER, { kind: "helper", code: "export const a = 1\n", status: "done" })],
@@ -371,16 +382,20 @@ describe("a quality gate that fails on server code", () => {
     const h = harness({ plan, pages, files, routes, build: { gateFailure: { step: "types", output }, gateRounds: 2 } })
     h.deps.refund.mockResolvedValue(10)
 
-    expect(await h.step()).toBe(false)
+    // The server code goes, and the gate runs once more without it.
+    expect(await h.step()).toBe(true)
     // The helper with its test, and the route that imports it.
-    expect(h.deps.serverRoutes.fail).toHaveBeenCalledWith("p1", { routes: [BOOK.path], helpers: ["server/availability.test.ts", HELPER] })
-    expect(h.state.build.gateFailure).toMatchObject({ blamedPageIds: [], blamedServer: { routes: [BOOK.path], helpers: ["server/availability.test.ts", HELPER] } })
+    const blamedServer = { routes: [BOOK.path], helpers: ["server/availability.test.ts", HELPER] }
+    expect(h.deps.serverRoutes.fail).toHaveBeenCalledWith("p1", blamedServer)
+    expect(h.deps.build.update).toHaveBeenCalledWith("b1", { gateFailure: { step: "types", output, blamedPageIds: [], blamedServer } })
     expect([...h.state.files.keys()].sort()).toEqual([...plan.pages.map(pageFilePath), QUOTE.path].sort())
     expect(h.deps.runner.exec).toHaveBeenCalledWith("p1", "rm", ["-f", BOOK.path, "server/availability.test.ts", HELPER], expect.any(Number))
     expect(h.ofType("site-files")).toContainEqual({ type: "site-files", put: [], removed: [BOOK.path, "server/availability.test.ts", HELPER] })
     expect(h.ofType("server-route").map((event) => [event.route.path, event.route.status])).toEqual([[BOOK.path, "failed"]])
 
+    await h.runAll()
     // No page was blamed, failed or refunded in full (D6): the build fails for the route, and only it is refunded.
+    expect(h.state.build.gatePassed).toBe(true)
     expect(h.state.pages.every((row) => row.status === "done")).toBe(true)
     expect(h.deps.pages.save).not.toHaveBeenCalled()
     expect(h.deps.refund).toHaveBeenCalledTimes(1)
@@ -389,10 +404,47 @@ describe("a quality gate that fails on server code", () => {
     expect(h.deps.saveMessage.mock.calls.at(-1)?.[1]).toContain("Books a treatment didn't come out right")
   })
 
+  it("runs the gate once more after a failure only in server code, which blames a page the cut output hid", async () => {
+    const { plan, pages, files, routes } = built()
+    const home = pageFilePath(plan.pages[0])
+    const h = harness({ plan, pages, files, routes, build: { gateFailure: { step: "types", output: `${QUOTE.path}(2,1): error TS2304` }, gateRounds: 2 } })
+    h.deps.runGateStep.mockResolvedValueOnce({ ok: false, step: "format", output: `${home}(1,1): error TS1005` } as never)
+
+    expect(await h.step()).toBe(true)
+    expect(h.state.build).toMatchObject({ gateStep: null, gateFailure: null, gateRounds: GATE_RERUN_ROUNDS })
+    await h.runAll()
+
+    expect(h.steps).toEqual(["finish", "gate", "finish"])
+    expect(h.deps.runGateStep).toHaveBeenCalledTimes(1)
+    expect(h.deps.writers.fix).not.toHaveBeenCalled()
+    expect(h.state.pages.find((row) => row.pageId === "home")?.status).toBe("failed")
+    expect(h.deps.serverRoutes.fail).toHaveBeenCalledTimes(1)
+    expect(h.state.status).toBe("failed")
+  })
+
+  it("runs that extra gate only once, however its next failure falls", async () => {
+    const { plan, pages, files, routes } = built()
+    const h = harness({ plan, pages, files, routes, build: { gateFailure: { step: "types", output: `${QUOTE.path}(2,1): error TS2304` }, gateRounds: 2 } })
+    h.deps.runGateStep.mockResolvedValueOnce({ ok: false, step: "format", output: `${BOOK.path}(3,1): error TS2304` } as never)
+
+    await h.runAll()
+
+    expect(h.steps).toEqual(["finish", "gate", "finish"])
+    expect(h.deps.runGateStep).toHaveBeenCalledTimes(1)
+    expect(h.deps.serverRoutes.fail.mock.calls.map((call) => (call as unknown[])[1])).toEqual([
+      { routes: [QUOTE.path], helpers: [] },
+      { routes: [BOOK.path], helpers: [] },
+    ])
+    expect(h.state.pages.every((row) => row.status === "done")).toBe(true)
+    expect(h.deps.refund).not.toHaveBeenCalledWith("b1", { all: true })
+    expect(h.state.status).toBe("failed")
+  })
+
   it("makes the same choice when the finish runs again after its files are gone", async () => {
     const { plan, pages, files, routes } = built()
     const output = `${QUOTE.path}(2,1): error TS2304: Cannot find name 'x'.`
-    const h = harness({ plan, pages, files, routes, build: { gateFailure: { step: "types", output }, gateRounds: 2 } })
+    // The gate has run again already, so this finish ends the build.
+    const h = harness({ plan, pages, files, routes, build: { gateFailure: { step: "types", output }, gateRounds: GATE_RERUN_ROUNDS } })
     h.deps.saveMessage.mockRejectedValueOnce(new Error("interrupted"))
     await expect(h.step()).rejects.toThrow("interrupted")
     expect(h.state.files.has(QUOTE.path)).toBe(false)
