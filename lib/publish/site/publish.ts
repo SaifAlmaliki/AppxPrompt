@@ -36,15 +36,24 @@ import {
 import { normalizeSiteName, randomSuffix, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
 import { reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
 import {
+  type AttemptStage,
   checkIsDue,
   dbSitePublishStore,
   PUBLISH_STALE_MS,
   publishDay,
   type SitePublishAttemptPatch,
+  type SitePublishOutcome,
   type SitePublishStore,
   type StageExpectation,
 } from "@/lib/publish/site/store"
-import { createVercelSites, fileRef, VercelMissingFilesError, type SiteDeploymentFile, type VercelSites } from "@/lib/publish/site/vercel"
+import {
+  createVercelSites,
+  fileRef,
+  VercelMissingFilesError,
+  type SiteDeploymentFile,
+  type SiteEnvVar,
+  type VercelSites,
+} from "@/lib/publish/site/vercel"
 import { PLANS, type PlanId } from "@/lib/plans"
 import type { SessionUser } from "@/lib/session"
 import type { SitePublishSummary } from "@/lib/site-publish-protocol"
@@ -67,6 +76,10 @@ export const STAGE_LEASE_MS = 6 * 60_000
 export const MAX_WATCHDOG_KICKS = 3
 /** Looks in a row on which moving the domains failed for a reason other than Vercel's side, before the publish fails. */
 export const MAX_LIVE_FAILURES = 3
+/** The most redeploys with new credentials a site gets in a UTC day. Past them, the next publish carries the change. */
+export const REDEPLOY_DAILY_LIMIT = 10
+/** How often `redeploy` decides again when a publish began or ended under it. */
+const REDEPLOY_TRIES = 3
 const UPLOAD_CONCURRENCY = 8
 const NAME_TRIES = 5
 const ENV_PATH = "lib/env.ts"
@@ -122,12 +135,15 @@ export type SitePublishDeps = {
 // Where a running publish is within its step lives in `gate_step`, the one place this grammar is written and read:
 //
 //   token  := stage ":" tries ":" kicks mark at
-//   stage  := "open" | "build" | "upload" | "live"
+//   stage  := "open" | "build" | "upload" | "redeploy" | "live"
 //   mark   := "~"   queued: waiting for a delivery since <at>
 //           | "@"   claimed: a delivery has been running the stage since <at>
 //   tries, kicks, at := decimal integers; <at> is milliseconds since the epoch
 //
-// - While checking, "open" waits for the VM and "build" runs `next build`. While uploading, the stage is "upload".
+// - While checking, "open" waits for the VM and "build" runs `next build`. While uploading, the stage is "upload",
+//   or "redeploy" for a redeploy with new credentials (`redeploy`), which begins there: it syncs the env and deploys
+//   the live files again, with no check. While building, a redeploy's deployment keeps a "redeploy" token, so its
+//   failure is told as a redeploy's; nothing runs it there.
 //   Null, what beginAttempt writes, is "open:0:0~<startedAt>", and so is anything unreadable while checking.
 // - `tries`: how often the stage ran again after the gate couldn't check or Vercel was down (MAX_STAGE_RETRIES).
 //   For "live", set while building or going live: the looks in a row on which moving the domains failed
@@ -136,10 +152,10 @@ export type SitePublishDeps = {
 // - A delivery runs a stage only once it has moved the token from what it read to "@<now>" by compare-and-set, and
 //   every write it then makes expects that claimed token. A claim older than STAGE_LEASE_MS may be taken over.
 
-export type StageName = "open" | "build" | "upload" | "live"
+export type StageName = "open" | "build" | "upload" | "redeploy" | "live"
 export type StageToken = { stage: StageName; tries: number; kicks: number; claimed: boolean; at: number }
 
-const TOKEN_PATTERN = /^(open|build|upload|live):(\d+):(\d+)([~@])(\d+)$/
+const TOKEN_PATTERN = /^(open|build|upload|redeploy|live):(\d+):(\d+)([~@])(\d+)$/
 
 export function parseStageToken(text: string | null): StageToken | null {
   const match = text ? TOKEN_PATTERN.exec(text) : null
@@ -166,11 +182,23 @@ export function readStage(row: Pick<SitePublish, "step" | "gateStep" | "startedA
   const token = parseStageToken(row.gateStep)
   const fromStart = (stage: StageName): StageToken => ({ stage, tries: 0, kicks: 0, claimed: false, at: publishStartedAt(row) })
   if (row.step === "checking") return token && (token.stage === "open" || token.stage === "build") ? token : fromStart("open")
-  if (row.step === "uploading") return token?.stage === "upload" ? token : fromStart("upload")
+  if (row.step === "uploading") return token && (token.stage === "upload" || token.stage === "redeploy") ? token : fromStart("upload")
   return null
 }
 
-const STAGE_STEP = { open: "checking", build: "checking", upload: "uploading", live: "going-live" } as const
+const STAGE_STEP = { open: "checking", build: "checking", upload: "uploading", redeploy: "uploading", live: "going-live" } as const
+
+/** A redeploy's deployment, from its token: `redeployStage` leaves one on it while building. */
+const isRedeploy = (row: Pick<SitePublish, "gateStep">) => parseStageToken(row.gateStep)?.stage === "redeploy"
+
+/**
+ * Whether the row's publish is taking its snapshot of the stored files (P6-R8): checking or uploading them. Not a
+ * redeploy's stage, which ships the live files again; one that fell back to a full publish checks, so it is.
+ */
+export function takesSnapshot(row: Pick<SitePublish, "status" | "step" | "gateStep">): boolean {
+  if (row.status !== "deploying") return false
+  return row.step === "checking" || (row.step === "uploading" && !isRedeploy(row))
+}
 
 /** A site that saves data, or has pages only a signed-in visitor or the owner may see, can't go live without a backend. */
 export function siteNeedsBackend(plan: SitePlan): boolean {
@@ -232,17 +260,30 @@ const stopAfter = async (write: Promise<unknown>): Promise<Next> => {
 }
 
 export function createSitePublisher(deps: SitePublishDeps) {
+  /**
+   * Ends the attempt (`finishAttempt`). When the site's credentials changed after the env it synced, or it ended
+   * before syncing any, the live site is redeployed with them now (`env_stale`), unless `followUp` is false.
+   */
+  async function finish(projectId: string, attemptId: string, outcome: SitePublishOutcome, expect?: StageExpectation, followUp = true) {
+    const row = await deps.store.finishAttempt(projectId, attemptId, outcome, expect)
+    if (row?.envStale && followUp) {
+      await redeployNow(projectId).catch((error) => logFailure(projectId, "redeploying it with the credentials that changed while it published", error))
+    }
+    return row
+  }
+
   const fail = (
     projectId: string,
     attemptId: string,
     key: ErrorKey,
-    opts: { values?: ErrorValues; errorOutput?: string | null; expect?: StageExpectation } = {},
+    opts: { values?: ErrorValues; errorOutput?: string | null; expect?: StageExpectation; followUp?: boolean } = {},
   ) =>
-    deps.store.finishAttempt(
+    finish(
       projectId,
       attemptId,
       { status: "failed", error: storeFailure(applicationFailure(key, opts.values)), errorOutput: opts.errorOutput ?? null },
       opts.expect,
+      opts.followUp,
     )
 
   /** A write of the claimed stage, which applies only while the claim is still this delivery's. */
@@ -322,9 +363,38 @@ export function createSitePublisher(deps: SitePublishDeps) {
     return null
   }
 
+  /**
+   * The live site's variables as the project has them now, for the env sync that follows. `env_stale` is cleared
+   * first, by a write that holds the claim, so a credential change after this read marks it again, and the publish's
+   * end redeploys (`finish`). Null when the claim was lost, or the publish failed for its variables.
+   */
+  async function deployEnv(run: Run, required: EnvRequirement[]): Promise<SiteEnvVar[] | null> {
+    if (!(await deps.store.clearEnvStale(run.projectId, run.attemptId, { gateStep: run.claimed }))) return null
+    const { vars, missing } = siteEnvVars(required, await envContext(run.projectId, run.row.name, run.sites.config))
+    if (missing.length > 0) {
+      await failRun(run, "sitePublishMissingEnv", { values: { names: missing.join(", ") } })
+      return null
+    }
+    if (siteEnvBytes(vars) > SITE_ENV_MAX_BYTES) {
+      await failRun(run, "sitePublishEnvTooLarge")
+      return null
+    }
+    return vars
+  }
+
+  /** The site's Vercel project, made when it's missing, while the claim holds. Null when it was lost. */
+  async function claimSiteProject(run: Run): Promise<{ name: string; vercelProjectId: string } | null> {
+    // A publish that was stopped or taken over makes no Vercel call at all.
+    if (!(await move(run, {}))) return null
+    const name = siteProjectName(run.projectId)
+    const { id: vercelProjectId } = await run.sites.vercel.ensureProject(name)
+    if (!(await move(run, { vercelProjectId }))) return null
+    return { name, vercelProjectId }
+  }
+
   async function uploadStage(run: Run): Promise<Next> {
     const { projectId, attemptId, row, plan } = run
-    const { vercel, config } = run.sites
+    const { vercel } = run.sites
     // Read after the gate, which may have rewritten files.
     const [files, ownerPlan] = await Promise.all([deps.siteFiles(projectId), deps.ownerPlan(projectId)])
     const template = deps.template()
@@ -340,15 +410,11 @@ export function createSitePublisher(deps: SitePublishDeps) {
       if (error instanceof PublishBundleError || error instanceof EnvFileError) return stopAfter(failRun(run, "sitePublishBuildFailed", { errorOutput: error.message }))
       throw error
     }
-    const { vars, missing } = siteEnvVars(required, await envContext(projectId, row.name, config))
-    if (missing.length > 0) return stopAfter(failRun(run, "sitePublishMissingEnv", { values: { names: missing.join(", ") } }))
-    if (siteEnvBytes(vars) > SITE_ENV_MAX_BYTES) return stopAfter(failRun(run, "sitePublishEnvTooLarge"))
-
-    // A publish that was stopped or taken over makes no Vercel call at all.
-    if (!(await move(run, {}))) return null
-    const name = siteProjectName(projectId)
-    const { id: vercelProjectId } = await vercel.ensureProject(name)
-    if (!(await move(run, { vercelProjectId }))) return null
+    const vars = await deployEnv(run, required)
+    if (!vars) return null
+    const site = await claimSiteProject(run)
+    if (!site) return null
+    const { name, vercelProjectId } = site
     // By name, which the env calls take only when it's a site's: a variable the site no longer has goes.
     await syncSiteEnv(vercel, name, vars)
 
@@ -404,7 +470,53 @@ export function createSitePublisher(deps: SitePublishDeps) {
     }
   }
 
-  const STAGES: Record<Exclude<StageName, "live">, (run: Run) => Promise<Next>> = { open: openStage, build: buildStage, upload: uploadStage }
+  /**
+   * A redeploy with new credentials: the env synced as the upload syncs it, then a production deployment of the live
+   * files again, by their sha references (`live_files`), with no check, since they're the files that went live.
+   * They're saved as the attempt's `upload_files` first, so going live keeps them live. When there's no record of
+   * them, or Vercel no longer has them, the attempt goes on as a full publish instead (`publishInstead`).
+   */
+  async function redeployStage(run: Run): Promise<Next> {
+    const { projectId, attemptId } = run
+    const { vercel } = run.sites
+    const files = run.row.liveFiles
+    if (!files || files.length === 0) return publishInstead(run, "there's no record of its live files")
+    // The live files' lib/env.ts required nothing the publisher doesn't send when they went live.
+    const vars = await deployEnv(run, [])
+    if (!vars) return null
+    const site = await claimSiteProject(run)
+    if (!site) return null
+    await syncSiteEnv(vercel, site.name, vars)
+
+    if (!(await deps.store.recordUploadFiles(projectId, attemptId, files, { gateStep: run.claimed }))) return null
+    // A delivery that died after creating the deployment left it behind: it's adopted, never made twice.
+    let deploymentId = await vercel.findDeploymentByMeta(site.vercelProjectId, "appxAttempt", attemptId)
+    if (!deploymentId) {
+      const meta = { appxAttempt: attemptId, appxProject: projectId, appxReason: "credentials" }
+      try {
+        deploymentId = (await vercel.createDeployment({ projectId: site.vercelProjectId, name: site.name, files, meta })).id
+      } catch (error) {
+        if (!(error instanceof VercelMissingFilesError)) throw error
+        return publishInstead(run, "Vercel no longer has its live files")
+      }
+    }
+    await move(run, { deploymentId, step: "building", gateStep: queued("redeploy", deps.now()) })
+    return null
+  }
+
+  /** The redeploy goes on, in the same attempt, as a full publish from the check: the stored files, built again. */
+  async function publishInstead(run: Run, why: string): Promise<Next> {
+    console.error(`Redeploying the website of project ${run.projectId} publishes it in full, since ${why}.`)
+    if (siteNeedsBackend(run.plan)) return stopAfter(failRun(run, "sitePublishNeedsBackend"))
+    return (await move(run, { step: "checking", gateStep: queued("open", deps.now()) })) ? 0 : null
+  }
+
+  const STAGES: Record<Exclude<StageName, "live">, (run: Run) => Promise<Next>> = {
+    open: openStage,
+    build: buildStage,
+    upload: uploadStage,
+    redeploy: redeployStage,
+  }
 
   /**
    * Claims the publish's current stage and runs it, when `attemptId` is still the one running and no other delivery
@@ -437,7 +549,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
         const again = queued(token.stage, deps.now(), tries, token.kicks)
         if (await move(run, { step: STAGE_STEP[token.stage], gateStep: again })) next = RETRY_DELAY_MS * tries
       } else {
-        await failRun(run, "sitePublishStartFailed")
+        await failRun(run, token.stage === "redeploy" ? "sitePublishRedeployFailed" : "sitePublishStartFailed")
       }
     }
     // The transition is saved. If this fails, a later look queues the stage again.
@@ -453,11 +565,13 @@ export function createSitePublisher(deps: SitePublishDeps) {
 
   // ── Following the publish ──
 
-  /** A stage whose publish has run too long, or whose deliveries kept dying: an upload's deployment is adopted. */
+  /** A stage whose publish has run too long, or whose deliveries kept dying: an upload's or redeploy's deployment is adopted. */
   async function giveUp(row: SitePublish, token: StageToken, vercel: VercelSites, now: number): Promise<SitePublish | null> {
     const attemptId = row.attemptId!
     const expect = { gateStep: row.gateStep }
-    if (token.stage !== "upload") return (await fail(row.projectId, attemptId, "sitePublishCheckUnavailable", { expect })) ?? deps.store.get(row.projectId)
+    if (token.stage !== "upload" && token.stage !== "redeploy") {
+      return (await fail(row.projectId, attemptId, "sitePublishCheckUnavailable", { expect })) ?? deps.store.get(row.projectId)
+    }
     if (!(await deps.store.markChecked(row.projectId, new Date(now)))) return row
     let found: string | null = null
     if (row.vercelProjectId) {
@@ -469,7 +583,12 @@ export function createSitePublisher(deps: SitePublishDeps) {
       }
     }
     const next = found
-      ? await deps.store.updateAttempt(row.projectId, attemptId, { deploymentId: found, step: "building", gateStep: null }, expect)
+      ? await deps.store.updateAttempt(
+          row.projectId,
+          attemptId,
+          { deploymentId: found, step: "building", gateStep: token.stage === "redeploy" ? queued("redeploy", now) : null },
+          expect,
+        )
       : await fail(row.projectId, attemptId, "sitePublishNeverReached", { expect })
     return next ?? deps.store.get(row.projectId)
   }
@@ -521,7 +640,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
     const finished =
       outcome === "in-use"
         ? await fail(row.projectId, attemptId, "siteNameStillInUse")
-        : await deps.store.finishAttempt(row.projectId, attemptId, { status: "ready", liveUrl: siteUrl(going.name, sites.config), publishedAt: new Date(now) })
+        : await finish(row.projectId, attemptId, { status: "ready", liveUrl: siteUrl(going.name, sites.config), publishedAt: new Date(now) })
     if (finished) return finished
     const current = await deps.store.get(row.projectId)
     // Suspended while the domains were moving: they come off again, as suspending took them off.
@@ -560,6 +679,11 @@ export function createSitePublisher(deps: SitePublishDeps) {
     if (deployment.state === "building") return row
     if (deployment.state === "ready") return goLive(row, sites, now)
     if (deployment.state === "canceled") return (await fail(projectId, row.attemptId, "sitePublishCancelled")) ?? deps.store.get(projectId)
+    // The files are the live ones, which built before, so there's no build output for Fix it to send the agent.
+    if (isRedeploy(row)) {
+      console.error(`The redeploy of the website of project ${projectId} with new credentials didn't build.`)
+      return (await fail(projectId, row.attemptId, "sitePublishRedeployFailed")) ?? deps.store.get(projectId)
+    }
 
     let tail = ""
     try {
@@ -607,16 +731,17 @@ export function createSitePublisher(deps: SitePublishDeps) {
    * Begins an attempt and queues its first stage. Null when another publish is running. A Jobs failure on its side
    * keeps the attempt, which the watchdog queues; any other fails it.
    */
-  async function begin(projectId: string): Promise<SitePublish | null> {
+  async function begin(projectId: string, stage?: AttemptStage): Promise<SitePublish | null> {
     const attemptId = randomUUID()
-    const row = await deps.store.beginAttempt(projectId, { attemptId, startedAt: new Date(deps.now()) })
+    const row = await deps.store.beginAttempt(projectId, { attemptId, startedAt: new Date(deps.now()), stage })
     if (!row) return null
     try {
       await deps.enqueue(projectId, attemptId)
     } catch (error) {
       logFailure(projectId, "queueing its first stage", error)
       if (isTransient(error)) return row
-      await fail(projectId, attemptId, "sitePublishStartFailed")
+      // No redeploy follows this one: it would fail to queue the same way.
+      await fail(projectId, attemptId, stage && isRedeploy(stage) ? "sitePublishRedeployFailed" : "sitePublishStartFailed", { followUp: false })
       throw new PublishBlockedError("sitePublishStartFailed", undefined, 503)
     }
     return row
@@ -666,6 +791,53 @@ export function createSitePublisher(deps: SitePublishDeps) {
     // A publish whose request died finishes or fails here, so it doesn't block this one.
     await refresh(projectId)
     return begin(projectId)
+  }
+
+  /**
+   * Redeploys a live site after its service credentials changed (P7-R6): an attempt that begins at the redeploy stage,
+   * which syncs the env and deploys the live files again, then goes live as any publish does. Null whenever none
+   * began:
+   * - nothing for a site never published, suspended, or never live;
+   * - while a publish runs, a redeploy included, it marks `env_stale` instead: that publish syncs the env if it hasn't
+   *   yet, and when it has, its end redeploys (`finish`). So changes in a row make one redeploy;
+   * - past REDEPLOY_DAILY_LIMIT today, or while publishing is unavailable, it marks `env_stale` alone: the next
+   *   publish carries the change.
+   *
+   * Not counted toward the owner's daily publish limit.
+   */
+  async function redeploy(projectId: string): Promise<SitePublish | null> {
+    // A publish whose request died finishes or fails here, so it doesn't hold the change back.
+    await refresh(projectId)
+    return redeployNow(projectId)
+  }
+
+  async function redeployNow(projectId: string): Promise<SitePublish | null> {
+    for (let tries = 0; tries < REDEPLOY_TRIES; tries++) {
+      const row = await deps.store.get(projectId)
+      if (!row?.name || row.status === "suspended") return null
+      if (row.status === "deploying") {
+        if (await deps.store.markEnvStale(projectId, { whileDeploying: true })) return null
+        // It ended in between, before it could see the mark: decide again.
+        continue
+      }
+      if (!row.liveUrl) return null
+      if (!deps.publishingAvailable() || !deps.sites()) {
+        await deps.store.markEnvStale(projectId, { whileDeploying: false })
+        return null
+      }
+      const now = deps.now()
+      const day = publishDay(new Date(now))
+      if (!(await deps.store.countRedeploy(projectId, day, REDEPLOY_DAILY_LIMIT))) {
+        await deps.store.markEnvStale(projectId, { whileDeploying: false })
+        console.error(`The website of project ${projectId} wasn't redeployed with its new credentials: it had ${REDEPLOY_DAILY_LIMIT} redeploys today.`)
+        return null
+      }
+      const begun = await begin(projectId, { step: "uploading", gateStep: queued("redeploy", now) })
+      if (begun) return begun
+      // Another publish began first: it's marked instead, next time round.
+      await deps.store.uncountRedeploy(projectId, day)
+    }
+    return null
   }
 
   // ── Owner settings ──
@@ -731,7 +903,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
     await sites.vercel.deleteProject(siteProjectName(projectId))
   }
 
-  return { start, startSystemPublish, advance, refresh, rename, setBadge, teardown }
+  return { start, startSystemPublish, redeploy, advance, refresh, rename, setBadge, teardown }
 }
 
 export type SitePublisher = ReturnType<typeof createSitePublisher>
@@ -866,6 +1038,18 @@ export const startSitePublish = (project: Project, user: SessionUser) => product
 export const refreshSitePublish = (projectId: string) => productionSitePublisher().refresh(projectId)
 export const renameSite = (project: Project, user: SessionUser, raw: string) => productionSitePublisher().rename(project, user, raw)
 export const setSiteBadge = (project: Project, user: SessionUser, show: boolean) => productionSitePublisher().setBadge(project, user, show)
+
+/**
+ * Redeploys the project's live website with its credentials now (`redeploy`), after they changed. Never throws:
+ * failures are logged by the error's name only.
+ */
+export async function queueSiteRedeploy(projectId: string): Promise<void> {
+  try {
+    await productionSitePublisher().redeploy(projectId)
+  } catch (error) {
+    logFailure(projectId, "redeploying it with its new credentials", error)
+  }
+}
 
 /**
  * Takes the project's website offline and forgets it, before the project or its owner is deleted: the Vercel

@@ -2146,6 +2146,7 @@
     "sitePublishStartFailed": "Publishing couldn't start. Try again.",
     "sitePublishNeverReached": "Publishing stopped before it finished. Try again.",
     "sitePublishCancelled": "Publishing was cancelled. Try again.",
+    "sitePublishRedeployFailed": "Your site couldn't be updated with its new service settings, so the version that was online stays online with the old ones. Publish again to use the new ones.",
     "siteDeleteFailed": "We couldn't take the website offline, so the project wasn't deleted. Try again.",
     "siteBadgeLocked": "Removing the badge is part of Pro.",
     "siteCheckFailed": "Couldn't check on your site. Try again."

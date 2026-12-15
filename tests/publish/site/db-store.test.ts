@@ -301,7 +301,48 @@ describe("dbSitePublishStore stage guards", () => {
 
   it("starts each attempt without an upload's files", async () => {
     await dbSitePublishStore.beginAttempt("p1", { attemptId: "att-2", startedAt: T0 })
-    expect(fake.state.values[0]).toMatchObject({ uploadFiles: null })
+    expect(fake.state.values[0]).toMatchObject({ uploadFiles: null, step: "checking", gateStep: null })
+  })
+
+  it("starts a redeploy at the stage it's given, in the same conditional upsert", async () => {
+    await dbSitePublishStore.beginAttempt("p1", { attemptId: "att-2", startedAt: T0, stage: { step: "uploading", gateStep: "redeploy:0:0~1" } })
+    expect(fake.state.values[0]).toMatchObject({ status: "deploying", step: "uploading", gateStep: "redeploy:0:0~1", uploadFiles: null })
+  })
+})
+
+describe("dbSitePublishStore env_stale and the redeploy count", () => {
+  it("clears env_stale only for the running attempt and its claimed stage", async () => {
+    expect(await dbSitePublishStore.clearEnvStale("p1", "att-1", { gateStep: "redeploy:0:0@1" })).toBeNull()
+    expect(fake.state.sets[0]).toMatchObject({ envStale: false })
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."attempt_id" = $')
+    expect(fake.state.wheres[0]).toContain('"redeploy:0:0@1"')
+  })
+
+  it("marks env_stale while a publish runs, or on any row, and says whether it did", async () => {
+    expect(await dbSitePublishStore.markEnvStale("p1", { whileDeploying: true })).toBe(false)
+    expect(fake.state.sets[0]).toMatchObject({ envStale: true })
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."status" = $')
+    expect(fake.state.wheres[0]).toContain('"deploying"')
+    fake.state.respond = (label) => (label === "update site_publishes" ? [{ projectId: "p1" }] : [])
+    expect(await dbSitePublishStore.markEnvStale("p1", { whileDeploying: false })).toBe(true)
+    expect(fake.state.wheres[1]).not.toContain("status")
+  })
+
+  it("counts a redeploy in one guarded update: a new day starts at one, and a full day refuses", async () => {
+    expect(await dbSitePublishStore.countRedeploy("p1", "2026-12-12", 10)).toBe(false)
+    expect(fake.state.sets[0]).toMatchObject({ redeployDay: "2026-12-12" })
+    expect(String(fake.state.sets[0].redeployCount)).toContain("case when")
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."redeploy_count" < $')
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."redeploy_day" is null')
+    expect(fake.state.wheres[0]).toContain("[\"p1\",\"2026-12-12\",10]")
+    fake.state.respond = (label) => (label === "update site_publishes" ? [{ projectId: "p1" }] : [])
+    expect(await dbSitePublishStore.countRedeploy("p1", "2026-12-12", 10)).toBe(true)
+  })
+
+  it("takes a redeploy back only on its day, never below zero", async () => {
+    await dbSitePublishStore.uncountRedeploy("p1", "2026-12-12")
+    expect(String(fake.state.sets[0].redeployCount)).toContain("greatest(0")
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."redeploy_day" = $')
   })
 
   it("marks a row checked only when it's due, and says whether it did", async () => {

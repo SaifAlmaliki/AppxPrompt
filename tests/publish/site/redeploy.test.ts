@@ -1,0 +1,345 @@
+// A live site redeployed with its new credentials (P7-R6): the publisher's redeploy path, which syncs the env and
+// deploys the live files again with no gate, waits for a running publish (env_stale), coalesces, is capped per day,
+// falls back to a full publish when the files are gone, and keeps the live site when it fails.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { translatorFor } from "@/lib/i18n/server"
+import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
+import type { PublishedSiteServices } from "@/lib/publish/site/env"
+import { parseStageToken, REDEPLOY_DAILY_LIMIT, STAGE_LEASE_MS, takesSnapshot, toSiteSummary } from "@/lib/publish/site/publish"
+import type { VercelSites } from "@/lib/publish/site/vercel"
+
+import { FREE_USER, SITE_PROJECT } from "./fixtures"
+import { CONFIG, ID, publisherHarness, START } from "./harness"
+
+const OLD_KEY = "sk-live-OLDVALUE1234567890abcd"
+const NEW_KEY = "sk-live-NEWVALUE1234567890abcd"
+const services = (value: string): PublishedSiteServices => ({
+  credentials: { OPENAI_API_KEY: value },
+  allowedHosts: ["api.openai.com"],
+  secretNames: ["OPENAI_API_KEY"],
+})
+const t = translatorFor("en", "errors")
+const text = (key: Parameters<typeof applicationFailure>[0]) => failureText(storeFailure(applicationFailure(key)), t)
+const TODAY = new Date(START).toISOString().slice(0, 10)
+
+let errorLog: ReturnType<typeof vi.spyOn>
+
+beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://appxprompt.com")
+  vi.stubEnv("IMAGEKIT_URL_ENDPOINT", "")
+  errorLog = vi.spyOn(console, "error").mockImplementation(() => {})
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+  errorLog.mockRestore()
+})
+
+/** A site that's live with OLD_KEY, whose credential is then changed to NEW_KEY. */
+async function liveSite() {
+  let current = services(OLD_KEY)
+  const c = publisherHarness({ services: async () => current })
+  await c.goLive()
+  current = services(NEW_KEY)
+  vi.mocked(c.deps.gate).mockClear()
+  vi.mocked(c.deps.openVm).mockClear()
+  vi.mocked(c.deps.refreshGenerated).mockClear()
+  const live = (await c.store.get(ID))!
+  /** The deployment that's READY moves the site on: one look after it. */
+  const ready = async () => {
+    const row = (await c.store.get(ID))!
+    c.vercel.state(row.deploymentId!, "ready")
+    c.clock.advance(15_000)
+    const after = await c.publisher.refresh(ID)
+    c.clock.advance(15_000)
+    return after!
+  }
+  const lastEnv = () => c.vercel.calls.upsertEnv.at(-1)!.vars.find((v) => v.key === "OPENAI_API_KEY")?.value
+  const redeploys = () => c.vercel.calls.createDeployment.filter((call) => call.meta.appxReason === "credentials")
+  return { ...c, live, ready, lastEnv, redeploys, setServices: (next: PublishedSiteServices) => (current = next) }
+}
+
+describe("when a redeploy runs", () => {
+  it.each([
+    ["never published", null],
+    ["suspended", { name: "physio", status: "suspended" as const, liveUrl: "https://physio.appxprompt.com", liveFiles: [{ file: "a", sha: "b", size: 1 }] }],
+    ["never live", { name: "physio", status: "failed" as const, liveUrl: null }],
+  ])("does nothing for a site %s", async (_label, row) => {
+    const c = publisherHarness()
+    if (row) c.seed(row)
+    expect(await c.publisher.redeploy(ID)).toBeNull()
+    expect(c.vercel.vercelCalls()).toBe(0)
+    expect(c.jobs.queue).toEqual([])
+    expect((await c.store.get(ID))?.envStale ?? false).toBe(false)
+  })
+
+  it("does nothing while publishing is unavailable, and keeps the change for later", async () => {
+    const c = await liveSite()
+    const calls = c.vercel.vercelCalls()
+    c.deps.publishingAvailable = () => false
+    expect(await c.publisher.redeploy(ID)).toBeNull()
+    expect(c.vercel.vercelCalls()).toBe(calls)
+    expect(c.jobs.queue).toEqual([])
+    expect((await c.store.get(ID))!.envStale).toBe(true)
+  })
+})
+
+describe("a redeploy", () => {
+  it("syncs the new env, then deploys the live files again, with no gate and no upload", async () => {
+    const c = await liveSite()
+    const order: string[] = []
+    const vercel = c.vercel.vercel as VercelSites
+    const upsert = vercel.upsertEnv.bind(vercel)
+    const create = vercel.createDeployment.bind(vercel)
+    vercel.upsertEnv = async (...args) => (order.push("env"), upsert(...args))
+    vercel.createDeployment = async (input) => (order.push("deploy"), create(input))
+    const uploads = c.vercel.calls.uploadFile.length
+
+    const begun = (await c.publisher.redeploy(ID))!
+    expect(begun).toMatchObject({ status: "deploying", step: "uploading" })
+    expect(parseStageToken(begun.gateStep)).toMatchObject({ stage: "redeploy", claimed: false })
+    await c.settle()
+
+    // It ships no stored file, so the owner's edits aren't held while it runs.
+    expect(takesSnapshot(begun)).toBe(false)
+    expect(order).toEqual(["env", "deploy"])
+    expect(c.lastEnv()).toBe(NEW_KEY)
+    const [redeploy] = c.redeploys()
+    expect(redeploy.files).toEqual(c.live.liveFiles)
+    expect(redeploy.meta).toEqual({ appxAttempt: begun.attemptId, appxProject: ID, appxReason: "credentials" })
+    expect(c.vercel.calls.uploadFile.length).toBe(uploads)
+    expect(c.deps.gate).not.toHaveBeenCalled()
+    expect(c.deps.openVm).not.toHaveBeenCalled()
+    expect(c.deps.refreshGenerated).not.toHaveBeenCalled()
+    expect((await c.store.get(ID))!).toMatchObject({ status: "deploying", step: "building" })
+  })
+
+  it("sets upload_files to the live files before it creates the deployment, so READY keeps them live", async () => {
+    const c = await liveSite()
+    const vercel = c.vercel.vercel as VercelSites
+    const create = vercel.createDeployment.bind(vercel)
+    const seen: unknown[] = []
+    vercel.createDeployment = async (input) => {
+      seen.push((await c.store.get(ID))!.uploadFiles)
+      return create(input)
+    }
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(seen).toEqual([c.live.liveFiles])
+
+    const live = await c.ready()
+    expect(live).toMatchObject({ status: "ready", liveUrl: c.live.liveUrl, uploadFiles: null })
+    expect(live.liveFiles).toEqual(c.live.liveFiles)
+  })
+
+  it("isn't counted toward the owner's daily publish limit, and counts one redeploy for the site today", async () => {
+    const c = await liveSite()
+    const usage = new Map(c.store.usage)
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.store.usage).toEqual(usage)
+    expect(await c.store.get(ID)).toMatchObject({ redeployDay: TODAY, redeployCount: 1 })
+  })
+
+  it("keeps the live site when its deployment fails, and says so in plain words", async () => {
+    const c = await liveSite()
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    c.vercel.state((await c.store.get(ID))!.deploymentId!, "error", `Build failed ${NEW_KEY}`)
+    c.clock.advance(15_000)
+    const failed = (await c.publisher.refresh(ID))!
+    expect(failed).toMatchObject({ status: "failed", liveUrl: c.live.liveUrl, publishedAt: c.live.publishedAt })
+    expect(failed.liveFiles).toEqual(c.live.liveFiles)
+    expect(failureText(failed.error, t)).toBe(text("sitePublishRedeployFailed"))
+    expect(failureText(failed.error, translatorFor("ar", "errors"))).not.toBe(text("sitePublishRedeployFailed"))
+    expect(JSON.stringify(failed)).not.toContain(NEW_KEY)
+    const summary = toSiteSummary(failed, "free", CONFIG, t)!
+    expect(summary).toMatchObject({ status: "failed", url: c.live.liveUrl, error: text("sitePublishRedeployFailed") })
+  })
+
+  it("keeps the live site when Vercel refuses it, and logs only the error's name", async () => {
+    const c = await liveSite()
+    const refused = Object.assign(new Error(`refused ${NEW_KEY}`), { name: "VercelError", status: 400 })
+    c.vercel.failNext("createDeployment", refused)
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    const failed = (await c.store.get(ID))!
+    expect(failed).toMatchObject({ status: "failed", liveUrl: c.live.liveUrl })
+    expect(failed.liveFiles).toEqual(c.live.liveFiles)
+    expect(failureText(failed.error, t)).toBe(text("sitePublishRedeployFailed"))
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain(NEW_KEY)
+  })
+
+  it("creates one deployment however often Jobs delivers its stage", async () => {
+    const c = await liveSite()
+    const begun = (await c.publisher.redeploy(ID))!
+    await Promise.all([c.publisher.advance(ID, begun.attemptId!), c.publisher.advance(ID, begun.attemptId!)])
+    c.jobs.queue.length = 0
+    await c.publisher.advance(ID, begun.attemptId!)
+    expect(c.redeploys()).toHaveLength(1)
+  })
+
+  it("adopts the deployment a delivery that died had created, never making a second", async () => {
+    const c = await liveSite()
+    const begun = (await c.publisher.redeploy(ID))!
+    c.vercel.addDeployment("dpl_died", { projectId: c.live.vercelProjectId!, name: `site-${ID}`, files: c.live.liveFiles!, meta: { appxAttempt: begun.attemptId! } })
+    await c.settle()
+    expect(c.redeploys()).toHaveLength(0)
+    expect((await c.store.get(ID))!).toMatchObject({ step: "building", deploymentId: "dpl_died", uploadFiles: c.live.liveFiles })
+  })
+
+  it("is queued again by a later look when its delivery never came", async () => {
+    const c = await liveSite()
+    const begun = (await c.publisher.redeploy(ID))!
+    c.jobs.queue.length = 0
+    c.clock.advance(STAGE_LEASE_MS + 1)
+    const row = (await c.publisher.refresh(ID))!
+    expect(parseStageToken(row.gateStep)).toMatchObject({ stage: "redeploy", kicks: 1, claimed: false })
+    expect(c.jobs.queue).toEqual([{ projectId: ID, attemptId: begun.attemptId, delayMs: 0 }])
+    await c.settle()
+    expect(c.redeploys()).toHaveLength(1)
+  })
+
+  it("stops, with no Vercel call, when the site is suspended mid-redeploy", async () => {
+    const c = await liveSite()
+    const calls = c.vercel.vercelCalls()
+    c.deps.services = async () => {
+      await c.store.suspend(ID, { by: 1, reason: null, at: new Date(c.clock.now()) })
+      return services(NEW_KEY)
+    }
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.vercel.vercelCalls()).toBe(calls)
+    expect((await c.store.get(ID))!).toMatchObject({ status: "suspended", liveUrl: c.live.liveUrl })
+  })
+
+  it("makes no deployment when the site is torn down mid-redeploy", async () => {
+    const c = await liveSite()
+    const vercel = c.vercel.vercel as VercelSites
+    const upsert = vercel.upsertEnv.bind(vercel)
+    vercel.upsertEnv = async (...args) => {
+      await c.publisher.teardown(ID)
+      return upsert(...args)
+    }
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.vercel.calls.deleteProject).toEqual([`site-${ID}`])
+    expect(c.redeploys()).toHaveLength(0)
+    expect((await c.store.get(ID))!.status).toBe("ready")
+  })
+})
+
+describe("falling back to a full publish", () => {
+  it("publishes in full, in the same attempt, when Vercel no longer has the live files", async () => {
+    const c = await liveSite()
+    c.vercel.uploads.clear()
+    const begun = (await c.publisher.redeploy(ID))!
+    await c.settle()
+    expect(c.vercel.calls.missingFiles.length).toBeGreaterThan(0)
+    expect(c.deps.gate).toHaveBeenCalledTimes(1)
+    const deployed = c.vercel.calls.createDeployment.at(-1)!
+    expect(deployed.meta).toEqual({ appxAttempt: begun.attemptId, appxProject: ID })
+    expect((await c.store.get(ID))!).toMatchObject({ attemptId: begun.attemptId, status: "deploying", step: "building" })
+    expect(c.lastEnv()).toBe(NEW_KEY)
+    const live = await c.ready()
+    expect(live.status).toBe("ready")
+  })
+
+  it("publishes in full when there's no record of the live files", async () => {
+    const c = await liveSite()
+    await c.store.rows.set(ID, { ...(await c.store.get(ID))!, liveFiles: null })
+    const begun = (await c.publisher.redeploy(ID))!
+    await c.settle()
+    expect(c.redeploys()).toHaveLength(0)
+    expect(c.deps.gate).toHaveBeenCalledTimes(1)
+    expect(c.vercel.calls.createDeployment.at(-1)!.meta.appxAttempt).toBe(begun.attemptId)
+    expect(c.lastEnv()).toBe(NEW_KEY)
+  })
+})
+
+describe("a running publish", () => {
+  it("that has synced already: marks the env stale, then redeploys once it finishes", async () => {
+    const c = await liveSite()
+    c.setServices(services(OLD_KEY))
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    c.setServices(services(NEW_KEY))
+    expect(await c.publisher.redeploy(ID)).toBeNull()
+    expect((await c.store.get(ID))!.envStale).toBe(true)
+    expect(c.jobs.queue).toEqual([])
+    expect(c.redeploys()).toHaveLength(0)
+
+    await c.ready()
+    expect(c.jobs.queue).toHaveLength(1)
+    await c.settle()
+    expect(c.redeploys()).toHaveLength(1)
+    expect(c.lastEnv()).toBe(NEW_KEY)
+    expect((await c.store.get(ID))!.envStale).toBe(false)
+    await c.ready()
+    expect(c.jobs.queue).toEqual([])
+    expect(c.redeploys()).toHaveLength(1)
+  })
+
+  it("that hasn't synced yet: carries the change itself, and no redeploy follows", async () => {
+    const c = await liveSite()
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    expect(await c.publisher.redeploy(ID)).toBeNull()
+    expect((await c.store.get(ID))!.envStale).toBe(true)
+    await c.settle()
+    expect(c.lastEnv()).toBe(NEW_KEY)
+    expect((await c.store.get(ID))!.envStale).toBe(false)
+    await c.ready()
+    expect(c.jobs.queue).toEqual([])
+    expect(c.redeploys()).toHaveLength(0)
+  })
+
+  it("that fails before it syncs: redeploys the live files after it", async () => {
+    const c = await liveSite()
+    vi.mocked(c.deps.gate).mockResolvedValue({ ok: false, step: "build", output: "Type error" } as never)
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.redeploys()).toHaveLength(1)
+    expect(c.redeploys()[0].files).toEqual(c.live.liveFiles)
+    expect(c.lastEnv()).toBe(NEW_KEY)
+  })
+})
+
+describe("coalescing and the daily cap", () => {
+  it("makes one redeploy of several changes in a row", async () => {
+    const c = await liveSite()
+    expect(await c.publisher.redeploy(ID)).not.toBeNull()
+    expect(await c.publisher.redeploy(ID)).toBeNull()
+    expect(await c.publisher.redeploy(ID)).toBeNull()
+    await c.settle()
+    await c.ready()
+    expect(c.jobs.queue).toEqual([])
+    expect(c.redeploys()).toHaveLength(1)
+    expect((await c.store.get(ID))!).toMatchObject({ envStale: false, redeployCount: 1 })
+  })
+
+  it(`redeploys at most ${REDEPLOY_DAILY_LIMIT} times a UTC day, then leaves the change for the next publish`, async () => {
+    const c = await liveSite()
+    expect(REDEPLOY_DAILY_LIMIT).toBe(10)
+    c.store.rows.set(ID, { ...(await c.store.get(ID))!, redeployDay: TODAY, redeployCount: REDEPLOY_DAILY_LIMIT })
+    expect(await c.publisher.redeploy(ID)).toBeNull()
+    expect(c.jobs.queue).toEqual([])
+    expect(await c.store.get(ID)).toMatchObject({ envStale: true, redeployCount: REDEPLOY_DAILY_LIMIT })
+    expect(errorLog).toHaveBeenCalled()
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain(NEW_KEY)
+
+    // The next owner publish carries it.
+    await c.goLive()
+    expect(c.lastEnv()).toBe(NEW_KEY)
+    expect((await c.store.get(ID))!.envStale).toBe(false)
+    expect(c.redeploys()).toHaveLength(0)
+
+    // A new day counts again from one.
+    c.clock.advance(24 * 60 * 60_000)
+    expect(await c.publisher.redeploy(ID)).not.toBeNull()
+    expect(await c.store.get(ID)).toMatchObject({ redeployCount: 1 })
+    expect((await c.store.get(ID))!.redeployDay).not.toBe(TODAY)
+  })
+})

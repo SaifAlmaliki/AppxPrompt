@@ -11,7 +11,7 @@ import { isWebPlatform } from "@/lib/projects"
 export async function publishSnapshotRunning(project: { id: string; platform: unknown }): Promise<boolean> {
   if (!isWebPlatform(project.platform)) return false
   // Loaded here, so the routes that call this don't load the publisher until a website edit does.
-  const { refreshSitePublish } = await import("@/lib/publish/site/publish")
+  const { refreshSitePublish, takesSnapshot } = await import("@/lib/publish/site/publish")
   const row = await refreshSitePublish(project.id)
-  return row?.status === "deploying" && (row.step === "checking" || row.step === "uploading")
+  return row !== null && takesSnapshot(row)
 }

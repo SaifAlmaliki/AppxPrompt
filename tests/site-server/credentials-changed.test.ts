@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   after: vi.fn((work: () => unknown) => {
     void work()
   }),
+  queueSiteRedeploy: vi.fn(async (_projectId: string) => {}),
 }))
 
 vi.mock("@/db", async (importOriginal) => {
@@ -39,6 +40,10 @@ vi.mock("@/lib/agent/builds", () => {
 vi.mock("@/lib/publish/site/snapshot", () => {
   mocks.loaded.push("snapshot")
   return { publishSnapshotRunning: mocks.publishSnapshotRunning }
+})
+vi.mock("@/lib/publish/site/publish", () => {
+  mocks.loaded.push("publish")
+  return { queueSiteRedeploy: mocks.queueSiteRedeploy }
 })
 vi.mock("@/lib/site-sandbox/state", () => {
   mocks.loaded.push("state")
@@ -76,12 +81,36 @@ describe("onSiteCredentialsChanged", () => {
     mocks.platform = "mobile"
     await onSiteCredentialsChanged(P)
     expect(mocks.stop).not.toHaveBeenCalled()
+    expect(mocks.queueSiteRedeploy).not.toHaveBeenCalled()
     expect(mocks.loaded).toEqual([])
   })
 
   it("stops an idle website's VM, so the next open starts with the new credentials", async () => {
     await onSiteCredentialsChanged(P)
     expect(mocks.stop).toHaveBeenCalledWith(P)
+  })
+
+  it("redeploys the live site too, after the VM, whether or not the VM could stop", async () => {
+    const order: string[] = []
+    mocks.stop.mockImplementationOnce(async () => void order.push("stop"))
+    mocks.queueSiteRedeploy.mockImplementationOnce(async () => void order.push("redeploy"))
+    await onSiteCredentialsChanged(P)
+    expect(order).toEqual(["stop", "redeploy"])
+    expect(mocks.queueSiteRedeploy).toHaveBeenCalledWith(P)
+
+    mocks.publishSnapshotRunning.mockResolvedValueOnce(true)
+    await onSiteCredentialsChanged(P)
+    mocks.stop.mockRejectedValueOnce(new Error("stop failed"))
+    await onSiteCredentialsChanged(P)
+    expect(mocks.queueSiteRedeploy).toHaveBeenCalledTimes(3)
+  })
+
+  it("never throws when the redeploy fails, and logs only the error's name", async () => {
+    mocks.queueSiteRedeploy.mockRejectedValueOnce(new RangeError("sk-secret-in-a-message"))
+    await expect(onSiteCredentialsChanged(P)).resolves.toBeUndefined()
+    const logged = errors.mock.calls.flat().map(String).join(" ")
+    expect(logged).toContain("(RangeError)")
+    expect(logged).not.toContain("sk-secret-in-a-message")
   })
 
   it("leaves the VM running while a build uses it", async () => {

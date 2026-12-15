@@ -310,12 +310,12 @@ export function memorySitePublishStore(): SitePublishStore & {
       const row = rows.get(projectId)
       return row ? copy(row) : null
     },
-    async beginAttempt(projectId, { attemptId, startedAt }) {
+    async beginAttempt(projectId, { attemptId, startedAt, stage }) {
       if (!canBeginAttempt(rows.get(projectId), startedAt)) return null
       return upsert(projectId, {
         status: "deploying",
-        step: "checking",
-        gateStep: null,
+        step: stage?.step ?? "checking",
+        gateStep: stage?.gateStep ?? null,
         attemptId,
         startedAt,
         deploymentId: null,
@@ -338,6 +338,29 @@ export function memorySitePublishStore(): SitePublishStore & {
       const row = attempt(projectId, attemptId)
       if (!row || !stageIs(row, expect)) return null
       return upsert(projectId, { ...outcomeValues(outcome), ...finishedFiles(outcome, row.uploadFiles) })
+    },
+    async clearEnvStale(projectId, attemptId, expect) {
+      const row = attempt(projectId, attemptId)
+      if (!row || !stageIs(row, expect)) return null
+      return upsert(projectId, { envStale: false })
+    },
+    async markEnvStale(projectId, { whileDeploying }) {
+      const row = rows.get(projectId)
+      if (!row || (whileDeploying && row.status !== "deploying")) return false
+      upsert(projectId, { envStale: true })
+      return true
+    },
+    async countRedeploy(projectId, day, limit) {
+      const row = rows.get(projectId)
+      if (!row) return false
+      const sameDay = row.redeployDay === day
+      if (sameDay && row.redeployCount >= limit) return false
+      upsert(projectId, { redeployDay: day, redeployCount: sameDay ? row.redeployCount + 1 : 1 })
+      return true
+    },
+    async uncountRedeploy(projectId, day) {
+      const row = rows.get(projectId)
+      if (row?.redeployDay === day) rows.set(projectId, { ...row, redeployCount: Math.max(0, row.redeployCount - 1) })
     },
     async markChecked(projectId, at) {
       const row = rows.get(projectId)

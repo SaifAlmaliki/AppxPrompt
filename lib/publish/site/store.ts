@@ -1,11 +1,11 @@
 // The only module that reads or writes the `site_publishes`, `released_site_names` and `site_publish_usage` tables. Server only.
 
-import { and, eq, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm"
+import { and, eq, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm"
 
 import { db, releasedSiteNames, sitePublishUsage, sitePublishes, type ReleasedSiteName, type SitePublish } from "@/db"
 import { CHECK_EVERY_MS } from "@/lib/publish/builds"
 import type { SiteDeploymentFile } from "@/lib/publish/site/vercel"
-import type { SitePublishStatus } from "@/lib/site-publish-protocol"
+import type { SitePublishStatus, SitePublishStep } from "@/lib/site-publish-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -38,11 +38,11 @@ export type SitePublishOutcome =
 export interface SitePublishStore {
   get(projectId: string): Promise<SitePublish | null>
   /**
-   * Starts a publish: a conditional upsert to deploying at the checking step, which keeps the name, the live address
-   * and the Vercel project. Null when the site is suspended, or a publish started less than `PUBLISH_STALE_MS` before
-   * `startedAt` is still deploying.
+   * Starts a publish: a conditional upsert to deploying at the checking step (or at `stage`, for a redeploy), which
+   * keeps the name, the live address and the Vercel project. Null when the site is suspended, or a publish started
+   * less than `PUBLISH_STALE_MS` before `startedAt` is still deploying.
    */
-  beginAttempt(projectId: string, attempt: { attemptId: string; startedAt: Date }): Promise<SitePublish | null>
+  beginAttempt(projectId: string, attempt: { attemptId: string; startedAt: Date; stage?: AttemptStage }): Promise<SitePublish | null>
   /**
    * Applies only while `attemptId` is the running publish and, with `expect`, while `gate_step` is still
    * `expect.gateStep` (a compare-and-set). Null otherwise, which tells a stale run to stop; an empty patch is the
@@ -56,6 +56,20 @@ export interface SitePublishStore {
    * makes them `live_files`. A failure leaves the live address and `live_files` as they were.
    */
   finishAttempt(projectId: string, attemptId: string, outcome: SitePublishOutcome, expect?: StageExpectation): Promise<SitePublish | null>
+  /** Clears `env_stale` for the running publish `attemptId`, with the same guards, before it reads the env it syncs. */
+  clearEnvStale(projectId: string, attemptId: string, expect?: StageExpectation): Promise<SitePublish | null>
+  /**
+   * Sets `env_stale`: the site's credentials changed after the env its deployment has. With `whileDeploying`, only
+   * while a publish is running. True when it wrote.
+   */
+  markEnvStale(projectId: string, opts: { whileDeploying: boolean }): Promise<boolean>
+  /**
+   * Counts one credential redeploy of the site on `day` (`publishDay`), unless it has had `limit` that day already. A
+   * new day starts again at one. True when it counted.
+   */
+  countRedeploy(projectId: string, day: string, limit: number): Promise<boolean>
+  /** Takes back one counted redeploy on `day`, never below zero, when its attempt didn't begin. */
+  uncountRedeploy(projectId: string, day: string): Promise<void>
   /**
    * Sets `checked_at` to `at` only when it's null or at least CHECK_EVERY_MS before `at`. True when it wrote: only
    * then may the caller ask Vercel.
@@ -97,6 +111,9 @@ export interface SitePublishStore {
 
 /** What `gate_step` must still be for a guarded write to apply. */
 export type StageExpectation = { gateStep: string | null }
+
+/** Where an attempt begins, when not at the checking step's first stage. */
+export type AttemptStage = { step: SitePublishStep; gateStep: string }
 
 export function stageIs(row: Pick<SitePublish, "gateStep">, expect: StageExpectation | undefined): boolean {
   return !expect || row.gateStep === expect.gateStep
@@ -221,11 +238,11 @@ export const dbSitePublishStore: SitePublishStore = {
     return row ?? null
   },
 
-  async beginAttempt(projectId, { attemptId, startedAt }) {
+  async beginAttempt(projectId, { attemptId, startedAt, stage }) {
     const values = {
       status: "deploying" as const,
-      step: "checking" as const,
-      gateStep: null,
+      step: stage?.step ?? ("checking" as const),
+      gateStep: stage?.gateStep ?? null,
       attemptId,
       startedAt,
       deploymentId: null,
@@ -272,6 +289,50 @@ export const dbSitePublishStore: SitePublishStore = {
       .where(attemptIs(projectId, attemptId, expect))
       .returning()
     return row ?? null
+  },
+
+  async clearEnvStale(projectId, attemptId, expect) {
+    const [row] = await db
+      .update(sitePublishes)
+      .set({ envStale: false, updatedAt: new Date() })
+      .where(attemptIs(projectId, attemptId, expect))
+      .returning()
+    return row ?? null
+  },
+
+  async markEnvStale(projectId, { whileDeploying }) {
+    const site = eq(sitePublishes.projectId, projectId)
+    const rows = await db
+      .update(sitePublishes)
+      .set({ envStale: true, updatedAt: new Date() })
+      .where(whileDeploying ? and(site, eq(sitePublishes.status, "deploying")) : site)
+      .returning({ projectId: sitePublishes.projectId })
+    return rows.length > 0
+  },
+
+  async countRedeploy(projectId, day, limit) {
+    // One statement, so two changes at once can't both take the last redeploy of the day.
+    const rows = await db
+      .update(sitePublishes)
+      .set({
+        redeployDay: day,
+        redeployCount: sql`case when ${sitePublishes.redeployDay} = ${day}::date then ${sitePublishes.redeployCount} + 1 else 1 end`,
+      })
+      .where(
+        and(
+          eq(sitePublishes.projectId, projectId),
+          or(isNull(sitePublishes.redeployDay), ne(sitePublishes.redeployDay, day), lt(sitePublishes.redeployCount, limit)),
+        ),
+      )
+      .returning({ projectId: sitePublishes.projectId })
+    return rows.length > 0
+  },
+
+  async uncountRedeploy(projectId, day) {
+    await db
+      .update(sitePublishes)
+      .set({ redeployCount: sql`greatest(0, ${sitePublishes.redeployCount} - 1)` })
+      .where(and(eq(sitePublishes.projectId, projectId), eq(sitePublishes.redeployDay, day)))
   },
 
   async markChecked(projectId, at) {
