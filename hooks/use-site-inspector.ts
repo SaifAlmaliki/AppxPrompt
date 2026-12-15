@@ -21,6 +21,8 @@ export type SiteInspectorHandlers = {
   onSelected?(element: InspectedSiteElement | null): void
   onMoved?(rect: SiteRect): void
   onEscape?(): void
+  /** A route in the frame answered that this service isn't connected. Only a claim: the workspace checks the slug. */
+  onServiceNeeded?(slug: string): void
 }
 
 /**
@@ -76,6 +78,9 @@ export function useSiteInspector(
           return
         case "edit-escape":
           on.onEscape?.()
+          return
+        case "service-needed":
+          on.onServiceNeeded?.(message.slug)
           return
       }
     }

@@ -63,7 +63,7 @@ export function SiteWorkspaceHeader({
   credits: number
   /** Someone the project was shared with, who can look but not change it. */
   readOnly: boolean
-  /** The controls a later phase enables, by slot. A slot without one shows its coming-soon control. */
+  /** The controls a later phase enables, by slot; null shows nothing there. A slot without one shows its coming-soon control. */
   actions?: Partial<Record<SiteHeaderAction, React.ReactNode>>
 }) {
   const t = useTranslations("workspace.header")
@@ -122,7 +122,7 @@ export function SiteWorkspaceHeader({
 
         {headerActionsFor(readOnly).map((slot) => (
           <React.Fragment key={slot}>
-            {actions[slot] ?? <ComingSoonAction slot={slot} projectId={projectId} readOnly={readOnly} />}
+            {actions[slot] !== undefined ? actions[slot] : <ComingSoonAction slot={slot} projectId={projectId} readOnly={readOnly} />}
           </React.Fragment>
         ))}
       </div>

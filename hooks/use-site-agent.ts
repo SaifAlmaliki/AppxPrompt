@@ -4,8 +4,9 @@ import * as React from "react"
 import { useTranslations } from "next-intl"
 
 import { readEvents } from "@/hooks/use-project-agent"
-import { messageWithElement, type AgentEvent, type AgentRequest } from "@/lib/agent-protocol"
+import { messageWithElement, messageWithFailure, type AgentEvent, type AgentRequest } from "@/lib/agent-protocol"
 import { isUpgradeReason } from "@/lib/plans"
+import type { ServiceSummary } from "@/lib/services/protocol"
 import { backendChangeOf, siteAgentReducer, type SiteAgentState } from "@/lib/site-agent-state"
 import { useUpgradeDialog } from "@/components/billing/upgrade-dialog"
 
@@ -18,7 +19,7 @@ const MAX_RECONNECTS = 5
  */
 export function useSiteAgent(
   projectId: string,
-  initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages" | "title" | "files" | "backend">,
+  initial: Pick<SiteAgentState, "messages" | "status" | "plan" | "pages" | "title" | "files" | "backend" | "serverRoutes" | "services">,
   readOnly: boolean
 ): SiteAgentState & {
   send(request: AgentRequest): Promise<boolean>
@@ -27,11 +28,13 @@ export function useSiteAgent(
   /** Connects this site to the account the person already connected, or disconnects it. */
   changeBackend(method: "POST" | "DELETE"): Promise<boolean>
   clearBackendRequest(): void
+  /** What the services dialog saved, or null for a service it took out of the site. */
+  serviceChanged(slug: string, summary: ServiceSummary | null): void
+  clearServiceRequest(): void
 } {
   const [state, dispatch] = React.useReducer(siteAgentReducer, {
     ...initial,
-    // Reported by a build's events; the workspace doesn't load them yet.
-    serverRoutes: [],
+    serviceRequests: [],
     backendRequest: null,
     busy: false,
     activity: null,
@@ -55,8 +58,12 @@ export function useSiteAgent(
           ? {
               id: `local-${Date.now()}`,
               role: "user" as const,
-              // As it's stored, so the chat shows the element it was about straight away.
-              content: request.element ? messageWithElement(request.content, request.element) : request.content,
+              // As it's stored, so the chat shows the element or failure it was about straight away.
+              content: request.element
+                ? messageWithElement(request.content, request.element)
+                : request.failure
+                  ? messageWithFailure(request.content, request.failure)
+                  : request.content,
             }
           : request.action === "confirm"
             ? { id: `local-${Date.now()}`, role: "user" as const, content: t("confirmMessage") }
@@ -136,6 +143,11 @@ export function useSiteAgent(
   )
 
   const clearBackendRequest = React.useCallback(() => dispatch({ type: "backend-request-handled" }), [])
+  const serviceChanged = React.useCallback(
+    (slug: string, summary: ServiceSummary | null) => dispatch({ type: "service-changed", slug, summary }),
+    []
+  )
+  const clearServiceRequest = React.useCallback(() => dispatch({ type: "service-request-handled" }), [])
 
-  return { ...state, send, apply, changeBackend, clearBackendRequest }
+  return { ...state, send, apply, changeBackend, clearBackendRequest, serviceChanged, clearServiceRequest }
 }

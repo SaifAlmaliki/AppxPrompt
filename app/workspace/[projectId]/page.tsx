@@ -21,7 +21,7 @@ import { createSandboxToken } from "@/lib/sandbox/token"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { listServerRoutes } from "@/lib/server-routes/store"
 import { integrationsEnabled } from "@/lib/services/flags"
-import { SERVICE_CONNECT_RESULTS, type ServiceConnectResult } from "@/lib/services/protocol"
+import { SERVICE_CONNECT_RESULTS, type ServiceConnectResult, type ServiceSummary } from "@/lib/services/protocol"
 import { listServiceSummaries } from "@/lib/services/store"
 import { getCurrentUser } from "@/lib/session"
 import { isSitePlan, pageFilePath } from "@/lib/site-protocol"
@@ -63,6 +63,7 @@ export default async function WorkspacePage({
   const access = await getProjectAccess(projectId, user.id)
   if (!access) notFound()
   const { project, role } = access
+  const isOwner = role === "owner"
   if (isWebPlatform(project.platform)) {
     const siteThread = await db
       .select({ id: messages.id, role: messages.role, content: messages.content, plan: messages.sitePlan })
@@ -76,6 +77,9 @@ export default async function WorkspacePage({
     const codeByPath = new Map(files.map((file) => [file.path, file.content]))
     // It's the owner's account that the backend runs on, whoever is looking.
     const backend = await getBackendStatus(project.id, project.userId, await serverT("errors"))
+    // The services and server functions are the owner's alone, as an app's are. The routes' code is in `files`.
+    const services = isOwner && integrationsEnabled() ? await listServiceSummaries(project.id) : []
+    const serverRoutes = isOwner ? (await ifIntegrations(() => listServerRoutes(project.id))).map(toProjectServerRoute) : []
     return (
       <div className="relative flex h-dvh flex-col overflow-hidden bg-background">
         <SiteWorkspace
@@ -91,11 +95,15 @@ export default async function WorkspacePage({
           files={files}
           imageTools={isImageKitEnabled()}
           imageHosts={siteImageHosts()}
-          readOnly={role !== "owner"}
+          readOnly={!isOwner}
           backend={backend}
           backendConnectResult={
             BACKEND_CONNECT_RESULTS.includes(connectResult as BackendConnectResult) ? (connectResult as BackendConnectResult) : null
           }
+          serverRoutes={serverRoutes}
+          services={services}
+          integrations={integrationsEnabled()}
+          serviceConnect={serviceConnectFor(services, serviceSlug, serviceResult)}
         />
       </div>
     )
@@ -139,14 +147,8 @@ export default async function WorkspacePage({
   const backend = await getBackendStatus(project.id, project.userId, await serverT("errors"))
 
   // Only the owner sees the services an app uses.
-  const isOwner = role === "owner"
   const services = isOwner && integrationsEnabled() ? await listServiceSummaries(project.id) : []
-  const serviceConnect =
-    serviceSlug &&
-    services.some((service) => service.slug === serviceSlug) &&
-    SERVICE_CONNECT_RESULTS.includes(serviceResult as ServiceConnectResult)
-      ? { slug: serviceSlug, result: serviceResult as ServiceConnectResult }
-      : null
+  const serviceConnect = serviceConnectFor(services, serviceSlug, serviceResult)
 
   // Server functions and the pass that lets the preview call them are the owner's alone. The pass
   // is made even before the plan has server functions, since this session's build may add them.
@@ -184,6 +186,13 @@ export default async function WorkspacePage({
       />
     </div>
   )
+}
+
+/** How the trip back from a service's sign-in went, for one of the project's services only. */
+function serviceConnectFor(services: ServiceSummary[], slug: string | undefined, result: string | undefined) {
+  return slug && services.some((service) => service.slug === slug) && SERVICE_CONNECT_RESULTS.includes(result as ServiceConnectResult)
+    ? { slug, result: result as ServiceConnectResult }
+    : null
 }
 
 async function WorkspaceShell({ children }: { children: React.ReactNode }) {

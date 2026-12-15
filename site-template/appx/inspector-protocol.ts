@@ -46,6 +46,8 @@ export type InspectorMessage = { channel: typeof INSPECTOR_CHANNEL } & (
   /** The selected element moved, such as from scrolling. */
   | { type: "element-moved"; rect: SiteRect }
   | { type: "edit-escape" }
+  /** A route answered that this service isn't connected yet (lib/api.ts posts it), so the owner can be offered it. */
+  | { type: "service-needed"; slug: string }
 )
 
 type MessageEventLike = { origin: string; source: unknown; data: unknown }
@@ -63,6 +65,8 @@ const THEME_NAME = /^--[a-z0-9-]+$/
 const HEX_COLOR = /^#[0-9a-f]{3,8}$/i
 const FUNCTION_COLOR = /^(rgb|rgba|hsl|hsla|oklch|oklab)\([0-9.% /,+-]*\)$/i
 const PLAIN_HOSTNAME = /^[a-z0-9.-]+$/
+// The same as the generated lib/api.ts's, which can't import this file.
+const SERVICE_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -200,7 +204,9 @@ export function readWorkspaceMessage(data: unknown): WorkspaceMessage | null {
  * well formed: anything in the frame can post it, so it's a claim, not a fact. A source is a stamp's shape under
  * app/ or components/, a version 8 lowercase hex digits, a rect finite and within ±100000 with no negative size, a
  * path same-origin (one leading `/`, no `\`, no control character, at most 500 characters), instances a
- * non-negative integer and a label at most 200 characters.
+ * non-negative integer, a label at most 200 characters and a service slug lowercase letters, digits and dashes,
+ * starting with a letter or digit, at most 64 characters. Whether the slug is one of the project's is the workspace's
+ * to check.
  */
 export function readInspectorMessage(data: unknown): InspectorMessage | null {
   if (!isRecord(data) || data.channel !== INSPECTOR_CHANNEL) return null
@@ -227,6 +233,10 @@ export function readInspectorMessage(data: unknown): InspectorMessage | null {
     }
     case "edit-escape":
       return { channel, type: "edit-escape" }
+    case "service-needed":
+      return typeof data.slug === "string" && SERVICE_SLUG.test(data.slug)
+        ? { channel, type: "service-needed", slug: data.slug }
+        : null
     default:
       return null
   }

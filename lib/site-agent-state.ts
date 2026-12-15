@@ -4,6 +4,7 @@ import { activityOf, type Activity, type AgentEvent, type ChatMessage, type Proj
 import type { BackendStatus } from "@/lib/backend-protocol"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
+import type { ServiceSummary } from "@/lib/services/protocol"
 import { isSitePlan, type ProjectPage, type SiteChatMessage, type SitePlan, type SiteWritingFile } from "@/lib/site-protocol"
 
 export type SiteAgentState = {
@@ -13,6 +14,10 @@ export type SiteAgentState = {
   pages: ProjectPage[]
   /** The site's server functions and helpers, as a build reports them. */
   serverRoutes: ProjectServerRoute[]
+  /** The services the site uses. Empty for someone the project was shared with. */
+  services: ServiceSummary[]
+  /** The services the agent asked for, in order, each until its dialog has opened. */
+  serviceRequests: string[]
   /** The project's name, which the planner may give it. */
   title: string
   backend: BackendStatus
@@ -49,6 +54,8 @@ export type SiteAgentAction =
   | { type: "end" }
   | ({ type: "backend-changed" } & BackendChange)
   | { type: "backend-request-handled" }
+  | { type: "service-changed"; slug: string; summary: ServiceSummary | null }
+  | { type: "service-request-handled" }
 
 /** What linking or disconnecting the backend changed: its status, the plan, and the generated files rewritten for it. */
 export type BackendChange = { backend: BackendStatus; plan: SitePlan | null; files: SiteFile[] }
@@ -106,6 +113,19 @@ export function siteAgentReducer(state: SiteAgentState, action: SiteAgentAction)
       return { ...withFiles(state, action.files, []), backend: action.backend, plan: action.plan }
     case "backend-request-handled":
       return { ...state, backendRequest: null }
+    // As useProjectAgent's: what the services dialog saved, or null for a service it took out of the site.
+    case "service-changed": {
+      const { summary, slug } = action
+      if (!summary) return { ...state, services: state.services.filter((s) => s.slug !== slug) }
+      return {
+        ...state,
+        services: state.services.some((s) => s.slug === slug)
+          ? state.services.map((s) => (s.slug === slug ? summary : s))
+          : [...state.services, summary],
+      }
+    }
+    case "service-request-handled":
+      return { ...state, serviceRequests: state.serviceRequests.slice(1) }
   }
 }
 
@@ -208,6 +228,10 @@ function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
       return { ...state, backend: event.backend }
     case "backend-request":
       return { ...state, backendRequest: event.reason }
+    case "services":
+      return { ...state, services: event.services }
+    case "service-request":
+      return state.serviceRequests.includes(event.slug) ? state : { ...state, serviceRequests: [...state.serviceRequests, event.slug] }
     case "pages":
       return { ...state, pages: event.pages }
     case "page":

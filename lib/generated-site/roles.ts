@@ -7,7 +7,12 @@ export function isSiteServerFile(path: string): boolean {
   return path.startsWith("app/api/") || path.startsWith("server/")
 }
 
-/** Owners see every file; anyone the project was shared with sees all but the server code. */
+/** What only the owner sees: the server code, and lib/env.ts, which names what the server reads from its environment. */
+function isOwnerOnlyFile(path: string): boolean {
+  return isSiteServerFile(path) || path === "lib/env.ts"
+}
+
+/** Owners see every file; anyone the project was shared with sees all but the server code and lib/env.ts. */
 export function siteFilesForRole<T extends { path: string }>(files: T[], role: ProjectRole): T[] {
-  return role === "owner" ? files : files.filter((file) => !isSiteServerFile(file.path))
+  return role === "owner" ? files : files.filter((file) => !isOwnerOnlyFile(file.path))
 }

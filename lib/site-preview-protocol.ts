@@ -78,6 +78,29 @@ export function withPreviewPath(url: string, path: string): string {
   return parsed.toString()
 }
 
+/**
+ * After a change that stops the VM once its answer is sent, such as a service's credentials: how long the workspace
+ * keeps asking for the new one, and how often, while the old VM still answers.
+ */
+export const RESTART_WATCH_MS = 20_000
+export const RESTART_POLL_MS = 2000
+
+/** A running preview's origin, which is its VM's; null when its address can't be read. */
+export function previewOriginOf(url: string): string | null {
+  try {
+    const { origin } = new URL(url)
+    return origin === "null" ? null : origin
+  } catch {
+    return null
+  }
+}
+
+/** Whether an answer still comes from the VM a restart is waited for to replace: running at that origin, inside the watch. */
+export function stillBeforeRestart(watch: { origin: string; until: number } | null, next: SitePreviewStatus, now: number): boolean {
+  if (!watch || now >= watch.until || next.state !== "running") return false
+  return previewOriginOf(next.url) === watch.origin
+}
+
 /** Under the preview cookie's lifetime, so an open frame gets a fresh one before it runs out. */
 export const frameTokenMaxAgeMs = 50 * 60_000
 

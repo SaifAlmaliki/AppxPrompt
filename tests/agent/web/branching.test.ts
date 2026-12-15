@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { messageWithElement, type AgentEvent } from "@/lib/agent-protocol"
+import { messageWithElement, messageWithFailure, type AgentEvent } from "@/lib/agent-protocol"
 import type { SitePlan } from "@/lib/site-protocol"
 
 const s = vi.hoisted(() => ({
@@ -220,7 +220,7 @@ describe("agent route", () => {
     expect(runWebPlannerTurn).not.toHaveBeenCalled()
   })
 
-  it("stores a web message with the element picked in the preview, as mobile does, and still drops a failure", async () => {
+  it("stores a web message with the element picked in the preview, as mobile does, and never a failure beside it", async () => {
     const element = { file: "app/(marketing)/page.tsx", line: 12, label: "Heading", screen: "Home", snippet: '<h1 className="text-5xl">Hi</h1>' }
     s.rows.projects = [webProject()]
     const failure = { path: "/api/x", status: 500, diagnostic: { ms: 1, fetches: [] } }
@@ -230,6 +230,43 @@ describe("agent route", () => {
     expect(stored.content).toMatch(/^<selected-element file="app\/\(marketing\)\/page\.tsx" line="12" label="Heading" screen="Home">\n/)
     expect(stored.content).not.toContain("server-failure")
     expect(runWebPlannerTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it("stores a web Fix it message with its failure block, as mobile does", async () => {
+    s.rows.projects = [webProject({ status: "ready" })]
+    const failure = { path: "/api/book", status: 500, diagnostic: { ms: 12, fetches: [{ host: "api.openai.com", status: 502, ms: 9 }], thrown: { name: "TypeError", message: "bad input" } } }
+    await (await agent({ action: "message", content: "Fix /api/book", failure })).text()
+    const [stored] = inserts("messages") as { content: string }[]
+    expect(stored.content).toBe(messageWithFailure("Fix /api/book", failure))
+    expect(stored.content).toMatch(/^<server-failure path="\/api\/book" status="500">\n\{.*\}\n<\/server-failure>\n\nFix \/api\/book$/)
+    expect(runWebPlannerTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it("stores a live site's failure, which kept no thrown message, as a clean block", async () => {
+    s.rows.projects = [webProject({ status: "ready" })]
+    const failure = { path: "/api/book", status: 500, diagnostic: { ms: 3, fetches: [], thrown: { name: "TypeError", message: "" } } }
+    await (await agent({ action: "message", content: "Fix /api/book", failure })).text()
+    const [stored] = inserts("messages") as { content: string }[]
+    expect(stored.content).toBe(
+      '<server-failure path="/api/book" status="500">\n{"ms":3,"fetches":[],"thrown":{"name":"TypeError","message":""}}\n</server-failure>\n\nFix /api/book'
+    )
+    expect(stored.content).not.toMatch(/undefined|null/)
+  })
+
+  it("checks a web failure as mobile does, storing the text alone when it's malformed", async () => {
+    s.rows.projects = [webProject({ status: "ready" })]
+    await (await agent({ action: "message", content: "Fix it", failure: { path: "/api/book", status: 42, diagnostic: { ms: 1, fetches: [] } } })).text()
+    await (await agent({ action: "message", content: "Fix it", failure: { path: "/api/book", status: 500 } })).text()
+    await (await agent({ action: "message", content: "Fix it" })).text()
+    expect((inserts("messages") as { content: string }[]).map((row) => row.content)).toEqual(["Fix it", "Fix it", "Fix it"])
+  })
+
+  it("stores a mobile Fix it message with its failure block, as before", async () => {
+    s.rows.projects = [mobileProject({ status: "ready" })]
+    const failure = { path: "api/book+api.ts", status: 500, diagnostic: { ms: 1, fetches: [] } }
+    await (await agent({ action: "message", content: "Fix it", failure })).text()
+    const [stored] = inserts("messages") as { content: string }[]
+    expect(stored.content).toBe(messageWithFailure("Fix it", failure))
   })
 
   it("stores a mobile message with its element exactly as before", async () => {

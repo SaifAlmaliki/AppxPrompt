@@ -88,7 +88,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
       if (cause instanceof PlanLimitError) return planLimitResponse(cause)
       throw cause
     }
-    // Both workspaces attach the element picked in their preview. Reporting a failed server call is a mobile feature.
+    // Both workspaces attach the element picked in their preview, or a failed server call from Activity's Fix it,
+    // checked the same way for both.
     const element = readElementContext(body.element)
     // From what the person wrote, before the element's code is added, which is Latin text of its own.
     const chatLanguage = detectChatLanguage(content, chatLocale(project))
@@ -96,7 +97,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
       await db.update(projects).set({ chatLanguage }).where(eq(projects.id, project.id))
       project = { ...project, chatLanguage }
     }
-    await db.insert(messages).values({ projectId: project.id, role: "user", content: storedUserMessage(content, element, web ? null : body.failure) })
+    await db.insert(messages).values({ projectId: project.id, role: "user", content: storedUserMessage(content, element, body.failure) })
     return streamRun(startRun(project.id, (run) => respond(run, project, user, t), t("agentRunFailed")), request)
   }
 

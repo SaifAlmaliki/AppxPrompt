@@ -52,10 +52,13 @@ export function SitePreview({
   editor,
   themeFrames,
   syncing,
+  onServiceNeeded,
 }: {
   preview: ReturnType<typeof useSitePreview>
   title: string
   path: string
+  /** A route in the frame says a service isn't connected. Heard only from the owner's own frame. */
+  onServiceNeeded?: (slug: string) => void
   /** The owner's editor. A viewer has none, so nothing is ever posted to the frame for them. */
   editor?: SiteInlineEditor
   /** The owner's instant theme, which the frame is put on. */
@@ -103,6 +106,7 @@ export function SitePreview({
     onSelected: owner?.handleSelected,
     onMoved: owner?.handleMoved,
     onEscape: owner?.exit,
+    onServiceNeeded: owner ? onServiceNeeded : undefined,
   })
   useSiteThemeFrame(owner ? themeFrames : null, frameRef, owner ? url : null)
   const editing = Boolean(owner?.editing)
@@ -132,7 +136,7 @@ export function SitePreview({
   return (
     <section aria-label={t("previewLabel")} className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/60 bg-white shadow-[0_32px_64px_-24px_rgba(76,29,149,0.25)]">
       <div className="relative flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-2">
-        <ChromeAction label={t("reload")} onClick={reload} disabled={!status || status.state === "starting"}>
+        <ChromeAction label={t("reload")} onClick={() => reload()} disabled={!status || status.state === "starting"}>
           <RotateCwIcon />
         </ChromeAction>
         <p className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-full bg-muted/70 px-3 text-xs">

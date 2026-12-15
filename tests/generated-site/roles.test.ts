@@ -40,9 +40,22 @@ describe("siteFilesForRole", () => {
     expect(siteFilesForRole([f("server/http.ts")], "owner")).toHaveLength(1)
   })
 
+  it("gives a viewer no route, helper or env code, the agent's or generated, and the owner all of it", () => {
+    const files = [
+      f("app/api/book/route.ts"),
+      f("server/bookings/notify.ts"),
+      f("server/http.ts"),
+      f("lib/env.ts"),
+      f("app/(marketing)/page.tsx"),
+      f("lib/api.ts"),
+    ]
+    expect(siteFilesForRole(files, "viewer").map((x) => x.path)).toEqual(["app/(marketing)/page.tsx", "lib/api.ts"])
+    expect(siteFilesForRole(files, "owner")).toEqual(files)
+  })
+
   it("drops every generated server path for a viewer", () => {
     const files = [...generatedSiteFiles(SITE_PLAN_FIXTURE), ...sampleSiteFiles("Clinic"), f("app/api/availability/route.ts")]
-    const server = files.filter((file) => file.path.startsWith("server/") || file.path.startsWith("app/api/"))
+    const server = files.filter((file) => file.path.startsWith("server/") || file.path.startsWith("app/api/") || file.path === "lib/env.ts")
     expect(server.map((file) => file.path)).toContain("server/http.ts")
     const viewer = siteFilesForRole(files, "viewer")
     expect(viewer.some((file) => server.includes(file))).toBe(false)

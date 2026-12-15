@@ -17,6 +17,8 @@ const initial: SiteAgentState = {
   plan: null,
   pages: [],
   serverRoutes: [],
+  services: [],
+  serviceRequests: [],
   title: "New website",
   backend: DISCONNECTED,
   backendRequest: null,

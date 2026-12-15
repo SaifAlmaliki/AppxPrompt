@@ -10,18 +10,23 @@ import { useSiteInlineEditor } from "@/hooks/use-site-inline-editor"
 import { useSitePreview } from "@/hooks/use-site-preview"
 import { useSitePublish } from "@/hooks/use-site-publish"
 import { useSiteTheme } from "@/hooks/use-site-theme"
+import type { ProjectServerRoute, ServerFailureContext } from "@/lib/agent-protocol"
 import { useAuth } from "@/lib/auth-client"
 import type { BackendConnectResult, BackendStatus } from "@/lib/backend-protocol"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
+import type { ServiceConnectResult, ServiceSummary } from "@/lib/services/protocol"
 import { selectCodeFile } from "@/lib/site-code-follow"
 import { framedPreviewUrl } from "@/lib/site-preview-protocol"
 import type { ProjectPage, SiteChatMessage, SitePlan } from "@/lib/site-protocol"
+import { serviceNeededGate } from "@/lib/site-service-needed"
 import { cn } from "@/lib/utils"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ActivityPanel } from "@/components/workspace/activity-panel"
 import { BackendDialog } from "@/components/workspace/backend-dialog"
+import { ServiceDialog } from "@/components/workspace/service-dialog"
+import { ServicesButton } from "@/components/workspace/services-button"
 import { OpenAdminButton } from "@/components/workspace/site/open-admin-button"
 import { SiteCanvas } from "@/components/workspace/site/site-canvas"
 import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
@@ -64,12 +69,24 @@ export function SiteWorkspace({
   readOnly,
   backend,
   backendConnectResult,
+  serverRoutes,
+  services,
+  integrations,
+  serviceConnect,
 }: {
   project: { id: string; title: string; status: ProjectStatus; plan: SitePlan | null }
   credits: number
   backend: BackendStatus
   /** How the browser's trip to CloudHike went, when it has just come back. */
   backendConnectResult: BackendConnectResult | null
+  /** The site's server functions and helpers. Empty for someone the project was shared with. Their code is in `files`. */
+  serverRoutes: ProjectServerRoute[]
+  /** The services the site uses. Empty for someone the project was shared with. */
+  services: ServiceSummary[]
+  /** Whether integrations are on for this server. */
+  integrations: boolean
+  /** How the browser's trip to a service's sign-in went, when it has just come back. */
+  serviceConnect: { slug: string; result: ServiceConnectResult } | null
   /** Whether ImageKit is set up, so an image can be made with the AI or uploaded rather than only given an address. */
   imageTools: boolean
   /** The hosts the site can show images from (lib/site-hosts.json's `images`), so an address typed in is checked. */
@@ -85,7 +102,7 @@ export function SiteWorkspace({
   const tSite = useTranslations("workspace.site")
   const agent = useSiteAgent(
     project.id,
-    { messages, status: project.status, plan: project.plan, pages, title: project.title, files, backend },
+    { messages, status: project.status, plan: project.plan, pages, title: project.title, files, backend, serverRoutes, services },
     readOnly
   )
   // The only call: the preview tab, the canvas and the build share one status and one VM.
@@ -128,6 +145,50 @@ export function SiteWorkspace({
     clearBackendRequest()
   }, [backendRequest, readOnly, clearBackendRequest])
 
+  // Services & keys, as the mobile workspace has them. Pasted keys live here only while the dialog is open, and go
+  // when it closes.
+  const [serviceDialog, setServiceDialog] = React.useState<{ slug: string | null; pastedKeys: string[] } | null>(
+    serviceConnect && !readOnly ? { slug: serviceConnect.slug, pastedKeys: [] } : null
+  )
+  const [serviceNotice, setServiceNotice] = React.useState(serviceConnect)
+  const openService = React.useCallback((slug: string) => {
+    setServiceDialog((current) => ({ slug, pastedKeys: current?.pastedKeys ?? [] }))
+  }, [])
+  const keysRemoved = React.useCallback((keys: string[]) => {
+    setServiceDialog((current) => ({
+      slug: current?.slug ?? null,
+      pastedKeys: [...(current?.pastedKeys ?? []), ...keys.filter((key) => !current?.pastedKeys.includes(key))],
+    }))
+  }, [])
+
+  // Coming back from a service's sign-in shouldn't reopen the dialog on every reload.
+  React.useEffect(() => {
+    if (serviceConnect) window.history.replaceState(null, "", window.location.pathname)
+  }, [serviceConnect])
+
+  // The agent asked for services: open one dialog at a time, the next when this one closes.
+  const { serviceRequests, clearServiceRequest } = agent
+  const serviceDialogOpen = serviceDialog !== null
+  const openSlug = serviceDialog?.slug ?? null
+  React.useEffect(() => {
+    if (serviceRequests.length === 0) return
+    if (readOnly) return clearServiceRequest()
+    // Asked again for the one already open: it doesn't need to open a second time after it closes.
+    if (serviceDialogOpen) return openSlug === serviceRequests[0] ? clearServiceRequest() : undefined
+    openService(serviceRequests[0])
+    clearServiceRequest()
+  }, [serviceRequests, serviceDialogOpen, openSlug, readOnly, openService, clearServiceRequest])
+
+  // A route in the preview says a service isn't connected: open its dialog, for one of the site's services only, and
+  // not again for the same one within a few seconds, as the frame runs the site's own code.
+  const [gate] = React.useState(() => serviceNeededGate())
+  const onServiceNeeded = React.useCallback(
+    (slug: string) => {
+      if (gate(slug, { owner: !readOnly, services: agent.services, now: Date.now() })) openService(slug)
+    },
+    [gate, readOnly, agent.services, openService]
+  )
+
   /**
    * A built site gets its backend now. One still being built gets it when the build finishes: CloudHike's callback
    * links it even while it builds, and the build's end sets a linked backend up. The dialog's link can't happen then,
@@ -158,6 +219,15 @@ export function SiteWorkspace({
   )
   const [mobileView, setMobileView] = React.useState<MobileView>("chat")
 
+  // Activity's Fix it, as mobile's: on a phone the chat is another view, so open it to show the agent taking the message.
+  const fixServerFailure = React.useCallback(
+    (content: string, failure: ServerFailureContext) => {
+      if (!isDesktop) setMobileView("chat")
+      void send({ action: "message", content, failure })
+    },
+    [isDesktop, send]
+  )
+
   const openPage = React.useCallback(
     (page: Pick<ProjectPage, "path">) => {
       setPath(page.path)
@@ -182,6 +252,8 @@ export function SiteWorkspace({
   const openBackend = React.useCallback(() => setBackendDialogOpen(true), [])
   const hasOwnerPage = Boolean(agent.plan?.pages.some((page) => page.access === "owner"))
   const [publishDialogOpen, setPublishDialogOpen] = React.useState(false)
+  // As mobile's header: Services & keys once integrations are on, or the site already uses a service.
+  const showServices = integrations || agent.services.length > 0
   const header = (
     <SiteWorkspaceHeader
       projectId={project.id}
@@ -194,6 +266,10 @@ export function SiteWorkspace({
           ? {}
           : {
               backend: <BackendButton backend={agent.backend} onClick={openBackend} />,
+              // A website's server key can't be reset here (the server-key route is mobile's), so there's no reset item.
+              services: showServices ? (
+                <ServicesButton projectId={project.id} services={agent.services} hasServer={false} onOpen={openService} />
+              ) : null,
               publish: <SitePublishButton active={sitePublish.active} onClick={() => setPublishDialogOpen(true)} />,
             }
       }
@@ -240,8 +316,36 @@ export function SiteWorkspace({
       }}
     />
   )
+  const serviceDialogElement = !readOnly && (
+    <ServiceDialog
+      projectId={project.id}
+      open={serviceDialog !== null}
+      onOpenChange={(open) => {
+        if (open) return
+        setServiceDialog(null)
+        setServiceNotice(null)
+      }}
+      service={agent.services.find((service) => service.slug === serviceDialog?.slug) ?? null}
+      pastedKeys={serviceDialog?.pastedKeys ?? []}
+      services={agent.services}
+      connectResult={serviceNotice && serviceNotice.slug === serviceDialog?.slug ? serviceNotice.result : null}
+      onChanged={(slug, summary) => {
+        agent.serviceChanged(slug, summary)
+        preview.reload({ restarting: true })
+      }}
+    />
+  )
   const chat = (
-    <SiteChatPanel agent={agent} editor={editor} readOnly={readOnly} onOpenPage={openPage} onOpenFile={openFile} onOpenBackend={openBackend} />
+    <SiteChatPanel
+      agent={agent}
+      editor={editor}
+      readOnly={readOnly}
+      onOpenPage={openPage}
+      onOpenFile={openFile}
+      onOpenBackend={openBackend}
+      onKeysRemoved={keysRemoved}
+      onOpenService={openService}
+    />
   )
   const syncing = agent.status === "building"
   // The status is null on the server, so `window` is only read in the browser. A viewer has none, and nor does a
@@ -312,7 +416,15 @@ export function SiteWorkspace({
           </div>
         ) : (
           <>
-            <SitePreview preview={preview} title={agent.title} path={path} editor={editor} themeFrames={theme.frames} syncing={syncing} />
+            <SitePreview
+              preview={preview}
+              title={agent.title}
+              path={path}
+              editor={editor}
+              themeFrames={theme.frames}
+              syncing={syncing}
+              onServiceNeeded={onServiceNeeded}
+            />
             {editor.editing && (
               <SiteElementEditor editor={editor} plan={agent.plan} onStartPreview={preview.retry} onReloadPreview={preview.reload} />
             )}
@@ -324,7 +436,7 @@ export function SiteWorkspace({
       </TabsContent>
       {!readOnly && (
         <TabsContent value="activity" className="min-h-0">
-          <ActivityPanel projectId={project.id} />
+          <ActivityPanel projectId={project.id} onFix={!readOnly && !agent.busy && agent.status === "ready" ? fixServerFailure : undefined} />
         </TabsContent>
       )}
     </Tabs>
@@ -335,6 +447,7 @@ export function SiteWorkspace({
       <>
         {header}
         {backendDialog}
+        {serviceDialogElement}
         {publishDialog}
         <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
           <ResizablePanel id="chat" defaultSize="24%" minSize={280} maxSize="40%">
@@ -357,6 +470,7 @@ export function SiteWorkspace({
     <>
       {header}
       {backendDialog}
+      {serviceDialogElement}
       {publishDialog}
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1">

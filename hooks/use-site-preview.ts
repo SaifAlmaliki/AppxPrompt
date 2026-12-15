@@ -6,8 +6,12 @@ import {
   nextPollDelay,
   pollsOnMount,
   pollsWhileHidden,
+  previewOriginOf,
+  RESTART_POLL_MS,
+  RESTART_WATCH_MS,
   retryPollDelay,
   shouldSwapFrame,
+  stillBeforeRestart,
   type SitePreviewStatus,
 } from "@/lib/site-preview-protocol"
 
@@ -22,14 +26,15 @@ const tabVisible = () => document.visibilityState === "visible"
  * The owner's website preview: starts it, follows it while it starts, and keeps it alive while the tab
  * is seen. A hidden tab asks nothing, except to follow a start already in flight. A running preview keeps
  * its frame address, so a fresh token never reloads the page under the person, until that address is old
- * enough that its cookie would run out; then the next one replaces it. Turned off, it asks nothing at all.
+ * enough that its cookie would run out, or a new VM answers; then the next one replaces it. Turned off, it asks
+ * nothing at all.
  */
 export function useSitePreview(
   projectId: string,
   enabled = true
-): { status: SitePreviewStatus | null; reload(): void; retry(): void } {
+): { status: SitePreviewStatus | null; reload(options?: { restarting?: boolean }): void; retry(): void } {
   const [status, setStatus] = React.useState<SitePreviewStatus | null>(null)
-  const pollNow = React.useRef<(options?: { retry?: boolean }) => void>(() => {})
+  const pollNow = React.useRef<(options?: { retry?: boolean; restarting?: boolean }) => void>(() => {})
   const forceSwap = React.useRef(false)
 
   React.useEffect(() => {
@@ -41,6 +46,8 @@ export function useSitePreview(
     let lastAsked = 0
     let last: SitePreviewStatus | null = null
     let frame: { url: string; since: number } | null = null
+    // The VM the server stops after a change's answer, until another answers or the watch is over.
+    let restart: { origin: string; until: number } | null = null
 
     function schedule(delay: number | null) {
       clearTimeout(timer)
@@ -55,7 +62,9 @@ export function useSitePreview(
         return
       }
       const now = Date.now()
-      if (!frame || forceSwap.current || shouldSwapFrame({ frameSince: frame.since, now })) {
+      // A new VM's address always replaces the old one's, even when no start was seen between them.
+      const newVm = frame !== null && previewOriginOf(frame.url) !== previewOriginOf(next.url)
+      if (!frame || forceSwap.current || newVm || shouldSwapFrame({ frameSince: frame.since, now })) {
         frame = { url: next.url, since: now }
         forceSwap.current = false
       }
@@ -98,7 +107,8 @@ export function useSitePreview(
       }
       failures = 0
       apply(next)
-      schedule(nextPollDelay(next, tabVisible()))
+      if (restart && !stillBeforeRestart(restart, next, Date.now())) restart = null
+      schedule(restart && tabVisible() ? RESTART_POLL_MS : nextPollDelay(next, tabVisible()))
     }
 
     function onVisibilityChange() {
@@ -115,7 +125,13 @@ export function useSitePreview(
       else schedule(MIN_VISIBLE_GAP_MS - since)
     }
 
-    pollNow.current = (options) => void poll(options)
+    pollNow.current = (options = {}) => {
+      if (options.restarting) {
+        const origin = last?.state === "running" ? previewOriginOf(last.url) : null
+        restart = origin ? { origin, until: Date.now() + RESTART_WATCH_MS } : null
+      }
+      void poll({ retry: options.retry })
+    }
     if (pollsOnMount(tabVisible())) void poll()
     document.addEventListener("visibilitychange", onVisibilityChange)
     return () => {
@@ -126,8 +142,16 @@ export function useSitePreview(
     }
   }, [projectId, enabled])
 
-  /** Asks again now, and lets the answer give the frame a fresh address. */
-  const reload = React.useCallback(() => {
+  /**
+   * Asks again now, and lets the answer give the frame a fresh address. `restarting`: the server stops the VM after
+   * the answer to a change, such as a service's credentials, so the VM still running isn't framed again, and it asks
+   * every few seconds until another answers (the usual start then follows), for up to RESTART_WATCH_MS.
+   */
+  const reload = React.useCallback((options: { restarting?: boolean } = {}) => {
+    if (options.restarting) {
+      pollNow.current({ restarting: true })
+      return
+    }
     forceSwap.current = true
     pollNow.current()
   }, [])

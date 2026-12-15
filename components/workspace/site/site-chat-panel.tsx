@@ -19,6 +19,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { BackendCard } from "@/components/workspace/backend-card"
 import { ActivityLine, AgentAvatar, MessageText, Reasoning, UserMessage } from "@/components/workspace/chat-panel"
 import type { PlanCardState } from "@/components/workspace/plan-card"
+import { ServiceCard } from "@/components/workspace/service-card"
 import { PagePlanCard } from "@/components/workspace/site/page-plan-card"
 import { SiteBuildProgress } from "@/components/workspace/site/site-build-progress"
 
@@ -35,6 +36,8 @@ export function SiteChatPanel({
   onOpenPage,
   onOpenFile,
   onOpenBackend,
+  onKeysRemoved,
+  onOpenService,
 }: {
   agent: SiteAgent
   /** Sends the composer's message, with the element picked in the preview when it's attached. */
@@ -44,6 +47,9 @@ export function SiteChatPanel({
   onOpenPage: (page: ProjectPage) => void
   onOpenFile: (path: string) => void
   onOpenBackend: () => void
+  /** Keys that were taken out of a message before it was sent, as mobile's chat hands them on. */
+  onKeysRemoved: (keys: string[]) => void
+  onOpenService: (slug: string) => void
 }) {
   const t = useTranslations("chat")
   const tSite = useTranslations("workspace.site")
@@ -105,8 +111,9 @@ export function SiteChatPanel({
     event?.preventDefault()
     const typed = draft.trim()
     if (!typed || inputLocked) return
-    // A pasted key never leaves the browser in a message.
-    const { text: content } = redactKeys(typed)
+    // A pasted key never leaves the browser in a message: the services dialog takes it instead.
+    const { text: content, keys } = redactKeys(typed)
+    if (keys.length > 0) onKeysRemoved(keys)
     following.current = true
     setDraft("")
     // Put the text back if the agent didn't take it.
@@ -195,6 +202,15 @@ export function SiteChatPanel({
               </div>
             </li>
           )}
+
+          {!readOnly &&
+            agent.services
+              .filter((service) => service.status !== "connected")
+              .map((service) => (
+                <li key={service.slug}>
+                  <ServiceCard service={service} onOpen={() => onOpenService(service.slug)} />
+                </li>
+              ))}
 
           {!readOnly && agent.plan?.backendNeeded && !isBackendConnected(agent.backend) && (
             <li>
