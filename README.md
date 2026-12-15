@@ -49,7 +49,7 @@ Six specialized agents share the work. Generated code runs in a sandboxed frame,
 | Auth, storage, and jobs | CloudHike |
 | Generated apps | Expo, React Native, `react-native-web` for the preview, Expo Snack for phones |
 | Images | ImageKit |
-| Publishing | Expo Application Services (EAS) for apps, and a separate Vercel team for websites |
+| Publishing | Expo Application Services (EAS) for apps, and Vercel (AppxPrompt's own team by default) for websites |
 | Payments | Stripe |
 
 ## Getting started
@@ -107,7 +107,8 @@ Open [http://localhost:3000](http://localhost:3000).
 | `SITE_PREVIEW_MAX_RUNNING` | Most website previews running at once across the platform. Defaults to 100 |
 | `SESSION_COOKIE_LEGACY_UNTIL` | Until when (an ISO date) production still accepts the old `appxprompt_session` cookie. See "Deploying host-only cookies" below |
 | `APP_EXTRA_ORIGINS` | Other https origins this site is also served from, comma-separated, e.g. `https://www.appxprompt.com`. State-changing API requests from any origin other than `NEXT_PUBLIC_APP_URL` and these get 403 |
-| `SITES_VERCEL_TEAM_ID`, `SITES_VERCEL_TOKEN`, `SITES_DOMAIN`, `SITES_HOLDING_PROJECT` | Publishing websites, on a separate Vercel team. See "Hosting customer websites" below |
+| `SITES_DOMAIN`, `SITES_HOLDING_PROJECT`, `APPXPROMPT_VERCEL_PROJECTS` | Publishing websites, on AppxPrompt's own Vercel team by default. See "Hosting customer websites" below |
+| `SITES_VERCEL_TEAM_ID`, `SITES_VERCEL_TOKEN` | Optional: a separate Vercel team for published websites. Each falls back to `VERCEL_TEAM_ID` / `VERCEL_TOKEN` |
 | `SITE_ADMIN_USERS` | User ids that may suspend and restore published websites, e.g. `12,40`. Empty means nobody |
 
 Publishing doesn't need a server-side Expo key, because each person connects their own Expo access token.
@@ -181,27 +182,35 @@ The same deploy adds an `Origin` check (`proxy.ts`, `lib/same-origin.ts`). A `PO
 
 ### Hosting customer websites
 
-Published websites live on their own Vercel team, one Vercel project per site, at `<name>.<SITES_DOMAIN>` (`appxprompt.com` by default). The team's token can't touch AppxPrompt's own project. Set it up once, in this order:
+Published websites get one Vercel project per site (`site-<project id>`), at `<name>.<SITES_DOMAIN>` (`appxprompt.com` by default). By default they live on AppxPrompt's own Vercel team and use `VERCEL_TOKEN` and `VERCEL_TEAM_ID`.
 
-1. Create a separate Vercel team, "AppxPrompt Sites", on Pro, and turn on spend management. Traffic and build costs on hosted sites are bounded by the team's spend limit, not per site.
-2. Create a token scoped to that team only (`SITES_VERCEL_TOKEN`), and copy the team's id (`SITES_VERCEL_TEAM_ID`). Never reuse `VERCEL_TOKEN` or `VERCEL_TEAM_ID`, which belong to AppxPrompt's own team.
-3. Confirm that `appxprompt.com` is on Vercel's nameservers in AppxPrompt's team, so the wildcard certificate's DNS challenge can be answered.
-4. Run `node --env-file=.env scripts/setup-sites-domain.mjs` (with `--dry-run` first, to see the calls it will make). It refuses to run when `SITES_VERCEL_TEAM_ID` is the same team as `VERCEL_TEAM_ID`. Every step is safe to repeat:
+**The shared team's tradeoff.** On the main team, the token that publishes customer sites can also reach AppxPrompt's own projects. The publishing client mitigates this: before any request, it refuses `VERCEL_PROJECT_ID` and every `APPXPROMPT_VERCEL_PROJECTS` entry, it creates or deletes only projects named `site-<uuid>` (or deletes by an unprotected `prj_` id), and it never adds or removes `appxprompt.com`, `www.appxprompt.com` or `*.appxprompt.com` (for whatever `SITES_DOMAIN` is). **Listing AppxPrompt's production project in `APPXPROMPT_VERCEL_PROJECTS` is strongly recommended.** The team's limits and billing are shared too: 40,000 file uploads a day and 6,000 deployments a day per team, shared with the previews and AppxPrompt's own deploys. Turn on spend management on the team, because traffic and build costs on hosted sites are bounded by the team's spend limit, not per site.
+
+**Optional: a separate team.** For an extra barrier, create a separate Vercel team on Pro with spend management on and a token scoped to that team only, and set `SITES_VERCEL_TEAM_ID` and `SITES_VERCEL_TOKEN`. Each falls back to its `VERCEL_*` value when empty. Then the publishing token can't reach AppxPrompt's projects at all, and the limits above are the sites team's own.
+
+Set it up once, in this order:
+
+1. Confirm that `appxprompt.com` is on this team (AppxPrompt's own Vercel team), on Vercel's nameservers. Then `*.appxprompt.com` attaches verified and its certificate can be issued. On a separate team, the script prints a TXT record to create in the domain's DNS first.
+2. Set `SITES_DOMAIN` (`appxprompt.com` by default).
+3. Set `APPXPROMPT_VERCEL_PROJECTS` to AppxPrompt's production project's id or name (comma-separated for more than one). `VERCEL_PROJECT_ID` is always protected as well.
+4. Run `node --env-file=.env scripts/setup-sites-domain.mjs` (with `--dry-run` first, to see the calls it will make). It reads the token and team as publishing does, and on AppxPrompt's own team prints "Using AppxPrompt's own Vercel team for customer sites". It never prints the token, and refuses to use `VERCEL_PROJECT_ID` or an `APPXPROMPT_VERCEL_PROJECTS` entry as its holding or scratch project. Every step is safe to repeat:
    - it creates the `appx-sites-holding` project and deploys the "This site is unavailable" page to it
-   - it adds `*.<SITES_DOMAIN>` to that project. When Vercel asks for a TXT record, it prints it and exits with code 2: create the record in the AppxPrompt team's DNS zone and run it again
+   - it adds `*.<SITES_DOMAIN>` to that project. When the domain is already on this team, it attaches verified. Otherwise Vercel asks for a TXT record, which the script prints before exiting with code 2: create the record in the domain's DNS zone and run it again
    - it checks that a site's own host attaches with no challenge of its own, on a scratch project it then deletes. If one needs its own verification, it stops with "Stop here and report it", because publishing assumes it doesn't
    - once all that's done, it prints `SITES_HOLDING_PROJECT=prj_…`
-
-   Then set all four: `SITES_VERCEL_TEAM_ID`, `SITES_VERCEL_TOKEN`, `SITES_DOMAIN` and `SITES_HOLDING_PROJECT`.
-5. Keep explicit DNS records for every reserved name AppxPrompt uses, such as `www`. An explicit record takes precedence over the wildcard.
+5. Set `SITES_HOLDING_PROJECT` to the id it printed.
 6. Set `SITE_ADMIN_USERS` to the ids of the people who may suspend sites.
 7. Cookie migration order (see "Deploying host-only cookies" above):
    - Deploy the host-only cookies and the Origin check first, with `SESSION_COOKIE_LEGACY_UNTIL` set to the deploy time + 7 days (a session's lifetime).
    - Website publishing stays unavailable until then. The code holds it off by itself, so the rest of Phase 6 can go out in the same deploy.
    - After that date, remove the variable.
-8. Add `appxprompt.com` to Google Search Console, so Safe Browsing reports about a customer site reach you early.
-9. Apply the migrations before deploying the code that reads them, in order: `drizzle/0024_*.sql`, `drizzle/0025_*.sql`, then `drizzle/0026_*.sql`. 0026 adds `site_publishes` (one row per website project, with the publish's `gate_step`), `released_site_names` (a renamed or deleted site's name, held for 90 days) and `site_publish_usage` (publishes per person per UTC day: Free 10, Pro 30). It only adds tables.
-10. Moving later is one setting: new publishes use the new `SITES_DOMAIN`, and the old wildcard should then answer with permanent redirects to the new addresses. Those redirects aren't built yet.
+
+Also:
+
+- Keep explicit DNS records for every reserved name AppxPrompt uses, such as `www`. An explicit record takes precedence over the wildcard.
+- Add `appxprompt.com` to Google Search Console, so Safe Browsing reports about a customer site reach you early.
+- Apply the migrations before deploying the code that reads them, in order: `drizzle/0024_*.sql`, `drizzle/0025_*.sql`, then `drizzle/0026_*.sql`. 0026 adds `site_publishes` (one row per website project, with the publish's `gate_step`), `released_site_names` (a renamed or deleted site's name, held for 90 days) and `site_publish_usage` (publishes per person per UTC day: Free 10, Pro 30). It only adds tables.
+- Moving later is one setting: new publishes use the new `SITES_DOMAIN`, and the old wildcard should then answer with permanent redirects to the new addresses. Those redirects aren't built yet.
 
 Publishing also needs:
 

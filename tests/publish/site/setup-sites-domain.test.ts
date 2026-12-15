@@ -23,6 +23,9 @@ import {
 
 const SCRIPT = resolve("scripts/setup-sites-domain.mjs")
 const ENV = { SITES_VERCEL_TOKEN: "sitesTokenX", SITES_VERCEL_TEAM_ID: "team_sitesX", VERCEL_TEAM_ID: "team_mainX", VERCEL_TOKEN: "mainTokenX" }
+/** AppxPrompt's own team only: the sites fall back to it. */
+const MAIN_ONLY = { VERCEL_TEAM_ID: "team_mainX", VERCEL_TOKEN: "mainTokenX" }
+const SHARED_NOTE = "Using AppxPrompt's own Vercel team for customer sites"
 
 type Sent = { method: string; url: URL; headers: Record<string, string>; body: unknown }
 type Domain = { name: string; verified: boolean; verification?: { type: string; domain: string; value: string; reason: string }[] }
@@ -144,23 +147,33 @@ describe("the holding page", () => {
 
 describe("readSetupEnv", () => {
   it("reads the sites team and defaults the domain", () => {
-    expect(readSetupEnv(ENV)).toEqual({ token: "sitesTokenX", teamId: "team_sitesX", domain: "appxprompt.com" })
+    expect(readSetupEnv(ENV)).toEqual({ token: "sitesTokenX", teamId: "team_sitesX", domain: "appxprompt.com", shared: false, protectedProjects: new Set() })
     expect(readSetupEnv({ ...ENV, SITES_DOMAIN: " Sites.Example.COM " }).domain).toBe("sites.example.com")
   })
 
-  it("refuses AppxPrompt's own team without printing either id", () => {
-    const run = () => readSetupEnv({ ...ENV, SITES_VERCEL_TEAM_ID: " team_mainX " })
-    expect(run).toThrow(/same team as VERCEL_TEAM_ID/)
-    try {
-      run()
-    } catch (error) {
-      expect(String((error as Error).message)).not.toContain("team_mainX")
+  it("falls back to the main token and team, as sitesConfig does, and says it's shared", () => {
+    expect(readSetupEnv(MAIN_ONLY)).toMatchObject({ token: "mainTokenX", teamId: "team_mainX", shared: true })
+    expect(readSetupEnv({ ...MAIN_ONLY, SITES_VERCEL_TOKEN: " ", SITES_VERCEL_TEAM_ID: "" })).toMatchObject({ token: "mainTokenX", teamId: "team_mainX", shared: true })
+    expect(readSetupEnv({ ...ENV, SITES_VERCEL_TEAM_ID: " team_mainX " })).toMatchObject({ token: "sitesTokenX", teamId: "team_mainX", shared: true })
+  })
+
+  it("protects VERCEL_PROJECT_ID and APPXPROMPT_VERCEL_PROJECTS", () => {
+    const env = { ...MAIN_ONLY, VERCEL_PROJECT_ID: "prj_previewX", APPXPROMPT_VERCEL_PROJECTS: " prj_prodX , AppxPrompt" }
+    expect(readSetupEnv(env).protectedProjects).toEqual(new Set(["prj_previewx", "prj_prodx", "appxprompt"]))
+  })
+
+  it("refuses to use AppxPrompt's own project as the holding or the scratch project, naming no value", () => {
+    for (const name of [HOLDING_PROJECT, CHECK_PROJECT]) {
+      const run = () => readSetupEnv({ ...MAIN_ONLY, APPXPROMPT_VERCEL_PROJECTS: `prj_prodX,${name}` })
+      expect(run).toThrow(/AppxPrompt's own projects/)
+      expect(() => readSetupEnv({ ...MAIN_ONLY, VERCEL_PROJECT_ID: name })).toThrow(/VERCEL_PROJECT_ID/)
     }
   })
 
   it("refuses a missing token or team, or a bad domain, naming only the variables", () => {
     expect(() => readSetupEnv({ SITES_VERCEL_TEAM_ID: "t" })).toThrow(/SITES_VERCEL_TOKEN/)
     expect(() => readSetupEnv({ SITES_VERCEL_TOKEN: "t" })).toThrow(/SITES_VERCEL_TEAM_ID/)
+    expect(() => readSetupEnv({ VERCEL_TEAM_ID: "t" })).toThrow(/VERCEL_TOKEN/)
     expect(() => readSetupEnv({ ...ENV, SITES_DOMAIN: "not a domain" })).toThrow(/SITES_DOMAIN/)
   })
 })
@@ -200,6 +213,45 @@ describe("setupSitesDomain", () => {
       expect(sent.headers.authorization).toBe("Bearer sitesTokenX")
       expect(JSON.stringify(sent)).not.toMatch(/mainTokenX|team_mainX/)
     }
+  })
+
+  it("says when the wildcard attached verified because the domain is on this team", async () => {
+    const lines: string[] = []
+    await setupSitesDomain({ env: ENV, fetchImpl: fakeVercel().fetchImpl, log: (line: string) => lines.push(line) })
+    expect(lines).toContain("  *.appxprompt.com attached verified: appxprompt.com is already on this team, so no TXT record is needed")
+    expect(lines).not.toContain(SHARED_NOTE)
+  })
+
+  it("runs on AppxPrompt's own team with the main token, saying so once without values", async () => {
+    const vercel = fakeVercel()
+    const lines: string[] = []
+    const id = await setupSitesDomain({ env: MAIN_ONLY, fetchImpl: vercel.fetchImpl, log: (line: string) => lines.push(line) })
+    expect(id).toBe(holding(vercel)?.id)
+    expect(lines.filter((line) => line === SHARED_NOTE)).toHaveLength(1)
+    expect(lines.join("\n")).not.toMatch(/mainTokenX|team_mainX/)
+    for (const sent of vercel.sent) {
+      expect(sent.url.searchParams.get("teamId")).toBe("team_mainX")
+      expect(sent.headers.authorization).toBe("Bearer mainTokenX")
+    }
+  })
+
+  it("stops before touching a holding project that is VERCEL_PROJECT_ID", async () => {
+    const vercel = fakeVercel()
+    vercel.projects.set("prj_previewX", { id: "prj_previewX", name: HOLDING_PROJECT, framework: "nextjs", domains: [] })
+    const error = await setupSitesDomain({ env: { ...MAIN_ONLY, VERCEL_PROJECT_ID: "prj_previewX" }, fetchImpl: vercel.fetchImpl, log: quiet }).catch((e: Error) => e)
+    expect(String((error as Error).message)).toMatch(/AppxPrompt's own projects/)
+    expect(String((error as Error).message)).not.toContain("prj_previewX")
+    expect(calls(vercel)).toEqual([`GET /v9/projects/${HOLDING_PROJECT}`])
+    expect(holding(vercel)?.domains).toEqual([])
+  })
+
+  it("stops before touching a scratch project that is AppxPrompt's own, and never deletes it", async () => {
+    const vercel = fakeVercel()
+    vercel.projects.set("prj_prodX", { id: "prj_prodX", name: CHECK_PROJECT, framework: "nextjs", domains: [] })
+    const run = setupSitesDomain({ env: { ...MAIN_ONLY, APPXPROMPT_VERCEL_PROJECTS: "prj_prodX" }, fetchImpl: vercel.fetchImpl, log: quiet })
+    await expect(run).rejects.toThrow(/AppxPrompt's own projects/)
+    expect(calls(vercel).filter((c) => c.startsWith("DELETE"))).toEqual([])
+    expect(vercel.projects.get("prj_prodX")?.domains).toEqual([])
   })
 
   it("changes nothing that's already done on a re-run", async () => {
@@ -250,17 +302,36 @@ describe("setupSitesDomain", () => {
 
 function runCli(args: string[], env: Record<string, string>) {
   const base = { ...process.env }
-  for (const name of ["SITES_VERCEL_TOKEN", "SITES_VERCEL_TEAM_ID", "SITES_DOMAIN", "VERCEL_TEAM_ID", "VERCEL_TOKEN", "VERCEL_PROJECT_ID"]) delete base[name]
+  for (const name of [
+    "SITES_VERCEL_TOKEN",
+    "SITES_VERCEL_TEAM_ID",
+    "SITES_DOMAIN",
+    "VERCEL_TEAM_ID",
+    "VERCEL_TOKEN",
+    "VERCEL_PROJECT_ID",
+    "APPXPROMPT_VERCEL_PROJECTS",
+  ]) {
+    delete base[name]
+  }
   const result = spawnSync(process.execPath, [SCRIPT, ...args], { env: { ...base, ...env }, encoding: "utf8", timeout: 60_000 })
   return { status: result.status, output: `${result.stdout}${result.stderr}` }
 }
 
 describe("scripts/setup-sites-domain.mjs", () => {
-  it("refuses AppxPrompt's own team before anything else", { timeout: 60_000 }, () => {
-    const { status, output } = runCli(["--dry-run"], { ...ENV, SITES_VERCEL_TEAM_ID: "team_mainX" })
+  it("dry-runs on AppxPrompt's own team with a note, printing no value", { timeout: 60_000 }, () => {
+    const { status, output } = runCli(["--dry-run"], { ...MAIN_ONLY, VERCEL_PROJECT_ID: "prj_previewX" })
+    expect(status).toBe(0)
+    expect(output).toContain(SHARED_NOTE)
+    expect(output).toContain("would send: POST /v11/projects")
+    expect(output).not.toMatch(/mainTokenX|team_mainX|prj_previewX/)
+  })
+
+  it("refuses VERCEL_PROJECT_ID as the holding project before sending anything", { timeout: 60_000 }, () => {
+    const { status, output } = runCli(["--dry-run"], { ...MAIN_ONLY, VERCEL_PROJECT_ID: HOLDING_PROJECT })
     expect(status).toBe(1)
-    expect(output).toContain("same team as VERCEL_TEAM_ID")
-    expect(output).not.toMatch(/team_mainX|sitesTokenX/)
+    expect(output).toMatch(/AppxPrompt's own projects/)
+    expect(output).not.toContain("would send")
+    expect(output).not.toMatch(/mainTokenX|team_mainX/)
   })
 
   it("prints a first run's calls in a dry run, without the token", { timeout: 60_000 }, () => {

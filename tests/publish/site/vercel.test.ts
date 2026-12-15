@@ -1,10 +1,18 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { SitesConfig } from "@/lib/publish/site/config"
-import { VercelError, VercelMissingFilesError, createVercelSites, fileRef } from "@/lib/publish/site/vercel"
+import { siteProjectName, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
+import { VercelError, VercelMissingFilesError, createVercelSites, fileRef, isSiteProjectName } from "@/lib/publish/site/vercel"
 
-const CONFIG: SitesConfig = { token: "sites_tok", teamId: "team_s", domain: "appxprompt.com", holdingProject: "prj_h" }
+const CONFIG: SitesConfig = {
+  token: "sites_tok",
+  teamId: "team_s",
+  domain: "appxprompt.com",
+  holdingProject: "prj_h",
+  shared: false,
+  protectedProjects: new Set(),
+}
+const SITE = "site-11111111-1111-4111-8111-111111111111"
 
 type Call = { method: string; url: string; path: string; headers: Record<string, string>; body: unknown; init: RequestInit }
 type Answer = { status: number; json?: unknown }
@@ -47,26 +55,26 @@ afterEach(() => {
 
 describe("ensureProject", () => {
   it("reuses an existing project", async () => {
-    const { impl, calls } = fakeFetch({ "GET /v9/projects/site-p1": { status: 200, json: { id: "prj_1", name: "site-p1" } } })
+    const { impl, calls } = fakeFetch({ "GET /v9/projects/site-11111111-1111-4111-8111-111111111111": { status: 200, json: { id: "prj_1", name: "site-11111111-1111-4111-8111-111111111111" } } })
     const sites = createVercelSites(CONFIG, impl)
-    await expect(sites.ensureProject("site-p1")).resolves.toEqual({ id: "prj_1" })
+    await expect(sites.ensureProject("site-11111111-1111-4111-8111-111111111111")).resolves.toEqual({ id: "prj_1" })
     expect(calls.map((c) => c.method)).toEqual(["GET"])
   })
 
   it("creates with Standard Protection and reads it back on 409", async () => {
     const { impl, calls } = fakeFetch({
-      "GET /v9/projects/site-p1": [notFound, { status: 200, json: { id: "prj_1" } }],
+      "GET /v9/projects/site-11111111-1111-4111-8111-111111111111": [notFound, { status: 200, json: { id: "prj_1" } }],
       "POST /v11/projects": { status: 409, json: { error: { code: "conflict", message: "Project already exists" } } },
     })
     const sites = createVercelSites(CONFIG, impl)
-    await expect(sites.ensureProject("site-p1")).resolves.toEqual({ id: "prj_1" })
+    await expect(sites.ensureProject("site-11111111-1111-4111-8111-111111111111")).resolves.toEqual({ id: "prj_1" })
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
-      "GET /v9/projects/site-p1",
+      "GET /v9/projects/site-11111111-1111-4111-8111-111111111111",
       "POST /v11/projects",
-      "GET /v9/projects/site-p1",
+      "GET /v9/projects/site-11111111-1111-4111-8111-111111111111",
     ])
     expect(calls[1].body).toEqual({
-      name: "site-p1",
+      name: "site-11111111-1111-4111-8111-111111111111",
       framework: "nextjs",
       ssoProtection: { deploymentType: "all_except_custom_domains" },
     })
@@ -74,16 +82,16 @@ describe("ensureProject", () => {
 
   it("returns the id of a project it creates", async () => {
     const { impl } = fakeFetch({
-      "GET /v9/projects/site-p1": notFound,
+      "GET /v9/projects/site-11111111-1111-4111-8111-111111111111": notFound,
       "POST /v11/projects": { status: 200, json: { id: "prj_new" } },
     })
-    await expect(createVercelSites(CONFIG, impl).ensureProject("site-p1")).resolves.toEqual({ id: "prj_new" })
+    await expect(createVercelSites(CONFIG, impl).ensureProject("site-11111111-1111-4111-8111-111111111111")).resolves.toEqual({ id: "prj_new" })
   })
 
-  it("encodes the name in the path", async () => {
-    const { impl, calls } = fakeFetch({ "GET /v9/projects/a%2Fb%3Fc": { status: 200, json: { id: "prj_1" } } })
-    await createVercelSites(CONFIG, impl).ensureProject("a/b?c")
-    expect(calls[0].url).toContain("/v9/projects/a%2Fb%3Fc?teamId=team_s")
+  it("sends the name in the path, with the team", async () => {
+    const { impl, calls } = fakeFetch({ [`GET /v9/projects/${SITE}`]: { status: 200, json: { id: "prj_1" } } })
+    await createVercelSites(CONFIG, impl).ensureProject(SITE)
+    expect(calls[0].url).toContain(`/v9/projects/${SITE}?teamId=team_s`)
   })
 })
 
@@ -144,7 +152,7 @@ describe("createDeployment", () => {
     const file = { file: "app/page.tsx", sha: "abc", size: 3 }
     const result = await createVercelSites(CONFIG, impl).createDeployment({
       projectId: "prj_1",
-      name: "site-p1",
+      name: "site-11111111-1111-4111-8111-111111111111",
       files: [file],
       meta: { appxAttempt: "att_1" },
     })
@@ -153,7 +161,7 @@ describe("createDeployment", () => {
     const body = calls[0].body as Record<string, unknown>
     expect(body.target).toBe("production")
     expect(body.project).toBe("prj_1")
-    expect(body.name).toBe("site-p1")
+    expect(body.name).toBe("site-11111111-1111-4111-8111-111111111111")
     expect((body.files as unknown[])[0]).toEqual(file)
     expect((body.meta as Record<string, string>).appxAttempt).toBe("att_1")
     expect(body.projectSettings).toEqual({ framework: "nextjs", nodeVersion: "24.x", installCommand: "npm ci" })
@@ -167,7 +175,7 @@ describe("createDeployment", () => {
       },
     })
     const error = await createVercelSites(CONFIG, impl)
-      .createDeployment({ projectId: "prj_1", name: "site-p1", files: [{ file: "a", sha: "abc", size: 1 }], meta: {} })
+      .createDeployment({ projectId: "prj_1", name: "site-11111111-1111-4111-8111-111111111111", files: [{ file: "a", sha: "abc", size: 1 }], meta: {} })
       .catch((e: unknown) => e)
     expect(error).toBeInstanceOf(VercelMissingFilesError)
     expect(error).toBeInstanceOf(VercelError)
@@ -177,7 +185,7 @@ describe("createDeployment", () => {
   it("keeps any other 400 a plain VercelError", async () => {
     const { impl } = fakeFetch({ "POST /v13/deployments": { status: 400, json: { error: { code: "bad_request", message: "nope" } } } })
     const error = await createVercelSites(CONFIG, impl)
-      .createDeployment({ projectId: "prj_1", name: "site-p1", files: [], meta: {} })
+      .createDeployment({ projectId: "prj_1", name: "site-11111111-1111-4111-8111-111111111111", files: [], meta: {} })
       .catch((e: unknown) => e)
     expect(error).toBeInstanceOf(VercelError)
     expect(error).not.toBeInstanceOf(VercelMissingFilesError)
@@ -325,18 +333,72 @@ describe("domains", () => {
   })
 
   it("deletes a project (204)", async () => {
-    const { impl } = fakeFetch({ "DELETE /v9/projects/site-p1": { status: 204 } })
-    await expect(createVercelSites(CONFIG, impl).deleteProject("site-p1")).resolves.toBeUndefined()
+    const { impl } = fakeFetch({ "DELETE /v9/projects/site-11111111-1111-4111-8111-111111111111": { status: 204 } })
+    await expect(createVercelSites(CONFIG, impl).deleteProject("site-11111111-1111-4111-8111-111111111111")).resolves.toBeUndefined()
   })
 })
 
 describe("every request", () => {
-  it("sends the sites token and team on every call", async () => {
+  const MAIN = { VERCEL_TOKEN: "mainTokenX", VERCEL_TEAM_ID: "mainTeamX", VERCEL_PROJECT_ID: "mainProjectX", SITES_HOLDING_PROJECT: "prj_h" }
+
+  async function everyCall(config: SitesConfig) {
+    const { impl, calls } = fakeFetch({
+      [`GET /v9/projects/${SITE}`]: { status: 200, json: { id: "prj_1" } },
+      "POST /v10/projects/prj_1/env": { status: 201, json: { failed: [] } },
+      "POST /v2/files": { status: 200 },
+      "POST /v13/deployments": { status: 200, json: { id: "dpl_1" } },
+      "GET /v13/deployments/dpl_1": { status: 200, json: { readyState: "READY" } },
+      "GET /v7/deployments": { status: 200, json: { deployments: [] } },
+      "GET /v3/deployments/dpl_1/events": { status: 200, json: [] },
+      "GET /v9/projects/prj_1/domains": { status: 200, json: { domains: [] } },
+      "POST /v10/projects/prj_1/domains": { status: 200, json: {} },
+      "DELETE /v9/projects/prj_1/domains/a.appxprompt.com": { status: 200, json: {} },
+      "DELETE /v9/projects/prj_1": { status: 204 },
+    })
+    const sites = createVercelSites(config, impl)
+    await sites.ensureProject(SITE)
+    await sites.upsertEnv("prj_1", [{ key: "K", value: "v", secret: false }])
+    await sites.uploadFile(Buffer.from("x"))
+    await sites.createDeployment({ projectId: "prj_1", name: SITE, files: [], meta: {} })
+    await sites.getDeployment("dpl_1")
+    await sites.findDeploymentByMeta("prj_1", "k", "v")
+    await sites.buildLogTail("dpl_1")
+    await sites.listDomains("prj_1")
+    await sites.addDomain("prj_1", "a.appxprompt.com")
+    await sites.removeDomain("prj_1", "a.appxprompt.com")
+    await sites.deleteProject("prj_1")
+    expect(calls).toHaveLength(11)
+    return calls
+  }
+
+  it("uses the sites token and team when SITES_* are set, never the main ones", async () => {
+    const config = sitesConfig({ ...MAIN, SITES_VERCEL_TOKEN: "sitesTokenX", SITES_VERCEL_TEAM_ID: "sitesTeamX" })!
+    for (const call of await everyCall(config)) {
+      expect(new URL(call.url).searchParams.get("teamId")).toBe("sitesTeamX")
+      expect(call.headers.authorization).toBe("Bearer sitesTokenX")
+      for (const main of ["mainTokenX", "mainTeamX", "mainProjectX"]) {
+        expect(call.url).not.toContain(main)
+        for (const value of Object.values(call.headers)) expect(value).not.toContain(main)
+      }
+    }
+  })
+
+  it("uses the main token and team when SITES_* aren't set", async () => {
+    const config = sitesConfig(MAIN)!
+    expect(config.shared).toBe(true)
+    for (const call of await everyCall(config)) {
+      expect(new URL(call.url).searchParams.get("teamId")).toBe("mainTeamX")
+      expect(call.headers.authorization).toBe("Bearer mainTokenX")
+      expect(call.url).not.toContain("mainProjectX")
+    }
+  })
+
+  it("sends the configured token and team on every call", async () => {
     vi.stubEnv("VERCEL_TOKEN", "mainTokenX")
     vi.stubEnv("VERCEL_TEAM_ID", "mainTeamX")
     vi.stubEnv("VERCEL_PROJECT_ID", "mainProjectX")
     const { impl, calls } = fakeFetch({
-      "GET /v9/projects/site-p1": { status: 200, json: { id: "prj_1" } },
+      "GET /v9/projects/site-11111111-1111-4111-8111-111111111111": { status: 200, json: { id: "prj_1" } },
       "POST /v10/projects/prj_1/env": { status: 201, json: { failed: [] } },
       "POST /v2/files": { status: 200 },
       "POST /v13/deployments": { status: 200, json: { id: "dpl_1" } },
@@ -349,10 +411,10 @@ describe("every request", () => {
       "DELETE /v9/projects/prj_1": { status: 204 },
     })
     const sites = createVercelSites(CONFIG, impl)
-    await sites.ensureProject("site-p1")
+    await sites.ensureProject("site-11111111-1111-4111-8111-111111111111")
     await sites.upsertEnv("prj_1", [{ key: "K", value: "v", secret: false }])
     await sites.uploadFile(Buffer.from("x"))
-    await sites.createDeployment({ projectId: "prj_1", name: "site-p1", files: [], meta: {} })
+    await sites.createDeployment({ projectId: "prj_1", name: "site-11111111-1111-4111-8111-111111111111", files: [], meta: {} })
     await sites.getDeployment("dpl_1")
     await sites.findDeploymentByMeta("prj_1", "k", "v")
     await sites.buildLogTail("dpl_1")
@@ -398,8 +460,8 @@ describe("every request", () => {
   })
 
   it("clips Vercel's message", async () => {
-    const { impl } = fakeFetch({ "GET /v9/projects/x": { status: 500, json: { error: { code: "internal", message: "y".repeat(2000) } } } })
-    const error = (await createVercelSites(CONFIG, impl).ensureProject("x").catch((e: unknown) => e)) as VercelError
+    const { impl } = fakeFetch({ [`GET /v9/projects/${SITE}`]: { status: 500, json: { error: { code: "internal", message: "y".repeat(2000) } } } })
+    const error = (await createVercelSites(CONFIG, impl).ensureProject(SITE).catch((e: unknown) => e)) as VercelError
     expect(error.status).toBe(500)
     expect(error.message.length).toBeLessThan(400)
   })
@@ -410,5 +472,105 @@ describe("every request", () => {
     expect(error).toBeInstanceOf(VercelError)
     expect(error.status).toBe(502)
     expect(error.code).toBeNull()
+  })
+})
+
+describe("AppxPrompt's own projects and addresses", () => {
+  const GUARDED: SitesConfig = { ...CONFIG, shared: true, protectedProjects: new Set(["prj_preview", "prj_prod", "appxprompt"]) }
+  const VARS = [{ key: "K", value: "v", secret: false }]
+
+  /** Runs `act` against a fetch that fails the test on any request, and answers the error it threw. */
+  async function refused(act: (sites: ReturnType<typeof createVercelSites>) => Promise<unknown>, config = GUARDED) {
+    const { impl, calls } = fakeFetch({})
+    const error = await act(createVercelSites(config, impl)).then(
+      () => null,
+      (e: unknown) => e,
+    )
+    expect(calls).toHaveLength(0)
+    expect(error).toBeInstanceOf(VercelError)
+    return error as VercelError
+  }
+
+  it.each([
+    ["upsertEnv", (s: ReturnType<typeof createVercelSites>) => s.upsertEnv("prj_preview", VARS)],
+    ["createDeployment's project", (s: ReturnType<typeof createVercelSites>) => s.createDeployment({ projectId: "prj_prod", name: SITE, files: [], meta: {} })],
+    ["createDeployment's name", (s: ReturnType<typeof createVercelSites>) => s.createDeployment({ projectId: "prj_1", name: "appxprompt", files: [], meta: {} })],
+    ["findDeploymentByMeta", (s: ReturnType<typeof createVercelSites>) => s.findDeploymentByMeta("prj_prod", "k", "v")],
+    ["listDomains", (s: ReturnType<typeof createVercelSites>) => s.listDomains("prj_preview")],
+    ["addDomain", (s: ReturnType<typeof createVercelSites>) => s.addDomain("prj_prod", "a.appxprompt.com")],
+    ["removeDomain", (s: ReturnType<typeof createVercelSites>) => s.removeDomain("prj_preview", "a.appxprompt.com")],
+    ["deleteProject by id", (s: ReturnType<typeof createVercelSites>) => s.deleteProject("prj_preview")],
+    ["deleteProject by name", (s: ReturnType<typeof createVercelSites>) => s.deleteProject("appxprompt")],
+    ["ensureProject", (s: ReturnType<typeof createVercelSites>) => s.ensureProject("appxprompt")],
+    ["a protected id in another case", (s: ReturnType<typeof createVercelSites>) => s.listDomains("PRJ_Prod")],
+  ])("refuses %s on a protected project before any request, naming no value", async (_label, act) => {
+    const error = await refused(act)
+    expect(error.code).toBe("protected_project")
+    expect([0, 403]).toContain(error.status)
+    for (const value of ["prj_preview", "prj_prod", "appxprompt", "PRJ_Prod", "sites_tok", "team_s"]) expect(error.message).not.toContain(value)
+  })
+
+  it("refuses a protected holding project too", async () => {
+    const config = { ...GUARDED, holdingProject: "prj_preview" }
+    const error = await refused((s) => s.addDomain(config.holdingProject, "shop.example.com"), config)
+    expect(error.code).toBe("protected_project")
+  })
+
+  it.each(["appxprompt", "my-site", "site-abc", "site-11111111-1111-4111-8111-11111111111", "SITE-11111111-1111-4111-8111-111111111111", "site-11111111-1111-4111-8111-11111111111g", `site-${"-".repeat(36)}`, "a/b?c", `${SITE}/x`, ""])(
+    "ensureProject only takes a site-<uuid> name (%j)",
+    async (name) => {
+      expect((await refused((s) => s.ensureProject(name))).code).toBe("protected_project")
+    },
+  )
+
+  it("takes exactly what siteProjectName makes from a project id", () => {
+    expect(isSiteProjectName(siteProjectName("11111111-1111-4111-8111-111111111111"))).toBe(true)
+    expect(isSiteProjectName(siteProjectName(randomUUID()))).toBe(true)
+    expect(isSiteProjectName(siteProjectName("abc123"))).toBe(false)
+  })
+
+  it("deleteProject takes a site-<uuid> name or an unprotected project id, nothing else", async () => {
+    for (const target of ["appx-sites-holding", "my-project", "site-abc", "prj_", "prj_a/b"]) {
+      expect((await refused((s) => s.deleteProject(target))).code).toBe("protected_project")
+    }
+    const { impl, calls } = fakeFetch({ [`DELETE /v9/projects/${SITE}`]: { status: 204 }, "DELETE /v9/projects/prj_other1": { status: 204 } })
+    const sites = createVercelSites(GUARDED, impl)
+    await sites.deleteProject(SITE)
+    await sites.deleteProject("prj_other1")
+    expect(calls).toHaveLength(2)
+  })
+
+  it("refuses a project Vercel answers with a protected id", async () => {
+    const { impl } = fakeFetch({ [`GET /v9/projects/${SITE}`]: { status: 200, json: { id: "prj_preview" } } })
+    const error = (await createVercelSites(GUARDED, impl).ensureProject(SITE).catch((e: unknown) => e)) as VercelError
+    expect(error).toBeInstanceOf(VercelError)
+    expect(error.code).toBe("protected_project")
+    expect(error.message).not.toContain("prj_preview")
+  })
+
+  it.each(["appxprompt.com", "www.appxprompt.com", "WWW.AppxPrompt.com", "appxprompt.com.", " www.appxprompt.com ", "*.appxprompt.com"])(
+    "never adds or removes AppxPrompt's own address (%j)",
+    async (domain) => {
+      for (const act of [(s: ReturnType<typeof createVercelSites>) => s.addDomain("prj_1", domain), (s: ReturnType<typeof createVercelSites>) => s.removeDomain("prj_1", domain)]) {
+        const error = await refused(act)
+        expect(error.code).toBe("protected_domain")
+        expect(error.message).not.toContain("appxprompt.com")
+      }
+    },
+  )
+
+  it("still moves a site's own host and a custom domain", async () => {
+    const { impl, calls } = fakeFetch({
+      "POST /v10/projects/prj_1/domains": { status: 200, json: {} },
+      "POST /v10/projects/prj_h/domains": { status: 200, json: {} },
+      "DELETE /v9/projects/prj_1/domains/a.appxprompt.com": { status: 200, json: {} },
+      "DELETE /v9/projects/prj_h/domains/shop.example.com": { status: 200, json: {} },
+    })
+    const sites = createVercelSites(GUARDED, impl)
+    await sites.addDomain("prj_1", "a.appxprompt.com")
+    await sites.addDomain("prj_h", "shop.example.com")
+    await sites.removeDomain("prj_1", "a.appxprompt.com")
+    await sites.removeDomain("prj_h", "shop.example.com")
+    expect(calls).toHaveLength(4)
   })
 })

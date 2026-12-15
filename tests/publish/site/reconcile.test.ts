@@ -6,7 +6,7 @@ import { VercelError } from "@/lib/publish/site/vercel"
 
 import { fakeVercel } from "./fakes"
 
-const CONFIG: SitesConfig = { token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_holding" }
+const CONFIG: SitesConfig = { token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_holding", shared: false, protectedProjects: new Set() }
 const ROW = { vercelProjectId: "prj_1", name: "physio-x7k2", customDomain: null }
 
 describe("reconcileSiteDomains", () => {

@@ -37,7 +37,7 @@ vi.mock("@/lib/services/store", () => ({
 }))
 
 const ID = SITE_PROJECT.id
-const CONFIG: SitesConfig = { token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_holding" }
+const CONFIG: SitesConfig = { token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_holding", shared: false, protectedProjects: new Set() }
 const START = Date.parse("2026-12-12T10:00:00.000Z")
 const OWNER_SECRET = "owner-live-secret-abc"
 const SERVER_KEY = "sk_server_123456"

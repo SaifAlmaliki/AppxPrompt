@@ -1,13 +1,15 @@
-// One-time setup of the sites team (the separate Vercel team that hosts published websites). Run
-// `node --env-file=.env scripts/setup-sites-domain.mjs` with SITES_VERCEL_TOKEN, SITES_VERCEL_TEAM_ID and SITES_DOMAIN
-// (default appxprompt.com) set. It never reads or uses the main VERCEL_TOKEN; VERCEL_TEAM_ID is only compared, so it
-// can't be pointed at AppxPrompt's own team by mistake. Every step is safe to repeat:
+// One-time setup of the sites team (the Vercel team that hosts published websites). Run
+// `node --env-file=.env scripts/setup-sites-domain.mjs`. Like sitesConfig, it uses SITES_VERCEL_TOKEN and
+// SITES_VERCEL_TEAM_ID, each falling back to VERCEL_TOKEN and VERCEL_TEAM_ID (AppxPrompt's own team, the default),
+// and SITES_DOMAIN (default appxprompt.com). It never uses VERCEL_PROJECT_ID or an APPXPROMPT_VERCEL_PROJECTS entry
+// as the holding or scratch project. Every step is safe to repeat:
 //   1. the holding project appx-sites-holding (framework null), which serves "This site is unavailable"
 //   2. the holding page deployed to production, unless the newest production deployment already is this page
-//   3. *.<SITES_DOMAIN> on the holding project; when Vercel asks for a TXT record, it prints it and stops
+//   3. *.<SITES_DOMAIN> on the holding project: verified at once when the domain is on this team, else it prints the
+//      TXT record Vercel asks for and stops
 //   4. a check subdomain added to a scratch project and removed again: does a site's host attach with no challenge?
 //   5. the SITES_HOLDING_PROJECT=... line to put in the env
-// `--dry-run` prints the calls a first run would make, and sends nothing.
+// `--dry-run` prints the calls a first run would make, and sends nothing. The token is never printed.
 
 import { createHash, randomBytes } from "node:crypto"
 import { pathToFileURL } from "node:url"
@@ -23,6 +25,7 @@ const DEPLOY_POLL_MS = 3_000
 const MESSAGE_MAX = 300
 /** Exit code when the operator has a DNS record to create before running again. */
 export const EXIT_NEEDS_DNS = 2
+export const SHARED_TEAM_NOTE = "Using AppxPrompt's own Vercel team for customer sites"
 
 export class SetupError extends Error {
   constructor(message, exitCode = 1) {
@@ -82,26 +85,42 @@ export function holdingDigest(files = holdingFiles()) {
   return hash.digest("hex")
 }
 
+/** The trimmed value, or undefined when it's unset or empty. */
+const setting = (value) => value?.trim() || undefined
+
+/** AppxPrompt's own projects, lowercased, as sitesConfig's protectedProjects reads them. */
+function protectedProjectsOf(env) {
+  const listed = [env.VERCEL_PROJECT_ID ?? "", ...(env.APPXPROMPT_VERCEL_PROJECTS ?? "").split(",")]
+  return new Set(listed.map((entry) => entry.trim().toLowerCase()).filter(Boolean))
+}
+
+const OWN_PROJECT_MESSAGE = "is one of AppxPrompt's own projects (VERCEL_PROJECT_ID or APPXPROMPT_VERCEL_PROJECTS). Nothing was changed on it. Check those settings and the team."
+
+/** Throws when `idOrName` is one of AppxPrompt's own projects. The message names the role, never the value. */
+function refuseOwnProject(protectedProjects, idOrName, role) {
+  if (protectedProjects.has(String(idOrName).trim().toLowerCase())) throw new SetupError(`The ${role} ${OWN_PROJECT_MESSAGE}`)
+}
+
 /**
- * The settings the script runs with. Refuses AppxPrompt's own team, comparing the two ids without printing either.
- * Error messages name variables, never their values.
+ * The settings the script runs with, read as sitesConfig reads them: SITES_* first, else the main VERCEL_* ones.
+ * `shared` is whether the team is AppxPrompt's own (VERCEL_TEAM_ID). Refuses a holding or scratch project name that
+ * is one of AppxPrompt's own projects. Error messages name variables, never their values.
  * @param {Record<string, string | undefined>} [env]
  */
 export function readSetupEnv(env = process.env) {
-  const token = env.SITES_VERCEL_TOKEN?.trim()
-  const teamId = env.SITES_VERCEL_TEAM_ID?.trim()
+  const token = setting(env.SITES_VERCEL_TOKEN) ?? setting(env.VERCEL_TOKEN)
+  const teamId = setting(env.SITES_VERCEL_TEAM_ID) ?? setting(env.VERCEL_TEAM_ID)
   if (!token || !teamId) {
-    throw new SetupError("Set SITES_VERCEL_TOKEN and SITES_VERCEL_TEAM_ID (e.g. node --env-file=.env scripts/setup-sites-domain.mjs).")
-  }
-  const mainTeam = env.VERCEL_TEAM_ID?.trim()
-  if (mainTeam && mainTeam === teamId) {
     throw new SetupError(
-      "SITES_VERCEL_TEAM_ID is the same team as VERCEL_TEAM_ID, AppxPrompt's own team. Published sites need the separate sites team and a token scoped to it.",
+      "Set VERCEL_TOKEN and VERCEL_TEAM_ID (AppxPrompt's own team), or SITES_VERCEL_TOKEN and SITES_VERCEL_TEAM_ID for a separate sites team (e.g. node --env-file=.env scripts/setup-sites-domain.mjs).",
     )
   }
   const domain = (env.SITES_DOMAIN?.trim() || DEFAULT_DOMAIN).toLowerCase()
   if (!DOMAIN_PATTERN.test(domain)) throw new SetupError("SITES_DOMAIN isn't a domain name (for example appxprompt.com).")
-  return { token, teamId, domain }
+  const protectedProjects = protectedProjectsOf(env)
+  refuseOwnProject(protectedProjects, HOLDING_PROJECT, `holding project ${HOLDING_PROJECT}`)
+  refuseOwnProject(protectedProjects, CHECK_PROJECT, `scratch project ${CHECK_PROJECT}`)
+  return { token, teamId, domain, shared: teamId === setting(env.VERCEL_TEAM_ID), protectedProjects }
 }
 
 /** The throwaway host step 4 attaches: what a published site's own host looks like. */
@@ -243,7 +262,7 @@ async function ensureWildcard(client, projectId, domain, log) {
   const wildcard = `*.${domain}`
   const attached = await attachDomain(client, projectId, wildcard)
   if (isRecord(attached) && attached.verified === true) {
-    log(`  ${wildcard} is on the holding project and verified`)
+    log(`  ${wildcard} attached verified: ${domain} is already on this team, so no TXT record is needed`)
     return
   }
   const verified = await client.call("POST", `/v9/projects/${segment(projectId)}/domains/${segment(wildcard)}/verify`, { allow: [400] })
@@ -254,16 +273,18 @@ async function ensureWildcard(client, projectId, domain, log) {
   const lines = txtRecordLines(isRecord(attached) ? attached.verification : undefined)
   throw new SetupError(
     lines.length > 0
-      ? `${wildcard} needs a TXT record before Vercel can use it. Create this record in the DNS zone of ${domain} (AppxPrompt's team), wait for it to resolve, then run this script again:\n${lines.join("\n")}`
-      : `${wildcard} isn't verified yet and Vercel gave no TXT record. Check ${domain}'s DNS in AppxPrompt's team (it must be on Vercel's nameservers), then run this script again.`,
+      ? `${wildcard} needs a TXT record before Vercel can use it: ${domain} isn't on this team yet. Create this record in ${domain}'s DNS zone, wait for it to resolve, then run this script again:\n${lines.join("\n")}`
+      : `${wildcard} isn't verified yet and Vercel gave no TXT record. Check that ${domain} is on this team, or on Vercel's nameservers, then run this script again.`,
     EXIT_NEEDS_DNS,
   )
 }
 
 /** Step 4: attaches a site-like host to a scratch project, reports whether it needed a challenge, and removes both. */
-async function checkSubdomainAttaches(client, domain, log) {
+async function checkSubdomainAttaches(client, domain, protectedProjects, log) {
   const host = checkHost(domain)
   const scratchId = await ensureProject(client, CHECK_PROJECT)
+  // Before the try, so AppxPrompt's own project is never given the host or deleted.
+  refuseOwnProject(protectedProjects, scratchId, `scratch project ${CHECK_PROJECT}`)
   let verified = false
   try {
     const attached = await attachDomain(client, scratchId, host)
@@ -282,18 +303,20 @@ async function checkSubdomainAttaches(client, domain, log) {
  * @param {{ env?: Record<string, string | undefined>, dryRun?: boolean, fetchImpl?: typeof fetch, log?: (line: string) => void }} [options]
  */
 export async function setupSitesDomain({ env = process.env, dryRun = false, fetchImpl = fetch, log = console.log } = {}) {
-  const { token, teamId, domain } = readSetupEnv(env)
+  const { token, teamId, domain, shared, protectedProjects } = readSetupEnv(env)
   const client = createClient({ token, teamId, dryRun, fetchImpl, log })
+  if (shared) log(SHARED_TEAM_NOTE)
   if (dryRun) log(`dry run for ${domain}: nothing is sent. It shows a first run, where nothing exists yet and every domain verifies.`)
 
   log(`1. the holding project ${HOLDING_PROJECT}`)
   const holdingId = await ensureProject(client, HOLDING_PROJECT)
+  refuseOwnProject(protectedProjects, holdingId, `holding project ${HOLDING_PROJECT}`)
   log("2. the holding page")
   await ensureHoldingDeployment(client, holdingId, log)
   log(`3. *.${domain} on the holding project`)
   await ensureWildcard(client, holdingId, domain, log)
   log("4. does a site's host attach without its own challenge?")
-  if (!(await checkSubdomainAttaches(client, domain, log))) {
+  if (!(await checkSubdomainAttaches(client, domain, protectedProjects, log))) {
     throw new SetupError(
       `A subdomain of ${domain} needed its own verification on another project. Stop here and report it: publishing assumes a site's host attaches with no challenge once *.${domain} is verified. SITES_HOLDING_PROJECT isn't printed, so publishing stays off.`,
     )
@@ -303,8 +326,8 @@ export async function setupSitesDomain({ env = process.env, dryRun = false, fetc
 
 async function main() {
   const dryRun = process.argv.slice(2).includes("--dry-run")
-  const token = process.env.SITES_VERCEL_TOKEN?.trim()
-  const redact = (text) => (token ? String(text).split(token).join("[redacted]") : String(text))
+  const secrets = [process.env.SITES_VERCEL_TOKEN, process.env.VERCEL_TOKEN].map(setting).filter(Boolean)
+  const redact = (text) => secrets.reduce((out, secret) => out.split(secret).join("[redacted]"), String(text))
   try {
     const holdingId = await setupSitesDomain({ dryRun })
     console.log(dryRun ? "5. a real run ends by printing SITES_HOLDING_PROJECT=<the holding project's id>" : `SITES_HOLDING_PROJECT=${holdingId}`)

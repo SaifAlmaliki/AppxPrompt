@@ -155,6 +155,7 @@ describe("GET /publish/site", () => {
 
   it("answers unavailable with no site, and looks nothing up, without the sites team", async () => {
     vi.stubEnv("SITES_VERCEL_TOKEN", "")
+    vi.stubEnv("VERCEL_TOKEN", "")
     const response = await get()
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ available: false, site: null })

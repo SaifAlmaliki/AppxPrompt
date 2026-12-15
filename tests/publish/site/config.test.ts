@@ -13,7 +13,14 @@ describe("sitesConfig", () => {
   it("defaults the domain to appxprompt.com", () => {
     expect(sitesConfig(BASE)!.domain).toBe("appxprompt.com")
     expect(sitesConfig({ ...BASE, SITES_DOMAIN: "" })!.domain).toBe("appxprompt.com")
-    expect(sitesConfig(BASE)).toEqual({ token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_h" })
+    expect(sitesConfig(BASE)).toEqual({
+      token: "t",
+      teamId: "team",
+      domain: "appxprompt.com",
+      holdingProject: "prj_h",
+      shared: false,
+      protectedProjects: new Set(),
+    })
   })
 
   it("is null unless the token, team and holding project are all set", () => {
@@ -23,6 +30,40 @@ describe("sitesConfig", () => {
     expect(sitesConfig({ ...BASE, SITES_HOLDING_PROJECT: " " })).toBeNull()
   })
 
+  it("falls back to the main Vercel token and team when the sites ones are unset or empty", () => {
+    const main = { VERCEL_TOKEN: " main_tok ", VERCEL_TEAM_ID: " team_main ", SITES_HOLDING_PROJECT: "prj_h" }
+    expect(sitesConfig(main)).toMatchObject({ token: "main_tok", teamId: "team_main", shared: true })
+    expect(sitesConfig({ ...main, SITES_VERCEL_TOKEN: "", SITES_VERCEL_TEAM_ID: "  " })).toMatchObject({
+      token: "main_tok",
+      teamId: "team_main",
+      shared: true,
+    })
+    expect(sitesConfig({ ...main, SITES_VERCEL_TOKEN: "sites_tok" })).toMatchObject({ token: "sites_tok", teamId: "team_main", shared: true })
+  })
+
+  it("prefers explicit SITES_* values over the main ones", () => {
+    const env = { VERCEL_TOKEN: "main_tok", VERCEL_TEAM_ID: "team_main", SITES_VERCEL_TOKEN: "sites_tok", SITES_VERCEL_TEAM_ID: "team_sites", SITES_HOLDING_PROJECT: "prj_h" }
+    expect(sitesConfig(env)).toMatchObject({ token: "sites_tok", teamId: "team_sites", shared: false })
+  })
+
+  it("is shared only when the resolved team is VERCEL_TEAM_ID", () => {
+    expect(sitesConfig({ ...BASE, VERCEL_TEAM_ID: "team" })!.shared).toBe(true)
+    expect(sitesConfig({ ...BASE, VERCEL_TEAM_ID: " team " })!.shared).toBe(true)
+    expect(sitesConfig({ ...BASE, VERCEL_TEAM_ID: "team_main" })!.shared).toBe(false)
+    expect(sitesConfig(BASE)!.shared).toBe(false)
+  })
+
+  it("is still null without the holding project, even with the main credentials", () => {
+    expect(sitesConfig({ VERCEL_TOKEN: "main", VERCEL_TEAM_ID: "team_main" })).toBeNull()
+    expect(sitesConfig({ VERCEL_TOKEN: "main", VERCEL_TEAM_ID: "team_main", SITES_HOLDING_PROJECT: " " })).toBeNull()
+  })
+
+  it("protects VERCEL_PROJECT_ID and every APPXPROMPT_VERCEL_PROJECTS entry", () => {
+    const config = sitesConfig({ ...BASE, VERCEL_PROJECT_ID: " prj_preview ", APPXPROMPT_VERCEL_PROJECTS: "prj_prod, AppxPrompt ,, " })
+    expect(config!.protectedProjects).toEqual(new Set(["prj_preview", "prj_prod", "appxprompt"]))
+    expect(sitesConfig({ ...BASE, VERCEL_PROJECT_ID: "", APPXPROMPT_VERCEL_PROJECTS: "" })!.protectedProjects).toEqual(new Set())
+  })
+
   it("lowercases the domain and refuses one that isn't a domain", () => {
     expect(sitesConfig({ ...BASE, SITES_DOMAIN: "Sites.Example.COM" })!.domain).toBe("sites.example.com")
     expect(sitesConfig({ ...BASE, SITES_DOMAIN: "localhost" })).toBeNull()
@@ -30,9 +71,6 @@ describe("sitesConfig", () => {
     expect(sitesConfig({ ...BASE, SITES_DOMAIN: "*.example.com" })).toBeNull()
   })
 
-  it("never reads the main Vercel credentials", () => {
-    expect(sitesConfig({ VERCEL_TOKEN: "main", VERCEL_TEAM_ID: "team_main", SITES_HOLDING_PROJECT: "prj_h" })).toBeNull()
-  })
 })
 
 describe("sitePublishingAvailable", () => {

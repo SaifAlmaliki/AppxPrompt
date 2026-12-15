@@ -220,7 +220,17 @@ describe("productionSiteDeps", () => {
     expect(first?.config).toMatchObject({ teamId: "team", holdingProject: "prj_h" })
     expect(deps.sites()).toBe(first)
     vi.stubEnv("SITES_VERCEL_TOKEN", "")
+    vi.stubEnv("VERCEL_TOKEN", "")
     expect(deps.sites()).toBeNull()
+  })
+
+  it("makes a new client when the protected projects change", () => {
+    const deps = productionSiteDeps()
+    const first = deps.sites()
+    vi.stubEnv("APPXPROMPT_VERCEL_PROJECTS", "prj_prod")
+    const second = deps.sites()
+    expect(second).not.toBe(first)
+    expect(second?.config.protectedProjects.has("prj_prod")).toBe(true)
   })
 
   it("publishes only with the sites team and AppxPrompt's public address", () => {

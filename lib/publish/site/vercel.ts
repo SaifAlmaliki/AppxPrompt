@@ -1,5 +1,7 @@
 // The Vercel REST client for the sites team: one Vercel project per published website. It only ever uses the
-// sites token and team from SitesConfig, never the main VERCEL_* credentials.
+// token and team from SitesConfig. That team may be AppxPrompt's own, so before any request it refuses
+// AppxPrompt's own projects (`protectedProjects`), any project name that isn't a site's, and AppxPrompt's own
+// address on the domain calls.
 
 import { createHash } from "node:crypto"
 
@@ -37,6 +39,14 @@ export class VercelMissingFilesError extends VercelError {
     this.name = "VercelMissingFilesError"
     this.missing = missing
   }
+}
+
+const SITE_PROJECT_NAME = /^site-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const PROJECT_ID = /^prj_[A-Za-z0-9]+$/
+
+/** What `siteProjectName` makes from a project's id (a Postgres uuid, lowercase): `site-<uuid>`. */
+export function isSiteProjectName(name: string): boolean {
+  return SITE_PROJECT_NAME.test(name)
 }
 
 /** A file's sha1 and size, as a deployment names it. Worked out here, with no request. */
@@ -119,6 +129,27 @@ function unexpected(method: string, path: string, status: number, what: string):
 }
 
 export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch = fetch): VercelSites {
+  const ownAddresses = new Set([config.domain, `www.${config.domain}`, `*.${config.domain}`])
+
+  // Each refusal names the call by its route, never the project or domain it was given.
+  function guardProject(method: string, route: string, target: string) {
+    if (config.protectedProjects.has(target.trim().toLowerCase())) {
+      throw new VercelError(method, route, 0, "protected_project", "refused before sending: it's one of AppxPrompt's own projects")
+    }
+  }
+
+  /** A project this client may create or delete by name: only a site's. */
+  function guardSiteName(method: string, route: string, name: string) {
+    guardProject(method, route, name)
+    if (!isSiteProjectName(name)) throw new VercelError(method, route, 0, "protected_project", "refused before sending: not a site project's name")
+  }
+
+  function guardDomain(method: string, route: string, domain: string) {
+    if (ownAddresses.has(domain.trim().toLowerCase().replace(/\.$/, ""))) {
+      throw new VercelError(method, route, 0, "protected_domain", "refused before sending: it's AppxPrompt's own address")
+    }
+  }
+
   async function send(method: string, path: string, request: Request = {}): Promise<Reply> {
     const params = new URLSearchParams({ ...request.query, teamId: config.teamId })
     const headers: Record<string, string> = { authorization: `Bearer ${config.token}`, ...request.headers }
@@ -161,13 +192,21 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
     return id
   }
 
+  /** A project id Vercel answered, which must not be one of AppxPrompt's own either. */
+  function siteIdOf(method: string, path: string, reply: Reply): { id: string } {
+    const id = idOf(method, path, reply)
+    guardProject(method, "/v9/projects/:project", id)
+    return { id }
+  }
+
   async function getProject(name: string): Promise<{ id: string } | null> {
     const path = `/v9/projects/${segment(name)}`
     const reply = await call("GET", path, {}, [404])
-    return reply.status === 404 ? null : { id: idOf("GET", path, reply) }
+    return reply.status === 404 ? null : siteIdOf("GET", path, reply)
   }
 
   async function listDomains(projectId: string): Promise<string[]> {
+    guardProject("GET", "/v9/projects/:project/domains", projectId)
     const path = `/v9/projects/${segment(projectId)}/domains`
     const reply = await call("GET", path, { query: { limit: String(DOMAINS_LIMIT) } })
     const domains = isRecord(reply.data) && Array.isArray(reply.data.domains) ? reply.data.domains : []
@@ -176,6 +215,7 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
 
   return {
     async ensureProject(name) {
+      guardSiteName("GET", "/v9/projects/:project", name)
       const existing = await getProject(name)
       if (existing) return existing
       const path = "/v11/projects"
@@ -185,13 +225,14 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
         { json: { name, framework: "nextjs", ssoProtection: { deploymentType: "all_except_custom_domains" } } },
         [409],
       )
-      if (created.status !== 409) return { id: idOf("POST", path, created) }
+      if (created.status !== 409) return siteIdOf("POST", path, created)
       const raced = await getProject(name)
       if (!raced) throw vercelError("POST", path, created)
       return raced
     },
 
     async upsertEnv(projectId, vars) {
+      guardProject("POST", "/v10/projects/:project/env", projectId)
       if (vars.length === 0) return
       const path = `/v10/projects/${segment(projectId)}/env`
       const redact = vars.map((v) => v.value)
@@ -222,6 +263,8 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
 
     async createDeployment({ projectId, name, files, meta }) {
       const path = "/v13/deployments"
+      guardProject("POST", path, projectId)
+      guardProject("POST", path, name)
       const reply = await send("POST", path, {
         query: { skipAutoDetectionConfirmation: "1" },
         json: {
@@ -254,6 +297,7 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
     },
 
     async findDeploymentByMeta(projectId, key, value) {
+      guardProject("GET", "/v7/deployments", projectId)
       const reply = await call("GET", "/v7/deployments", { query: { projectId, limit: "20" } })
       const deployments = isRecord(reply.data) && Array.isArray(reply.data.deployments) ? reply.data.deployments : []
       for (const deployment of deployments) {
@@ -281,6 +325,8 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
     listDomains,
 
     async addDomain(projectId, domain) {
+      guardProject("POST", "/v10/projects/:project/domains", projectId)
+      guardDomain("POST", "/v10/projects/:project/domains", domain)
       const path = `/v10/projects/${segment(projectId)}/domains`
       const reply = await call("POST", path, { json: { name: domain } }, [400, 409])
       if (reply.ok) return
@@ -290,10 +336,17 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
     },
 
     async removeDomain(projectId, domain) {
+      guardProject("DELETE", "/v9/projects/:project/domains/:domain", projectId)
+      guardDomain("DELETE", "/v9/projects/:project/domains/:domain", domain)
       await call("DELETE", `/v9/projects/${segment(projectId)}/domains/${segment(domain)}`, {}, [404])
     },
 
     async deleteProject(idOrName) {
+      const route = "/v9/projects/:project"
+      guardProject("DELETE", route, idOrName)
+      if (!isSiteProjectName(idOrName) && !PROJECT_ID.test(idOrName)) {
+        throw new VercelError("DELETE", route, 0, "protected_project", "refused before sending: neither a site project's name nor a project id")
+      }
       await call("DELETE", `/v9/projects/${segment(idOrName)}`, {}, [404])
     },
   }

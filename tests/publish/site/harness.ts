@@ -11,7 +11,7 @@ import { blankSitePublish, fakeClock, fakeJobs, fakeVercel, memorySitePublishSto
 import { FREE_USER, SITE_PROJECT } from "./fixtures"
 
 export const ID = SITE_PROJECT.id
-export const CONFIG: SitesConfig = { token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_holding" }
+export const CONFIG: SitesConfig = { token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_holding", shared: false, protectedProjects: new Set() }
 export const START = Date.parse("2026-12-12T10:00:00.000Z")
 export const HOST = "physio-clinic-x7k2.appxprompt.com"
 

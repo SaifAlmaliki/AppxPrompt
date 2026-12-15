@@ -742,7 +742,7 @@ export function productionSiteDeps(): SitePublishDeps {
     sites() {
       const config = sitesConfig()
       if (!config) return null
-      const key = [config.token, config.teamId, config.domain, config.holdingProject].join("\n")
+      const key = [config.token, config.teamId, config.domain, config.holdingProject, [...config.protectedProjects].join(",")].join("\n")
       if (sites?.key !== key) sites = { key, value: { config, vercel: createVercelSites(config) } }
       return sites.value
     },
