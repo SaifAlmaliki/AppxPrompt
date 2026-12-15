@@ -233,16 +233,19 @@ describe("SITE_SERVER_BUILDER_INSTRUCTIONS", () => {
     expect(SITE_SERVER_BUILDER_INSTRUCTIONS).not.toMatch(/process\.env/)
   })
 
-  it("never lets a test call save real data", () => {
-    expect(SITE_SERVER_BUILDER_INSTRUCTIONS).toContain(
-      "a booking route's testBody leaves out a required field, so the test proves the route checks its input without saving anything",
-    )
-    for (const name of ["contact", "booking"] as const) {
-      const body = JSON.parse(SITE_SERVER_EXAMPLES[name].code.split("\n")[0].replace("// testBody: ", "")) as Record<string, unknown>
-      expect(Object.keys(body).length).toBeGreaterThan(0)
-    }
-    expect(SITE_SERVER_EXAMPLES.booking.code.split("\n")[0]).not.toContain('"time"')
-    expect(SITE_SERVER_EXAMPLES.contact.code.split("\n")[0]).not.toContain('"message"')
+  it("gives a writing route a valid testBody, since the test call is a dry run", () => {
+    const text = SITE_SERVER_BUILDER_INSTRUCTIONS
+    expect(text).not.toContain("leaves out a required field")
+    expect(text).toContain("A route that saves something (insert, insertOnce, update or remove) gets a valid testBody")
+    expect(text).toContain("so the test proves the route reaches its save")
+    expect(text).toContain("a dry run can't stop what a route sends or spends outside the site")
+    expect(text).toContain("A route whose main job sends something or spends money")
+    expect(text).toContain("writes `// testBody: skip`")
+    // The writing examples' bodies are ones their schemas accept.
+    const testBody = (name: keyof typeof SITE_SERVER_EXAMPLES) =>
+      JSON.parse(SITE_SERVER_EXAMPLES[name].code.split("\n")[0].replace("// testBody: ", "")) as Record<string, unknown>
+    expect(Object.keys(testBody("contact")).sort()).toEqual(["email", "message", "name"])
+    expect(Object.keys(testBody("booking")).sort()).toEqual(["date", "email", "name", "serviceId", "time"])
   })
 
   it("resolves taken only on a conflict that isn't the idempotency key, as lib/api.ts's ApiError has it", () => {

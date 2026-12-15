@@ -71,7 +71,7 @@ export function siteRouteFileContext(ctx: SiteServerRouteContext): SiteServerFil
 export const SITE_SERVER_EXAMPLES = {
   contact: {
     path: "app/api/contact/route.ts",
-    code: `// testBody: {"name": "Ada Lovelace", "email": "ada@example.com"}
+    code: `// testBody: {"name": "Ada Lovelace", "email": "ada@example.com", "message": "Do you run classes on Saturdays?"}
 import { newContactSchema } from "@/lib/schemas";
 import { data } from "@/server/data";
 import { ok, readForm, route } from "@/server/http";
@@ -87,7 +87,7 @@ export const POST = route(async (request: Request) => {
   },
   booking: {
     path: "app/api/book/route.ts",
-    code: `// testBody: {"serviceId": "consultation", "date": "2027-03-01", "name": "Ada Lovelace", "email": "ada@example.com"}
+    code: `// testBody: {"serviceId": "consultation", "date": "2027-03-01", "time": "09:00", "name": "Ada Lovelace", "email": "ada@example.com"}
 import { z } from "zod";
 
 import type { Booking } from "@/lib/schemas";
@@ -366,10 +366,11 @@ ${moduleList}
 - Never trust an outside response's shape: check each field before using it, and skip items that don't fit.
 
 # The test call
-- The route is called once right after it's written, with its testBody as the POST JSON body, as the site's owner, against the site's real backend. An answer the route handles, such as bad_request, conflict, sign_in or not_connected, passes.
-- A route that only reads gets a small testBody it accepts, with the cheapest real input (one item, the shortest option), and real-looking values, never a placeholder.
-- A route that saves something (insert, insertOnce, update or remove) gets a testBody the route refuses with bad_request, conflict or rate_limited, so nothing real is saved: a booking route's testBody leaves out a required field, so the test proves the route checks its input without saving anything. A route that saves and answers 2xx to its testBody fails its test.
+- The route is called once right after it's written, with its testBody as the POST JSON body and a fresh idempotency key, as the site's owner, as a dry run: the site's data refuses every save before it's stored, and the route then answers \`{ dryRun: true }\` by itself. A 2xx answer passes, and so does one the route handles, such as bad_request, conflict, sign_in or not_connected.
+- Every testBody is a valid body the route accepts, with real-looking values, never a placeholder. A route that only reads uses the cheapest real input (one item, the shortest option).
+- A route that saves something (insert, insertOnce, update or remove) gets a valid testBody too, one its schema accepts, so the test proves the route reaches its save. Nothing is saved: the dry run stops it.
 - A webhook writes \`// testBody: {}\`, which proves an unsigned call is refused.
+- A dry run only stops the site's own data: a dry run can't stop what a route sends or spends outside the site, such as an email that's sent or a Stripe call that's made.
 - A route whose main job sends something or spends money (emails, messages, payments, checkout, posting, or a paid generation job) writes \`// testBody: skip\`, so it isn't tried.
 
 # Unit tests
@@ -386,7 +387,7 @@ ${moduleList}
 - Keep it focused. Handle the failures visitors will actually meet, and keep the rest simple.
 
 # Examples
-A public contact form, whose testBody leaves out the message:
+A public contact form:
 ${example("contact")}
 
 A booking, which re-checks the time and saves once:

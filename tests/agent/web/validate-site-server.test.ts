@@ -302,6 +302,13 @@ describe("siteServerFileProblems", () => {
     expect(siteServerFileProblems("server/availability.ts", `import { thing } from "@/server/unknown";\n${PURE}`, ctx({ access: null })).join("\n")).toContain("@/server/unknown")
   })
 
+  it("keeps the kit's dry-run switch and error out of agent code", () => {
+    const withDryRun = VALID_ROUTE.replace("import { ok, readJson,", "import { isDryRun, ok, readJson,") + "\nconst dry = () => isDryRun();\n"
+    expect(siteServerFileProblems("app/api/chat/route.ts", withDryRun, ctx()).join("\n")).toContain("isDryRun")
+    const withError = `import { DryRunWrite } from "@/server/data";\n${VALID_ROUTE}\nconst e = () => new DryRunWrite();\n`
+    expect(siteServerFileProblems("app/api/chat/route.ts", withError, ctx()).join("\n")).toContain("DryRunWrite")
+  })
+
   it("refuses files that aren't the agent's", () => {
     expect(siteServerFileProblems("server/http.ts", "export {}", ctx())[0]).toContain("isn't a file you can write")
     expect(siteServerFileProblems("app/api/appx/route.ts", VALID_ROUTE, ctx())[0]).toContain("isn't a file you can write")

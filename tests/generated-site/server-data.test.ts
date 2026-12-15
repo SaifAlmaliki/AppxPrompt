@@ -66,7 +66,7 @@ function fakeFetch(handler: (call: Call) => Response | Promise<Response>) {
 // Loads the data access and server/http.ts in one go, so the errors one throws are the ones the other answers.
 const ENTRY: SiteFile = {
   path: "entry.ts",
-  content: 'export * from "@/server/data";\nexport { HttpError, jsonError } from "@/server/http";\n',
+  content: 'export * from "@/server/data";\nexport { HttpError, isDryRun, jsonError, ok, route } from "@/server/http";\n',
 }
 
 function filesFor(p: SitePlan): SiteFile[] {
@@ -179,6 +179,72 @@ describe("the site's server variables", () => {
       expect(env.server[name].safeParse("").success, name).toBe(false)
       expect(env.server[name].parse("x"), name).toBe("x")
     }
+  })
+})
+
+describe("server/data.ts in a dry run", () => {
+  const INTERNAL_ENV = { APPXPROMPT_SERVER_KEY: "k", APPX_INTERNAL_SECRET: "i" }
+  const dryRequest = (headers: Record<string, string> = { "x-appxprompt-internal": "i", "x-appxprompt-dry-run": "1" }) =>
+    new Request("https://site.test/api/book", { method: "POST", headers: { host: "site.test", ...headers } })
+  type Write = (bookings: { [method: string]: (...args: unknown[]) => Promise<unknown> }) => Promise<unknown>
+  const WRITES: [string, Write][] = [
+    ["insert", (bookings) => bookings.insert({ time: "09:00" })],
+    ["insertOnce", (bookings) => bookings.insertOnce({ time: "09:00" }, KEY)],
+    ["update", (bookings) => bookings.update("b1", { time: "10:00" })],
+    ["remove", (bookings) => bookings.remove("b1")],
+  ]
+
+  it("imports isDryRun from server/http.ts, which never imports it back", () => {
+    expect(dataFile()).toContain('import { HttpError, isDryRun } from "@/server/http";')
+    expect(siteHttpFile(plan)).not.toContain("@/server/data")
+    expect(siteHttpFile(plan)).toMatch(/export const \{[^}]*\bisDryRun\b[^}]*\} = kit;/)
+  })
+
+  it.each(WRITES)("%s throws DryRunWrite and never reaches the gateway, and the route answers { dryRun: true }", async (_name, write) => {
+    const { fetch, calls } = fakeFetch(() => json({ id: "b1", time: "09:00" }, 201))
+    const mod = load(fetch, { env: INTERNAL_ENV })
+    let thrown: unknown
+    const POST = mod.route(async () => {
+      thrown = await write(mod.data.asApp().collection("bookings")).catch((error: unknown) => error)
+      throw thrown
+    })
+    const response: Response = await POST(dryRequest(), {})
+    expect(thrown).toBeInstanceOf(mod.DryRunWrite)
+    expect(thrown).toMatchObject({ name: "DryRunWrite" })
+    expect([response.status, await response.json()]).toEqual([200, { dryRun: true }])
+    expect(calls).toHaveLength(0)
+  })
+
+  it("still reads in a dry run", async () => {
+    const { fetch, calls } = fakeFetch(() => json({ items: [{ id: "b1", time: "09:00" }] }))
+    const mod = load(fetch, { env: INTERNAL_ENV })
+    const POST = mod.route(async () => mod.ok({ items: await mod.data.asApp().collection("bookings").list(), dryRun: mod.isDryRun() }))
+    expect(await (await POST(dryRequest(), {})).json()).toEqual({ items: [{ id: "b1", time: "09:00" }], dryRun: true })
+    expect(calls.map((call) => call.method)).toEqual(["GET"])
+  })
+
+  it("writes as usual without the header, with a wrong secret, or with no internal secret (a live site)", async () => {
+    const cases: [Record<string, string>, Record<string, string>][] = [
+      [INTERNAL_ENV, { "x-appxprompt-internal": "i" }],
+      [INTERNAL_ENV, { "x-appxprompt-internal": "j", "x-appxprompt-dry-run": "1" }],
+      [{ APPXPROMPT_SERVER_KEY: "k" }, { "x-appxprompt-internal": "i", "x-appxprompt-dry-run": "1" }],
+      [{ APPXPROMPT_SERVER_KEY: "k" }, { "x-appxprompt-internal": "", "x-appxprompt-dry-run": "1" }],
+    ]
+    for (const [env, headers] of cases) {
+      const { fetch, calls } = fakeFetch(() => json({ id: "b1", time: "09:00" }, 201))
+      const mod = load(fetch, { env })
+      const POST = mod.route(async () => mod.ok(await mod.data.asApp().collection("bookings").insert({ time: "09:00" })))
+      expect((await POST(dryRequest(headers), {})).status).toBe(200)
+      expect(calls.map((call) => call.method)).toEqual(["POST"])
+    }
+  })
+
+  it("answers DryRunWrite with server/http.ts's jsonError too, only in a dry run", async () => {
+    const mod = load(fakeFetch(() => json({})).fetch, { env: INTERNAL_ENV })
+    const POST = mod.route(async () => mod.jsonError(new mod.DryRunWrite()))
+    expect([(await POST(dryRequest(), {})).status]).toEqual([200])
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    expect(mod.jsonError(new mod.DryRunWrite()).status).toBe(500)
   })
 })
 

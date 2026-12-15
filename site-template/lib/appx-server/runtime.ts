@@ -39,6 +39,13 @@ export const SITE_RUNTIME_LIMITS = {
 
 /** Sent by AppxPrompt's own calls (the self-test) with the site's internal secret: they get the diagnostic header. */
 export const INTERNAL_HEADER = "x-appxprompt-internal"
+/**
+ * Sent as "1" with the internal secret by AppxPrompt's test call: server/data.ts then refuses every write, so a
+ * test never saves anything. Without the secret (and a live site has none) it does nothing.
+ */
+export const DRY_RUN_HEADER = "x-appxprompt-dry-run"
+const DRY_RUN_WRITE = "DryRunWrite"
+const DRY_RUN_DIAGNOSTIC: ThrownDiagnostic = { name: DRY_RUN_WRITE, message: "A write was intercepted: a dry run saves nothing." }
 const SERVER_KEY_HEADER = "x-appxprompt-server-key"
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{16,128}$/
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
@@ -103,6 +110,8 @@ type CallState = {
   fetches: FetchDiagnostic[]
   pending: Map<FetchDiagnostic, number>
   thrown?: ThrownDiagnostic
+  /** AppxPrompt's test call, whose writes server/data.ts refuses. */
+  dryRun: boolean
   timedOut: boolean
   deadline: AbortSignal
   scrubber: Scrubber
@@ -294,6 +303,17 @@ export function createServerKit(config: ServerKitConfig) {
   const callLimitMs = config.callLimitMs ?? SITE_RUNTIME_LIMITS.callLimitMs
   const calls = new AsyncLocalStorage<CallState>()
 
+  /** Whether the current call is AppxPrompt's dry run, in which server/data.ts saves nothing. False outside a call. */
+  function isDryRun(): boolean {
+    return calls.getStore()?.dryRun === true
+  }
+
+  // server/data.ts's DryRunWrite, in a dry run: the route reached its save, which is all a test call checks.
+  function dryRunAnswer(error: unknown): Answer | null {
+    if (!isNamed(error, DRY_RUN_WRITE) || !isDryRun()) return null
+    return { response: json({ dryRun: true }, 200), errorCode: null, service: null, report: false }
+  }
+
   function allowedHosts() {
     return config
       .allowedHosts()
@@ -362,7 +382,7 @@ export function createServerKit(config: ServerKitConfig) {
 
   /** The answer for anything a route throws. Unexpected errors are never sent to the visitor. */
   function jsonError(error: unknown): Response {
-    const known = knownAnswer(error)
+    const known = knownAnswer(error) ?? dryRunAnswer(error)
     if (known) return known.response
     if (isNamed(error, "RecordConflictError")) {
       return fail("conflict", error.message, { field: typeof error.field === "string" ? error.field : undefined })
@@ -659,6 +679,11 @@ export function createServerKit(config: ServerKitConfig) {
     } catch (error) {
       // redirect(), notFound() and the like are Next's to answer: they leave here unchanged and aren't reported.
       config.rethrow(error)
+      const intercepted = dryRunAnswer(error)
+      if (intercepted) {
+        state.thrown = DRY_RUN_DIAGNOSTIC
+        return intercepted
+      }
       const known =
         error instanceof AnswerRefused || carriesSecret(error, state.scrubber) ? null : (knownAnswer(error) ?? dataAnswer(error))
       if (known) return known
@@ -719,6 +744,8 @@ export function createServerKit(config: ServerKitConfig) {
         startedAt: now(),
         fetches: [],
         pending: new Map(),
+        // Only with the internal secret, which a live site doesn't have.
+        dryRun: internal && request.headers.get(DRY_RUN_HEADER) === "1",
         timedOut: false,
         deadline: controller.signal,
         scrubber: createScrubber(config.secrets()),
@@ -750,7 +777,19 @@ export function createServerKit(config: ServerKitConfig) {
     }
   }
 
-  return { route, ok, fail, jsonError, readJson, readForm, readText, serverFetch, verifyHmacSignature, idempotencyKeyOf }
+  return {
+    route,
+    ok,
+    fail,
+    jsonError,
+    readJson,
+    readForm,
+    readText,
+    serverFetch,
+    verifyHmacSignature,
+    idempotencyKeyOf,
+    isDryRun,
+  }
 }
 
 export type ServerKit = ReturnType<typeof createServerKit>

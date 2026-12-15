@@ -237,7 +237,8 @@ export const kit = createServerKit({
   rethrow: unstable_rethrow,
 });
 
-export const { route, readJson, readForm, readText, serverFetch, verifyHmacSignature, idempotencyKeyOf } = kit;
+// isDryRun is for server/data.ts, which refuses writes in AppxPrompt's test call; a route never asks it.
+export const { route, readJson, readForm, readText, serverFetch, verifyHmacSignature, idempotencyKeyOf, isDryRun } = kit;
 
 export const FAIL_STATUS = {
   bad_request: 400,
@@ -313,6 +314,8 @@ export function jsonError(error: unknown): Response {
   if (error instanceof SiteError || error instanceof HoneypotTripped || isNamed(error, "BackendBusy")) {
     return kit.jsonError(error);
   }
+  // A write server/data.ts refused in AppxPrompt's test call.
+  if (isNamed(error, "DryRunWrite") && isDryRun()) return kit.jsonError(error);
   if (error instanceof HttpError) return fail(error.code, error.message, { service: error.service });
   if (isNamed(error, "RecordConflictError"))
     return fail("conflict", error.message, { field: typeof error.field === "string" ? error.field : undefined });

@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs"
 
 import { describe, expect, it, vi } from "vitest"
+import * as zodModule from "zod"
 
+import { extractTestBody } from "@/lib/agent/server-builder"
+import { SITE_SERVER_EXAMPLES } from "@/lib/agent/web/server-builder"
+import { siteSchemaFiles } from "@/lib/generated-site/generate/data"
+import { siteHttpFile } from "@/lib/generated-site/generate/server"
+import { siteServerFiles } from "@/lib/generated-site/server-files"
 import { SandboxUnavailableError } from "@/lib/sandbox/runner"
 import type { SiteExecResult, SiteRunner } from "@/lib/site-sandbox/runner"
 import {
@@ -11,7 +17,11 @@ import {
   summarizeVitestJson,
   trySiteRoute,
 } from "@/lib/site-server/self-test"
-import type { SiteServerRoute } from "@/lib/site-protocol"
+import type { SitePlan, SiteServerRoute } from "@/lib/site-protocol"
+
+import { loadSiteModule } from "../generated-site/load"
+import { SITE_HTTP_EXTERNALS } from "../generated-site/site-http"
+import { SITE_PLAN_FIXTURE } from "../generated-site/site-plan-fixture"
 
 // Real Vitest 5 reports, written by `vitest run --reporter=json --outputFile=…` in site-template: one passing test
 // file; that file and one with a failing test; and a file whose import isn't there.
@@ -112,6 +122,18 @@ describe("siteSelfTestRunner", () => {
     await tryIt(runner, { code: READ_ROUTE, helpers: [] })
     expect(runner.request).toHaveBeenCalledWith("P", "/api/book", expect.objectContaining({ method: "POST", body: '{"slot":"2027-03-01 09:00"}' }))
   })
+
+  it("always asks for a dry run", async () => {
+    const runner = fakeRunner()
+    await siteSelfTestRunner(runner, 7).invoke("P", { ...request, headers: { "content-type": "application/json", "x-appxprompt-dry-run": "0" } })
+    expect(runner.request).toHaveBeenCalledWith("P", "/api/book", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-appxprompt-dry-run": "1", "idempotency-key": expect.stringMatching(/^[0-9a-f]{32}$/) },
+      body: request.body,
+    })
+    await tryIt(runner, { code: READ_ROUTE, helpers: [] })
+    expect(runner.request).toHaveBeenLastCalledWith("P", "/api/book", expect.objectContaining({ headers: expect.objectContaining({ "x-appxprompt-dry-run": "1" }) }))
+  })
 })
 
 describe("trySiteRoute", () => {
@@ -170,24 +192,67 @@ describe("trySiteRoute", () => {
     expect(await tryIt(runner)).toMatchObject({ status: "passed", httpStatus: 409, errorCode: "conflict" })
   })
 
-  it("passes a route that saves when it refuses its test body", async () => {
+  it("passes a route that saves, whether the dry run intercepts its write or it refuses the body", async () => {
+    const intercepted = fakeRunner({ request: vi.fn(async () => answer(200, { dryRun: true })) })
+    expect(await tryIt(intercepted)).toMatchObject({ status: "passed", httpStatus: 200 })
     expect(await tryIt(fakeRunner())).toMatchObject({ status: "passed", httpStatus: 400, errorCode: "bad_request" })
   })
 
-  it("fails a route that saves when its test body was saved", async () => {
-    const runner = fakeRunner({ request: vi.fn(async () => answer(200, { booked: true })) })
-    expect(await tryIt(runner)).toMatchObject({
-      status: "failed",
-      httpStatus: 200,
-      reason: "its test body was saved; give it a testBody the route refuses, or skip",
-    })
-  })
-
-  it("counts a save in a helper the route imports", async () => {
-    const saving = { path: "server/bookings.ts", code: 'import { data } from "@/server/data";\nexport async function save(v: { a: string }) { await data.asApp().collection("bookings").insert(v); }\n' }
-    const code = 'import { save } from "@/server/bookings";\nimport { ok, route } from "@/server/http";\n\nexport const POST = route(async () => { await save({ a: "x" }); return ok({}); });\n'
-    const runner = fakeRunner({ request: vi.fn(async () => answer(200, {})) })
-    expect(await tryIt(runner, { code, helpers: [saving] })).toMatchObject({ status: "failed" })
+  it("passes a writing route with a valid body, and its server/data.ts never reaches the gateway", async () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://appx.test/")
+    try {
+      const text = (name: string, unique?: true) => ({ name, type: "string" as const, ...(unique ? { unique } : {}) })
+      const plan: SitePlan = {
+        ...SITE_PLAN_FIXTURE,
+        collections: [
+          {
+            name: "bookings",
+            typeName: "Booking",
+            fields: [text("serviceId"), text("date"), text("time"), text("slot", true), text("name"), text("email"), text("notes"), text("idempotencyKey", true)],
+            items: [],
+          },
+        ],
+        backend: { apiPath: "/api/apps/p1", authUrl: null, authKey: null, services: [] } as unknown as SitePlan["backend"],
+      }
+      // The instructions' own booking route, with its own valid testBody.
+      const { code } = SITE_SERVER_EXAMPLES.booking
+      const testBody = extractTestBody(code) as Record<string, unknown>
+      const gateway: { method: string; url: string }[] = []
+      const site = loadSiteModule(
+        [...siteServerFiles(plan), ...siteSchemaFiles(plan.collections), { path: "server/http.ts", content: siteHttpFile(plan) }, { path: "app/api/book/route.ts", content: code }],
+        "app/api/book/route.ts",
+        { "server-only": {}, zod: zodModule, "@/lib/env": { env: { APPXPROMPT_SERVER_KEY: "k", APPX_INTERNAL_SECRET: "i" } }, ...SITE_HTTP_EXTERNALS },
+        {
+          fetch: async (url: string, init: RequestInit = {}) => {
+            const method = init.method ?? "GET"
+            gateway.push({ method, url })
+            const body = method === "GET" ? { items: [] } : { id: "b1", ...testBody }
+            return new Response(JSON.stringify(body), { status: method === "GET" ? 200 : 201, headers: { "content-type": "application/json" } })
+          },
+          AbortSignal,
+        },
+      )
+      // As the VM's runner sends it: the caller's headers, with the site's internal secret added.
+      const request = vi.fn<SiteRunner["request"]>(async (_projectId, path, init = {}) => {
+        const response: Response = await site.POST(
+          new Request(`https://site.test${path}`, {
+            method: init.method,
+            headers: { ...init.headers, host: "site.test", "x-appxprompt-internal": "i" },
+            body: init.body,
+          }),
+          {},
+        )
+        return { status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() }
+      })
+      const result = await tryIt(fakeRunner({ request }), { code, helpers: [], testBody })
+      expect(result).toMatchObject({ status: "passed", httpStatus: 200 })
+      expect(result.diagnostic?.thrown?.name).toBe("DryRunWrite")
+      // It read the taken times, and reached its save, which never left the site.
+      expect(gateway.map((call) => call.method)).toEqual(["GET"])
+      expect(gateway.filter((call) => call.method !== "GET")).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it("passes a 2xx from a route that only reads", async () => {

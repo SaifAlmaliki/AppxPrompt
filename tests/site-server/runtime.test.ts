@@ -15,7 +15,7 @@ import {
   SignInRequired,
   SiteError,
 } from "@/site-template/lib/appx-server/errors"
-import { createServerKit, type ServerKitConfig } from "@/site-template/lib/appx-server/runtime"
+import { createServerKit, DRY_RUN_HEADER, type ServerKitConfig } from "@/site-template/lib/appx-server/runtime"
 import { createScrubber } from "@/site-template/lib/appx-server/scrub"
 
 import { SITE_PLAN_FIXTURE } from "../generated-site/site-plan-fixture"
@@ -704,6 +704,75 @@ describe("verifyHmacSignature", () => {
     expect(await kit.verifyHmacSignature({ payload: "p", signature: wrong, secret: "s", hash: "SHA-256", encoding: "hex" })).toBe(false)
     expect(await kit.verifyHmacSignature({ payload: "p", signature: hmacHex.slice(2), secret: "s", hash: "SHA-256", encoding: "hex" })).toBe(false)
     expect(await kit.verifyHmacSignature({ payload: "p", signature: hmacHex, secret: "", hash: "SHA-256", encoding: "hex" })).toBe(false)
+  })
+})
+
+describe("route: dry runs", () => {
+  const DRY = { ...INTERNAL, [DRY_RUN_HEADER]: "1" }
+  class DryRunWrite extends Error {
+    constructor() {
+      super("A dry run doesn't save anything.")
+      this.name = "DryRunWrite"
+    }
+  }
+  // Answers whether the call is a dry run, as server/data.ts asks before a write.
+  const asking = (kit: ReturnType<typeof setup>["kit"]) => kit.route(async () => kit.ok({ dryRun: kit.isDryRun() }))
+
+  it("marks a call dry-run only with the header and the internal secret", async () => {
+    const { kit } = setup({ internal: "i" })
+    const POST = asking(kit)
+    expect(await (await POST(req("/api/x", { headers: DRY }), {})).json()).toEqual({ dryRun: true })
+    expect(await (await POST(req("/api/x", { headers: INTERNAL }), {})).json()).toEqual({ dryRun: false })
+    expect(await (await POST(req("/api/x", { headers: { [DRY_RUN_HEADER]: "1" } }), {})).json()).toEqual({ dryRun: false })
+    expect(await (await POST(req("/api/x", { headers: { [DRY_RUN_HEADER]: "1", "x-appxprompt-internal": "j" } }), {})).json()).toEqual({ dryRun: false })
+    expect(await (await POST(req("/api/x", { headers: { ...INTERNAL, [DRY_RUN_HEADER]: "true" } }), {})).json()).toEqual({ dryRun: false })
+  })
+
+  it("can't be switched on without an internal secret, as on a live site", async () => {
+    for (const internal of [undefined, ""]) {
+      const { kit } = setup({ internal, source: "live" })
+      const POST = asking(kit)
+      for (const sent of ["", "i", "undefined"]) {
+        const res = await POST(req("/api/x", { headers: { [DRY_RUN_HEADER]: "1", "x-appxprompt-internal": sent } }), {})
+        expect(await res.json()).toEqual({ dryRun: false })
+      }
+    }
+  })
+
+  it("isn't a dry run outside a call", () => {
+    expect(setup({ internal: "i" }).kit.isDryRun()).toBe(false)
+  })
+
+  it("answers an intercepted write with 200 { dryRun: true }, unreported, and says so in the diagnostic", async () => {
+    const { kit, flush, to } = setup({ internal: "i" })
+    const POST = kit.route(async () => {
+      throw new DryRunWrite()
+    })
+    const res = await POST(req("/api/book", { headers: DRY }), {})
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ dryRun: true })
+    expect(diagnosticOf(res).thrown).toEqual({ name: "DryRunWrite", message: "A write was intercepted: a dry run saves nothing." })
+    await flush()
+    expect(to("/site-report")).toHaveLength(0)
+    // kit.jsonError, for a route that catches it itself.
+    const caught = kit.route(async () => {
+      try {
+        throw new DryRunWrite()
+      } catch (error) {
+        return kit.jsonError(error)
+      }
+    })
+    const answered = await caught(req("/api/book", { headers: DRY }), {})
+    expect([answered.status, await answered.json()]).toEqual([200, { dryRun: true }])
+  })
+
+  it("answers a DryRunWrite outside a dry run as unexpected", async () => {
+    const { kit } = setup({ internal: "i" })
+    const POST = kit.route(async () => {
+      throw new DryRunWrite()
+    })
+    expect((await POST(req("/api/book", { headers: INTERNAL }), {})).status).toBe(500)
+    expect(kit.jsonError(new DryRunWrite()).status).toBe(500)
   })
 })
 

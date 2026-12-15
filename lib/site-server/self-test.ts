@@ -1,6 +1,6 @@
 // Tries a website's freshly written server route once in its preview VM, after the unit tests of the helpers it
-// imports. Server only. The call runs as the site's owner against their real backend, so a route that saves is
-// expected to refuse its testBody: one that saves it fails its test.
+// imports. Server only. The call runs as the site's owner, as a dry run: the site's server/data.ts refuses every
+// write before it reaches the backend, and the kit answers that 200 { dryRun: true }, so a test never saves anything.
 
 import { BACKEND_SERVICE } from "@/lib/agent-protocol"
 import { importSources, scanCode } from "@/lib/agent/code-scan"
@@ -28,13 +28,20 @@ const REPORT_WRITTEN = "JSON report written to"
 const READ_REPORT_TIMEOUT_MS = 10_000
 
 const UNIT_TESTS_COULD_NOT_RUN = "the unit tests couldn't run"
-const SAVED_TEST_BODY = "its test body was saved; give it a testBody the route refuses, or skip"
 const MAX_SUMMARY_ITEM = 200
 const MAX_FAILURES = 2
 
-const WRITE_CALL = /\.(?:insert|insertOnce|update|remove)\s*\(/
+/**
+ * Asks the site's kit for a dry run, in which server/data.ts refuses every write. The kit only honours it beside
+ * the internal header, which SiteRunner.request adds with the site's internal secret.
+ */
+export const SITE_DRY_RUN_HEADER = "x-appxprompt-dry-run"
+const IDEMPOTENCY_HEADER = "idempotency-key"
 
-/** The project's VM as the self-test's runner: each call opens it for the build, then posts to the route as the owner. */
+/**
+ * The project's VM as the self-test's runner: each call opens it for the build, then posts to the route as the
+ * owner, always as a dry run, so the test never saves anything.
+ */
 export function siteSelfTestRunner(runner: SiteRunner, userId: number): SandboxRunner {
   return {
     async invoke(projectId, request) {
@@ -49,7 +56,12 @@ export function siteSelfTestRunner(runner: SiteRunner, userId: number): SandboxR
       try {
         return await runner.request(projectId, request.path, {
           method: request.method === "GET" ? "GET" : "POST",
-          headers: request.headers,
+          headers: {
+            // A booking's route reads its key before it saves, so the test reaches the save the dry run stops.
+            [IDEMPOTENCY_HEADER]: crypto.randomUUID().replace(/-/g, ""),
+            ...Object.fromEntries(Object.entries(request.headers).filter(([name]) => name.toLowerCase() !== SITE_DRY_RUN_HEADER)),
+            [SITE_DRY_RUN_HEADER]: "1",
+          },
           ...(request.body === null ? {} : { body: request.body }),
         })
       } catch {
@@ -121,8 +133,6 @@ function importedHelpers(from: string, code: string, helpers: { path: string; co
   visit(from, code)
   return [...found.values()]
 }
-
-const writes = (code: string) => WRITE_CALL.test(scanCode(code).blanked)
 
 export async function trySiteRoute(input: {
   projectId: string
@@ -201,9 +211,5 @@ export async function trySiteRoute(input: {
     ...(input.clock ? { clock: input.clock } : {}),
   })
 
-  // The call ran as the owner on their real backend: a route that saves must have refused its testBody.
-  const status = result.httpStatus ?? 0
-  const saves = writes(code) || imported.some((helper) => writes(helper.code))
-  if (saves && result.status === "passed" && status >= 200 && status < 300) return { ...result, status: "failed", reason: SAVED_TEST_BODY }
   return result
 }

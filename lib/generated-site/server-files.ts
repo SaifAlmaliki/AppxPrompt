@@ -30,7 +30,7 @@ function dataFile(plan: SitePlan): string {
 import { z } from "zod";
 
 import { env } from "@/lib/env";
-${imported.length > 0 ? `import { ${imported.join(", ")} } from "@/lib/schemas";\n` : ""}import { HttpError } from "@/server/http";
+${imported.length > 0 ? `import { ${imported.join(", ")} } from "@/lib/schemas";\n` : ""}import { HttpError, isDryRun } from "@/server/http";
 
 // The site's records live on AppxPrompt's data API. Only this file holds the site's server key, and it only ever
 // sends it there: a page or a client component never sees it.
@@ -101,6 +101,21 @@ export class RecordConflictError extends Error {
   }
 }
 
+/**
+ * A write in AppxPrompt's test call of a route (a dry run), refused before anything is sent: the test never saves.
+ * The route answers it as 200 { dryRun: true }.
+ */
+export class DryRunWrite extends Error {
+  constructor() {
+    super("A dry run doesn't save anything.");
+    this.name = "DryRunWrite";
+  }
+}
+
+function refuseInDryRun(): void {
+  if (isDryRun()) throw new DryRunWrite();
+}
+
 export interface ServerCollection<T> {
   list(): Promise<T[]>;
   get(id: string): Promise<T | null>;
@@ -151,6 +166,8 @@ async function send(
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<{ status: number; body: unknown }> {
+  // Every write is refused in a dry run, whichever method sends it.
+  if ((init.method ?? "GET") !== "GET") refuseInDryRun();
   const key = env.APPXPROMPT_SERVER_KEY;
   if (!API_URL || !key) throw new BackendNotConnected();
   if (!COLLECTION_NAME.test(name)) throw new Error("There's no collection called " + JSON.stringify(name));
@@ -222,17 +239,23 @@ function collection<T>(mode: Mode, name: string): ServerCollection<T> {
     list,
     get: (id) => record(id),
     async insert(values) {
+      refuseInDryRun();
       const { status, body } = await insert(values);
       if (!isOk(status)) throw failure(mode, status, body);
       return checked<T>(name, status, schema, body);
     },
-    update: (id, changes) => record(id, { method: "PATCH", body: changes }),
+    async update(id, changes) {
+      refuseInDryRun();
+      return record(id, { method: "PATCH", body: changes });
+    },
     async remove(id) {
+      refuseInDryRun();
       if (isNoId(id)) return;
       const { status, body } = await send(mode, name, one(id), { method: "DELETE" });
       if (!isOk(status) && status !== 404) throw failure(mode, status, body);
     },
     async insertOnce(values, key) {
+      refuseInDryRun();
       if (typeof key !== "string" || key === "") throw new TypeError("insertOnce needs a key");
       const sent = { ...fields(values), idempotencyKey: key };
       const { status, body } = await insert(sent);
