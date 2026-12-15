@@ -61,8 +61,7 @@ const ENV_ONLY_SITE_URL = 'From "@/lib/env" read only env.SITE_URL, as `import {
 const CONSOLE_MESSAGE = "It uses console, which server code never does: throw or return fail(...), and the site reports what went wrong."
 const STRIPE_MESSAGE =
   'Use Stripe only as `new Stripe(key, { httpClient: Stripe.createFetchHttpClient(serverFetch) })`, with `import Stripe from "stripe"` and serverFetch from "@/server/http", and set no httpAgent, host, port or protocol.'
-const COMPUTED_MESSAGE =
-  "It reads a property with a worked-out key (`x[...]`), which isn't allowed in server code. Use a written-out property, a number or a local variable as the key, such as `items[i]`, or `.at(-1)` for the last item."
+export const COMPUTED_MESSAGE = "Use a plain property name, `.get()` on a Map, or `Object.entries()`; computed keys can't be checked."
 
 const isAppxName = (name: string) => name.startsWith("APPX_") || name.startsWith("APPXPROMPT_")
 
@@ -342,30 +341,85 @@ function globalProblems(analysis: ScopeAnalysis): string[] {
   return unique(problems)
 }
 
-const BANNED_PROPERTY = (name: string) =>
-  name === "constructor" || name === "prototype" || name.startsWith("__") || name === "prepareStackTrace" || name === "captureStackTrace" || name === "stackTraceLimit"
-
-const BANNED_KEY_NAMES: ReadonlySet<string> = new Set([
-  "fetch", "process", "require", "module", "eval", "Function", "Reflect", "globalThis", "global", "self", "window", "navigator",
-  "XMLHttpRequest", "WebSocket", "EventSource", "__non_webpack_require__", "__webpack_require__",
+// Reflection, which reaches a value's prototype and from there Function: never read in any form.
+const REFLECTIVE_NAMES: ReadonlySet<string> = new Set([
+  "getPrototypeOf", "setPrototypeOf", "getOwnPropertyDescriptor", "getOwnPropertyDescriptors", "getOwnPropertyNames", "getOwnPropertySymbols",
+  "defineProperty", "defineProperties", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__",
+  "prototype", "constructor",
 ])
 
-const LOCAL_KINDS: ReadonlySet<Binding["kind"]> = new Set(["var", "let", "const", "param", "catch"])
+const BANNED_PROPERTY = (name: string) =>
+  REFLECTIVE_NAMES.has(name) || name.startsWith("__") || name === "prepareStackTrace" || name === "captureStackTrace" || name === "stackTraceLimit"
 
-/** Unicode-escaped names, `constructor` and the like as properties, and keys worked out at run time. */
+/** Globals that aren't on SITE_SERVER_GLOBALS, which a string key may not name either. */
+const BANNED_KEY_NAMES: ReadonlySet<string> = new Set([
+  "fetch", "process", "require", "module", "exports", "eval", "Function", "Reflect", "Proxy", "globalThis", "global", "self", "window", "navigator",
+  "XMLHttpRequest", "WebSocket", "EventSource", "__non_webpack_require__", "__webpack_require__", "__dirname", "__filename", "console", "Buffer",
+  "setInterval", "setImmediate", "queueMicrotask", "performance", "WebAssembly", "Atomics", "SharedArrayBuffer", "importScripts", "Deno", "Bun",
+])
+
+/** Keys an object literal never has, as a name or a string. */
+const OBJECT_KEY_NAMES: ReadonlySet<string> = new Set(["constructor", "__proto__", "prototype"])
+
+const ARITHMETIC: ReadonlySet<string> = new Set(["+", "-", "*", "/", "%"])
+
+/**
+ * The numeric loop counters: `for (let i = <number>; …; i++ | i-- | ++i | --i | i += <number> | i -= <number>)`,
+ * where nothing else ever assigns `i`. Only these, never a parameter or another local, may be a computed key.
+ */
+function loopCounters(program: Node, analysis: ScopeAnalysis): Set<Binding> {
+  const counters = new Set<Binding>()
+  walk(program, (node) => {
+    if (node.type !== "ForStatement" || node.init?.type !== "VariableDeclaration" || node.init.kind !== "let") return
+    const [declarator, ...rest] = node.init.declarations
+    if (rest.length > 0 || declarator?.id?.type !== "Identifier" || declarator.init?.type !== "NumericLiteral") return
+    const name: string = declarator.id.name
+    const update = node.update
+    const counts =
+      (update?.type === "UpdateExpression" && update.argument?.type === "Identifier" && update.argument.name === name) ||
+      (update?.type === "AssignmentExpression" &&
+        (update.operator === "+=" || update.operator === "-=") &&
+        update.left?.type === "Identifier" &&
+        update.left.name === name &&
+        update.right?.type === "NumericLiteral")
+    const binding = analysis.bindings.find((candidate) => candidate.node === declarator.id)
+    if (!counts || !binding) return
+    const counter = update.type === "UpdateExpression" ? update.argument : update.left
+    const assignedElsewhere = analysis.references.some((reference) => reference.binding === binding && reference.node !== counter && isWrite(reference))
+    if (!assignedElsewhere) counters.add(binding)
+  })
+  return counters
+}
+
+/** Unicode-escaped names, reflection and `constructor` in any form, and keys worked out at run time. */
 function nameProblems(program: Node, code: string, analysis: ScopeAnalysis): string[] {
   const problems: string[] = []
+  const counters = loopCounters(program, analysis)
   const property = (name: string) => {
     if (BANNED_PROPERTY(name)) problems.push(`It reaches .${name}, which isn't allowed in server code. Remove it.`)
     else if (BANNED_KEY_NAMES.has(name)) problems.push(`It reads the property ${name} by name, which isn't allowed in server code.`)
   }
+  /** A number made only of numeric literals, loop counters and `<binding>.length`. */
+  const isIndex = (key: Node): boolean => {
+    if (key.type === "NumericLiteral") return true
+    if (key.type === "Identifier") {
+      const binding = analysis.referenceOf(key)?.binding
+      return binding !== null && binding !== undefined && counters.has(binding)
+    }
+    if (isMemberNode(key) && !key.computed && memberName(key) === "length" && key.object?.type === "Identifier") {
+      return Boolean(analysis.referenceOf(key.object)?.binding)
+    }
+    return key.type === "BinaryExpression" && ARITHMETIC.has(key.operator) && isIndex(key.left) && isIndex(key.right)
+  }
   const computedKey = (key: Node) => {
-    if (key.type === "NumericLiteral") return
     if (key.type === "StringLiteral") return property(key.value)
-    const binding = key.type === "Identifier" ? analysis.referenceOf(key)?.binding : null
-    if (!binding || !LOCAL_KINDS.has(binding.kind)) problems.push(COMPUTED_MESSAGE)
+    if (!isIndex(key)) problems.push(COMPUTED_MESSAGE)
   }
   walk(program, (node, [parent]) => {
+    if ((node.type === "ObjectProperty" && parent?.type === "ObjectExpression") || node.type === "ObjectMethod") {
+      const name = keyName(node)
+      if (name !== null && OBJECT_KEY_NAMES.has(name)) problems.push(`It gives an object the key ${name}, which server code never does. Name the key something else.`)
+    }
     if ((node.type === "Identifier" || node.type === "JSXIdentifier") && code.slice(node.start, node.start + node.name.length) !== node.name) {
       problems.push(`It writes the name ${node.name} with escapes (\\u…), which server code never does. Write names plainly.`)
     }
@@ -501,12 +555,43 @@ function isWrite({ node, ancestors }: Reference): boolean {
   return (target?.type === "AssignmentExpression" && target.left === current) || ((target?.type === "ForOfStatement" || target?.type === "ForInStatement") && target.left === current)
 }
 
+const STATE_VALUES: ReadonlySet<string> = new Set(["ArrowFunctionExpression", "FunctionExpression", "ObjectExpression", "ClassExpression"])
+const CAST_TYPES: ReadonlySet<string> = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression", "TSTypeAssertion", "ParenthesizedExpression"])
+
+function unwrapCast(node: Node | null | undefined): Node | null | undefined {
+  let current = node
+  while (current && CAST_TYPES.has(current.type)) current = current.expression
+  return current
+}
+
+/** Whether a function returns a closure or an object of its own, which can keep what its call made. */
+function returnsClosureOrObject(fn: Node): boolean {
+  if (fn.body?.type !== "BlockStatement") return STATE_VALUES.has(unwrapCast(fn.body)?.type ?? "")
+  let found = false
+  walk(fn.body, (node, ancestors) => {
+    if (node.type === "ReturnStatement" && !ancestors.some(isFunctionNode) && STATE_VALUES.has(unwrapCast(node.argument)?.type ?? "")) found = true
+  })
+  return found
+}
+
 /**
  * Memory that outlasts a request: a module-level `let` or `var`, a `new Map`/`Set`/`WeakMap` made when the module
  * loads, a module-level value a function writes to, a class's static fields, and a module-level IIFE or instance
  * of the file's own class.
  */
 function keepsMemory(program: Node, analysis: ScopeAnalysis): boolean {
+  // The file's own functions, by the identifier that names them, to tell a factory of closures or objects.
+  const functions = new Map<Node, Node>()
+  walk(program, (node) => {
+    if (node.type === "FunctionDeclaration" && node.id) functions.set(node.id, node)
+    if (node.type === "VariableDeclarator" && node.id?.type === "Identifier" && node.init && isFunctionNode(node.init)) functions.set(node.id, node.init)
+  })
+  const makesState = (callee: Node) => {
+    const binding = callee.type === "Identifier" ? analysis.referenceOf(callee)?.binding : null
+    const fn = binding && binding.kind !== "import" ? functions.get(binding.node) : undefined
+    return fn !== undefined && returnsClosureOrObject(fn)
+  }
+
   for (const statement of program.body as Node[]) {
     const node = statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration" ? statement.declaration : statement
     if (node?.type === "VariableDeclaration" && (node.kind === "let" || node.kind === "var")) return true
@@ -518,6 +603,8 @@ function keepsMemory(program: Node, analysis: ScopeAnalysis): boolean {
         if (analysis.referenceOf(inner.callee)?.binding?.kind === "class") found = true
       }
       if (isCallNode(inner) && (inner.callee?.type === "ArrowFunctionExpression" || inner.callee?.type === "FunctionExpression")) found = true
+      // `const tick = makeCounter()`, where makeCounter is the file's own and returns a closure or an object.
+      if (isCallNode(inner) && inner.callee && makesState(inner.callee)) found = true
     })
     if (found) return true
   }

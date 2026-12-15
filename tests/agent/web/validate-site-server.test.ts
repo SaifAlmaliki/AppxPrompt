@@ -186,6 +186,7 @@ const PATH_FOR: Record<string, string> = {
 
 const CREDENTIAL_CALL = 'requireCredential("OPENAI_API_KEY", "openai")'
 const EGRESS = 'Use serverFetch from "@/server/http".'
+const MEMORY = "Memory in the server doesn't last: keep it in the app's data."
 
 describe("siteServerFileProblems", () => {
   it("passes valid routes, helpers and tests", () => {
@@ -338,8 +339,8 @@ describe("closes the bypasses", () => {
     // C4 and computed keys.
     ["a destructured constructor", routeWith(HTTP, "const { constructor: make } = ok;\nreturn ok(make);"), ".constructor"],
     ["a constructor property", routeWith(HTTP, "return ok((async () => 1).constructor);"), ".constructor"],
-    ["a built key", routeWith(HTTP, 'return ok((ok as unknown as Record<string, unknown>)["con" + "structor"]);'), "worked-out key"],
-    ["a template key", routeWith(HTTP, "return ok((ok as unknown as Record<string, unknown>)[`constructor`]);"), "worked-out key"],
+    ["a built key", routeWith(HTTP, 'return ok((ok as unknown as Record<string, unknown>)["con" + "structor"]);'), "computed keys can't be checked"],
+    ["a template key", routeWith(HTTP, "return ok((ok as unknown as Record<string, unknown>)[`constructor`]);"), "computed keys can't be checked"],
     ["a string key on a cast", routeWith(HTTP, 'return ok(({} as any)["constructor"]);'), ".constructor"],
     ["__proto__", routeWith(HTTP, 'return ok((request as any)["__proto__"]);'), ".__proto__"],
     // Free names: anything off the list of globals.
@@ -417,13 +418,78 @@ describe("closes the bypasses", () => {
   })
 
   it("still passes what the rules allow", () => {
-    const locals = routeWith(HTTP, "const items = [1, 2];\nconst i = 1;\nconst seen = new Set<number>();\nseen.add(items[i]);\nreturn ok({ last: items.at(-1), keys: Object.keys({ a: 1 }), first: items[0] });")
+    const locals = routeWith(
+      HTTP,
+      "const items = [1, 2];\nconst seen = new Set<number>();\nfor (let i = 0; i < items.length; i++) seen.add(items[i]);\nreturn ok({ last: items.at(-1), keys: Object.keys({ a: 1 }), first: items[0] });",
+    )
     expect(siteServerFileProblems("app/api/checkout/route.ts", locals, ctx())).toEqual([])
     const errors = withStripe("{ httpClient: Stripe.createFetchHttpClient(serverFetch) }").replace(
       "  return ok(await stripe.balance.retrieve());",
       "  try {\n    return ok(await stripe.balance.retrieve());\n  } catch (error) {\n    if (error instanceof Stripe.errors.StripeError) return ok({ failed: true });\n    throw error;\n  }",
     )
     expect(siteServerFileProblems("app/api/checkout/route.ts", errors, ctx())).toEqual([])
+  })
+})
+
+// Fix round 2: a key held in a local (`fn[k]` with k = "constr" + "uctor") reached Function.
+describe("closes the computed-key and reflection paths", () => {
+  const route = (body: string, before = "") => routeWith(HTTP, body, before)
+  const problemsOf = (code: string) => siteServerFileProblems("app/api/checkout/route.ts", code, ctx())
+  const COMPUTED = "Use a plain property name, `.get()` on a Map, or `Object.entries()`; computed keys can't be checked."
+
+  it.each([
+    ["a built key in a const", 'const k = "constr" + "uctor";\nconst F = (ok as unknown as Record<string, (code: string) => () => unknown>)[k];\nreturn ok(F("return 1")());'],
+    ["a template key in a const", "const k = `constr${\"uctor\"}`;\nreturn ok((ok as unknown as Record<string, unknown>)[k]);"],
+    ["a parameter key", "const pick = (row: Record<string, unknown>, field: string) => row[field];\nreturn ok(pick({}, \"a\"));"],
+    ["a call result key", 'const name = () => "a";\nreturn ok(({ a: 1 } as Record<string, number>)[name()]);'],
+    ["a for…of key", 'const row: Record<string, number> = { a: 1 };\nlet total = 0;\nfor (const key of ["a"]) total += row[key];\nreturn ok(total);'],
+    ["a for…in key", 'const row: Record<string, number> = { a: 1 };\nlet total = 0;\nfor (const key in row) total += row[key];\nreturn ok(total);'],
+    ["a counter assigned in the loop", "const items = [1, 2];\nlet last = 0;\nfor (let i = 0; i < 2; i++) {\n  i = 1;\n  last = items[i];\n}\nreturn ok(last);"],
+    ["a counter stepped by a variable", "const items = [1, 2];\nconst step = 1;\nlet last = 0;\nfor (let i = 0; i < 2; i += step) last = items[i];\nreturn ok(last);"],
+    ["a destructured computed key", 'const k = "a";\nconst { [k]: value } = { a: 1 } as Record<string, number>;\nreturn ok(value);'],
+  ])("refuses %s", (_name, body) => {
+    expect(problemsOf(route(body))).toContain(COMPUTED)
+  })
+
+  it("passes counters and lengths as keys", () => {
+    expect(problemsOf(route("const items = [1, 2, 3];\nconst pairs: number[] = [];\nfor (let i = 0; i < items.length - 1; i++) pairs.push(items[i + 1]);\nreturn ok(pairs);"))).toEqual([])
+    expect(problemsOf(route("const arr = [1, 2, 3];\nreturn ok(arr[arr.length - 1]);"))).toEqual([])
+    expect(problemsOf(route("const arr = [1, 2, 3];\nlet total = 0;\nfor (let i = 2; i >= 0; --i) total += arr[i * 1];\nfor (let j = 0; j < 3; j += 2) total += arr[j % 3];\nreturn ok(total);"))).toEqual([])
+  })
+
+  it.each([
+    ["the descriptor probe", "return ok(Object.values(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(() => 0)))[0].value);", ".getPrototypeOf"],
+    ["getOwnPropertyDescriptors", "return ok(Object.getOwnPropertyDescriptors(ok));", ".getOwnPropertyDescriptors"],
+    ["a string-keyed reflection", 'return ok((Object as unknown as Record<string, unknown>)["getPrototypeOf"]);', ".getPrototypeOf"],
+    ["a destructured reflection", "const { getOwnPropertyNames } = Object;\nreturn ok(getOwnPropertyNames(ok));", ".getOwnPropertyNames"],
+    ["defineProperty", 'return ok(Reflect.defineProperty(ok, "a", {}));', ".defineProperty"],
+    ["__lookupGetter__", 'return ok((ok as any).__lookupGetter__("name"));', ".__lookupGetter__"],
+    ["prototype", "return ok(ok.prototype);", ".prototype"],
+    ["setPrototypeOf", "return ok(Object.setPrototypeOf({}, null));", ".setPrototypeOf"],
+  ])("refuses %s", (_name, body, needle) => {
+    expect(problemsOf(route(body)).join("\n")).toContain(needle)
+  })
+
+  it.each([
+    ["constructor", "return ok({ constructor: 1 });"],
+    ["a string __proto__", 'return ok({ "__proto__": { a: 1 } });'],
+    ["prototype", "return ok({ prototype: {} });"],
+    ["a method named constructor", "return ok({ constructor() { return 1; } });"],
+  ])("refuses an object-literal key: %s", (_name, body) => {
+    expect(problemsOf(route(body)).join("\n")).toContain("It gives an object the key")
+  })
+
+  it("keeps a class's own constructor", () => {
+    const helper = "export class SlotTaken extends Error {\n  constructor(slot: string) {\n    super(slot);\n  }\n}\n"
+    expect(siteServerFileProblems("server/availability.ts", helper, ctx({ access: null }))).toEqual([])
+  })
+
+  it("finds memory in a factory called when the module loads", () => {
+    expect(problemsOf(route("return ok(tick());", "function makeCounter() {\n  let n = 0;\n  return () => ++n;\n}\nconst tick = makeCounter();"))).toContain(MEMORY)
+    expect(problemsOf(route("store.items.push(1);\nreturn ok(1);", "const makeStore = () => ({ items: [] as number[] });\nconst store = makeStore();"))).toContain(MEMORY)
+    // A factory of plain values, and the usual module-level consts, are fine.
+    expect(problemsOf(route("return ok(SIZE);", "function sizeOf(name: string) {\n  return name.length;\n}\nconst SIZE = sizeOf(\"contact\");"))).toEqual([])
+    expect(siteServerFileProblems("app/api/contact/route.ts", VALID_PUBLIC_FORM, ctx())).toEqual([])
   })
 })
 
