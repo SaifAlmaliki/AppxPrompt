@@ -6,11 +6,11 @@ import type { SiteFile } from "@/lib/generated-site/files"
 import { siteBackendFiles } from "@/lib/generated-site/generate/backend"
 import { siteSchemaFiles, siteTypesFile } from "@/lib/generated-site/generate/data"
 import { siteFontsFile } from "@/lib/generated-site/generate/fonts"
-import { SITE_HTTP_FILE, siteEnvFile, siteHostsFile } from "@/lib/generated-site/generate/server"
+import { siteHostsFile } from "@/lib/generated-site/generate/server"
 import { siteConfigFile, siteShellFiles } from "@/lib/generated-site/generate/shell"
 import { siteGlobalsCss } from "@/lib/generated-site/generate/tokens"
 import { siteOwnerFiles } from "@/lib/generated-site/owner-files"
-import { siteServerFiles } from "@/lib/generated-site/server-files"
+import { generatedSiteServerFiles, siteServerFiles } from "@/lib/generated-site/server-files"
 import type { SitePlan } from "@/lib/site-protocol"
 
 const FIXED_PATHS = [
@@ -21,11 +21,13 @@ const FIXED_PATHS = [
   "app/opengraph-image.tsx",
   "app/robots.ts",
   "app/sitemap.ts",
+  "lib/api.ts",
   "lib/env.ts",
   "lib/fonts.ts",
   "lib/site-config.ts",
   "lib/site-hosts.json",
   "lib/types.ts",
+  "server/auth.ts",
   "server/data.ts",
   "server/http.ts",
   "server/owner.ts",
@@ -73,8 +75,7 @@ export function generatedSiteFiles(plan: SitePlan): SiteFile[] {
     ...siteSchemaFiles(collections),
     { path: "lib/types.ts", content: siteTypesFile(collections) },
     ...siteBackendFiles({ ...normalized, collections }),
-    { path: "lib/env.ts", content: siteEnvFile() },
-    { path: "server/http.ts", content: SITE_HTTP_FILE },
+    ...generatedSiteServerFiles(normalized),
     ...siteServerFiles({ ...normalized, collections }),
     ...siteOwnerFiles(normalized),
     { path: "lib/site-hosts.json", content: siteHostsFile(plan.backend) },

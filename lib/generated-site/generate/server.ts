@@ -1,7 +1,7 @@
 // Writes a generated site's server plumbing: lib/env.ts, which checks its secrets, server/http.ts, which
 // every route answers through, and lib/site-hosts.json, the hosts its security headers allow.
 
-import type { SiteBackend } from "@/lib/site-protocol"
+import type { SiteBackend, SiteLocale, SitePlan } from "@/lib/site-protocol"
 
 /** A server environment variable the site reads through lib/env.ts. `schema` is Zod 4 source. */
 export type SiteEnvVar = { name: string; schema: string; purpose: string }
@@ -31,6 +31,21 @@ export const SITE_ENV_VARS: readonly SiteEnvVar[] = [
     name: "APPXPROMPT_SERVER_KEY",
     schema: "z.string().min(1).optional()",
     purpose: "The site's key to its data on AppxPrompt. Only server/data.ts sends it, and only to that API.",
+  },
+  {
+    name: "APPX_ALLOWED_HOSTS",
+    schema: "z.string().min(1).optional()",
+    purpose: "The hosts the site's routes may call, comma-separated. Set by AppxPrompt from the connected services.",
+  },
+  {
+    name: "APPX_SECRET_NAMES",
+    schema: "z.string().min(1).optional()",
+    purpose: "The names of the services' secret credentials, comma-separated, so no answer carries one. Set by AppxPrompt.",
+  },
+  {
+    name: "APPX_INTERNAL_SECRET",
+    schema: "z.string().min(1).optional()",
+    purpose: "Marks AppxPrompt's own calls in the preview. Set by AppxPrompt; never send it anywhere.",
   },
 ]
 
@@ -66,9 +81,120 @@ ${server}  },
 `
 }
 
-export const SITE_HTTP_FILE = `import "server-only";
+export type SiteServerMessages = Record<
+  "failed" | "tooLong" | "tooMany" | "taken" | "badInput" | "notConnected" | "signIn" | "forbidden",
+  string
+>
 
+/** What a site's routes and lib/api.ts tell a visitor, in the plan's language. */
+export const SITE_SERVER_MESSAGES: Record<SiteLocale, SiteServerMessages> = {
+  en: {
+    failed: "Something went wrong. Try again.",
+    tooLong: "This took too long. Try again.",
+    tooMany: "Too many tries. Wait a minute and try again.",
+    taken: "That was just taken. Choose another.",
+    badInput: "Some details are missing or wrong.",
+    notConnected: "This isn't set up yet.",
+    signIn: "Sign in to continue.",
+    forbidden: "You can't do that.",
+  },
+  ar: {
+    failed: "حدث خطأ ما. حاول مرة أخرى.",
+    tooLong: "استغرق هذا وقتًا طويلًا. حاول مرة أخرى.",
+    tooMany: "محاولات كثيرة. انتظر دقيقة ثم حاول مرة أخرى.",
+    taken: "تم حجز هذا للتو. اختر غيره.",
+    badInput: "بعض التفاصيل ناقصة أو غير صحيحة.",
+    notConnected: "هذه الميزة غير مُعدّة بعد.",
+    signIn: "سجّل الدخول للمتابعة.",
+    forbidden: "لا يمكنك القيام بذلك.",
+  },
+}
+
+/**
+ * The content of server/http.ts: Phase 2's answers and helpers, the route kit (lib/appx-server/runtime) bound to the
+ * site's env, and requireCredential. AppxPrompt's origin is baked in, so publishing rewrites it.
+ */
+export function siteHttpFile(plan: SitePlan): string {
+  const messages = SITE_SERVER_MESSAGES[plan.locale === "ar" ? "ar" : "en"]
+  return `import "server-only";
+
+import { unstable_rethrow } from "next/navigation";
+import { after } from "next/server";
 import type { z } from "zod";
+
+import {
+  BadRequest,
+  Conflict,
+  Forbidden,
+  HoneypotTripped,
+  RateLimited,
+  ServiceNotConnected,
+  SiteError,
+} from "@/lib/appx-server/errors";
+import { createServerKit } from "@/lib/appx-server/runtime";
+import { env } from "@/lib/env";
+
+// server/data.ts has its own SignInRequired, which routes import from there.
+export { BadRequest, Conflict, Forbidden, HoneypotTripped, RateLimited, ServiceNotConnected, SiteError };
+
+/** What a route tells the visitor, in the site's language. */
+const MESSAGES = ${JSON.stringify(messages, null, 2)};
+
+/** AppxPrompt, where the kit reports calls and asks about form limits. */
+const APP_URL: string | null = ${JSON.stringify(siteAppOrigin() ?? null)};
+
+const SERVER_KEY = "APPXPROMPT_SERVER_KEY";
+const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+// AppxPrompt's own variables, which are never a service's credential.
+const APPX_NAME = /^APPX(PROMPT)?_/;
+// Hidden from every answer too, though no route reads them.
+const APPX_SECRETS = ["APPX_OWNER_SECRET", "APPX_PREVIEW_SECRET", "APPX_INTERNAL_SECRET"];
+
+function setValue(name: string): string | undefined {
+  const value = process.env[name];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** The names of the site's secrets: its server key and the services' secrets AppxPrompt lists. Read on each call. */
+export function secretNames(): string[] {
+  const listed = (process.env.APPX_SECRET_NAMES ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => ENV_NAME.test(name));
+  return [...new Set([SERVER_KEY, ...listed])];
+}
+
+/**
+ * A service's credential, read when the route runs. When it isn't set, this throws ServiceNotConnected, which answers
+ * 503 not_connected naming \`service\`, so the site's owner can connect it.
+ */
+export function requireCredential(name: string, service: string): string {
+  if (!ENV_NAME.test(name) || APPX_NAME.test(name)) throw new Error("That isn't the name of a service's credential.");
+  const value = setValue(name);
+  if (value === undefined) throw new ServiceNotConnected(service);
+  return value;
+}
+
+export const kit = createServerKit({
+  messages: MESSAGES,
+  secrets: () =>
+    [...secretNames(), ...APPX_SECRETS].flatMap((name) => {
+      const value = setValue(name);
+      return value === undefined ? [] : [value];
+    }),
+  allowedHosts: () => (env.APPX_ALLOWED_HOSTS ?? "").split(","),
+  internalSecret: () => env.APPX_INTERNAL_SECRET,
+  appUrl: () => APP_URL ?? undefined,
+  projectId: () => env.APPX_PROJECT_ID,
+  serverKey: () => env.APPXPROMPT_SERVER_KEY,
+  // Only on Vercel does a proxy vouch for x-forwarded-for.
+  trustForwardedFor: Boolean(process.env.VERCEL),
+  source: process.env.NODE_ENV === "development" ? "preview" : "live",
+  defer: (work) => after(work),
+  rethrow: unstable_rethrow,
+});
+
+export const { route, readJson, readForm, readText, serverFetch, verifyHmacSignature, idempotencyKeyOf } = kit;
 
 export const FAIL_STATUS = {
   bad_request: 400,
@@ -140,6 +266,10 @@ function isNamed(error: unknown, name: string): error is Error & { field?: unkno
 
 /** The answer for anything a route throws. Unexpected errors are logged here and never sent to the visitor. */
 export function jsonError(error: unknown): Response {
+  // The kit's errors and a busy backend, answered in the site's language.
+  if (error instanceof SiteError || error instanceof HoneypotTripped || isNamed(error, "BackendBusy")) {
+    return kit.jsonError(error);
+  }
   if (error instanceof HttpError) return fail(error.code, error.message, { service: error.service });
   if (isNamed(error, "RecordConflictError"))
     return fail("conflict", error.message, { field: typeof error.field === "string" ? error.field : undefined });
@@ -154,7 +284,7 @@ export function jsonError(error: unknown): Response {
   }
   if (error instanceof SyntaxError) return fail("bad_request", "The request wasn't valid JSON.");
   console.error(error);
-  return json({ error: { code: "unavailable", message: "Something went wrong. Try again." } }, 500);
+  return json({ error: { code: "unavailable", message: MESSAGES.failed } }, 500);
 }
 
 /** Wraps a route handler so whatever it throws becomes a \`jsonError\` answer. */
@@ -163,6 +293,8 @@ export function withErrors<A extends unknown[]>(handler: (request: Request, ...a
     try {
       return await handler(request, ...args);
     } catch (error) {
+      // redirect(), notFound() and the like are Next's to answer.
+      unstable_rethrow(error);
       return jsonError(error);
     }
   };
@@ -191,6 +323,7 @@ export async function fetchWithTimeout(input: string | URL, init?: RequestInit, 
   }
 }
 `
+}
 
 /** The hosts a site's security headers allow, besides its own. */
 export type SiteHosts = { images: string[]; connect: string[]; frameAncestors: string[] }

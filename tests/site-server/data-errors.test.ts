@@ -11,6 +11,7 @@ import { SignInRequired } from "@/site-template/lib/appx-server/errors"
 import { createServerKit, type ServerKitConfig } from "@/site-template/lib/appx-server/runtime"
 
 import { loadSiteModule } from "../generated-site/load"
+import { SITE_HTTP_EXTERNALS } from "../generated-site/site-http"
 import { SITE_PLAN_FIXTURE } from "../generated-site/site-plan-fixture"
 
 const MESSAGES = {
@@ -93,7 +94,7 @@ function loadData(fetch: unknown, plan: SitePlan = PLAN) {
   return loadSiteModule(
     [...generatedSiteFiles(plan), ENTRY],
     "entry.ts",
-    { "server-only": {}, zod: zodModule, "@/lib/env": { env: { APPXPROMPT_SERVER_KEY: "server-key" } } },
+    { "server-only": {}, zod: zodModule, "@/lib/env": { env: { APPXPROMPT_SERVER_KEY: "server-key" } }, ...SITE_HTTP_EXTERNALS },
     { fetch, AbortSignal },
   ).data
 }
@@ -254,6 +255,21 @@ describe("route: Phase 5's data errors and idempotent creates", () => {
     const error = await loadData(busy.fetch).asApp().collection("bookings").list().catch((e: unknown) => e)
     const answered = kit.jsonError(error)
     expect([answered.status, await answered.json()]).toEqual([503, { error: { code: "unavailable", message: MESSAGES.tooMany } }])
+  })
+
+  it("names the gateway's 429 BackendBusy, which the kit matches by name", async () => {
+    const busy = fakeGateway(() => ({ status: 429, body: {} }))
+    const error = await loadData(busy.fetch).asApp().collection("bookings").list().catch((e: unknown) => e)
+    expect(error).toMatchObject({ name: "BackendBusy", status: 429, message: COPY.unreachable })
+    const { kit } = setup()
+    for (const thrown of [
+      Object.assign(new Error("Busy."), { name: "BackendBusy" }),
+      // What sites generated before BackendBusy throw.
+      new Error("The backend answered 429"),
+    ]) {
+      const answered = kit.jsonError(thrown)
+      expect([answered.status, await answered.json()]).toEqual([503, { error: { code: "unavailable", message: MESSAGES.tooMany } }])
+    }
   })
 
   it("answers a booking whose honeypot is filled with silent success", async () => {

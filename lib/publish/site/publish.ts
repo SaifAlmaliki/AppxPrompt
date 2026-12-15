@@ -242,7 +242,8 @@ export function createSitePublisher(deps: SitePublishDeps) {
 
   async function envContext(projectId: string, name: string, config: SitesConfig): Promise<SiteEnvContext> {
     const [runtimeSecrets, credentials] = await Promise.all([deps.runtimeSecrets(projectId), deps.credentials(projectId)])
-    return { projectId, siteUrl: siteUrl(name, config), runtimeSecrets, credentials }
+    // No services reach the live site yet, so no hosts and no secret names.
+    return { projectId, siteUrl: siteUrl(name, config), runtimeSecrets, credentials, allowedHosts: [], secretNames: [] }
   }
 
   /**

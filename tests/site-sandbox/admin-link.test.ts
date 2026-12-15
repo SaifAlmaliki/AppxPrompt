@@ -7,6 +7,7 @@ import type { SitePlan } from "@/lib/site-protocol"
 import { safeReturnPath, verifyPreviewToken } from "@/site-template/appx/preview-auth"
 
 import { loadSiteModule } from "../generated-site/load"
+import { SITE_HTTP_EXTERNALS } from "../generated-site/site-http"
 import { SITE_PLAN_FIXTURE } from "../generated-site/site-plan-fixture"
 
 const A = "11111111-1111-4111-8111-111111111111"
@@ -23,6 +24,7 @@ function siteOwner() {
     "server-only": {},
     "@/lib/env": { env },
     "next/headers": { cookies: async () => ({ get: () => undefined }) },
+    ...SITE_HTTP_EXTERNALS,
   })
 }
 
@@ -31,6 +33,7 @@ function siteOwnerRoute() {
     "server-only": {},
     "@/lib/env": { env },
     "next/headers": { cookies: async () => ({ get: () => undefined }) },
+    ...SITE_HTTP_EXTERNALS,
   })
 }
 

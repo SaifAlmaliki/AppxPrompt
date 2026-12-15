@@ -1,10 +1,24 @@
+import { pathToFileURL } from "node:url"
+
 import { parse } from "@babel/parser"
+import { notFound, redirect } from "next/navigation"
 import * as zodModule from "zod"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { SITE_ENV_VARS, SITE_HTTP_FILE, siteEnvFile, siteHostsFile } from "@/lib/generated-site/generate/server"
+import type { SiteFile } from "@/lib/generated-site/files"
+import { SITE_ENV_VARS, SITE_SERVER_MESSAGES, siteEnvFile, siteHostsFile, siteHttpFile } from "@/lib/generated-site/generate/server"
+import { generatedSiteServerFiles } from "@/lib/generated-site/server-files"
+import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/site-files"
+import type { SitePlan } from "@/lib/site-protocol"
+import { ServiceNotConnected } from "@/site-template/lib/appx-server/errors"
 
 import { loadSiteModule } from "./load"
+import { SITE_HTTP_EXTERNALS } from "./site-http"
+import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
+import { templateRequire } from "./template-deps"
+
+const PLAN = SITE_PLAN_FIXTURE
+const SITE_HTTP_FILE = siteHttpFile(PLAN)
 
 // Never answers until its signal aborts, like a service that hangs.
 function hangingFetch(_input: unknown, init?: RequestInit) {
@@ -17,7 +31,7 @@ function loadHttp(globals: Record<string, unknown> = {}) {
   return loadSiteModule(
     [{ path: "server/http.ts", content: SITE_HTTP_FILE }],
     "server/http.ts",
-    { "server-only": {}, zod: zodModule },
+    { "server-only": {}, zod: zodModule, "@/lib/env": { env: {} }, ...SITE_HTTP_EXTERNALS },
     globals,
   )
 }
@@ -190,6 +204,9 @@ describe("siteEnvFile", () => {
       "APPX_OWNER_SECRET",
       "APPX_PREVIEW_SECRET",
       "APPXPROMPT_SERVER_KEY",
+      "APPX_ALLOWED_HOSTS",
+      "APPX_SECRET_NAMES",
+      "APPX_INTERNAL_SECRET",
     ])
     for (const variable of SITE_ENV_VARS.slice(1)) {
       expect(variable.schema, variable.name).toBe("z.string().min(1).optional()")
@@ -288,5 +305,392 @@ describe("siteHostsFile", () => {
     const backend = { apiPath: "/api/apps/p1", authUrl: "https://auth.x/api/auth", authKey: null, services: [] }
     expect(siteHostsFile(backend, { publish: true })).toBe(siteHostsFile(backend))
     expect(siteHostsFile(null, { publish: false })).toBe(siteHostsFile(null))
+  })
+})
+
+const BACKEND = { apiPath: "/api/apps/p1", authUrl: "https://auth.cloudhike.test/api/auth", authKey: "ck_pub", services: [] }
+const CONNECTED: SitePlan = { ...PLAN, backend: BACKEND }
+
+const fileOf = (files: SiteFile[], path: string) => {
+  const found = files.find((f) => f.path === path)
+  if (!found) throw new Error(`No ${path}`)
+  return found.content
+}
+
+function loadHttpWith(env: Record<string, unknown>, plan: SitePlan = PLAN) {
+  return loadSiteModule([{ path: "server/http.ts", content: siteHttpFile(plan) }], "server/http.ts", {
+    "server-only": {},
+    zod: zodModule,
+    "@/lib/env": { env },
+    ...SITE_HTTP_EXTERNALS,
+  })
+}
+
+describe("generatedSiteServerFiles", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const files = generatedSiteServerFiles(PLAN)
+  const env = fileOf(files, "lib/env.ts")
+  const http = fileOf(files, "server/http.ts")
+
+  it("writes lib/env.ts, server/http.ts, server/auth.ts and lib/api.ts from the plan alone", () => {
+    expect(files.map((f) => f.path).sort()).toEqual(["lib/api.ts", "lib/env.ts", "server/auth.ts", "server/http.ts"])
+    expect(generatedSiteServerFiles(PLAN)).toEqual(generatedSiteServerFiles(structuredClone(PLAN)))
+    expect(generatedSiteServerFiles.length).toBe(1)
+    for (const f of files) expect(generatedSiteFiles(PLAN)).toContainEqual(f)
+  })
+
+  it("keeps lib/env.ts Phase 2's, with the new system names and no credentials", () => {
+    expect(env).toBe(siteEnvFile())
+    expect(env).toMatch(/^import "server-only";/)
+    expect(env).toContain("SITE_URL")
+    for (const name of ["APPX_ALLOWED_HOSTS", "APPX_SECRET_NAMES", "APPX_INTERNAL_SECRET"]) {
+      expect(env).toContain(`${name}: z.string().min(1).optional(),`)
+    }
+    expect(env).not.toMatch(/APPX_APP_URL|OPENAI|SECRET_NAMES\s*=|requireCredential/)
+  })
+
+  it("touches process.env only in server/http.ts (credentials and VERCEL) and lib/api.ts (NODE_ENV)", () => {
+    const readers = files.filter((f) => f.path !== "lib/env.ts" && f.content.includes("process.env")).map((f) => f.path)
+    expect(readers.sort()).toEqual(["lib/api.ts", "server/http.ts"])
+    const api = fileOf(files, "lib/api.ts")
+    expect([...new Set(api.match(/process\.env[.[][A-Za-z_]*/g))]).toEqual(["process.env.NODE_ENV"])
+    expect([...new Set(http.match(/process\.env[.[][A-Za-z_]*/g))].sort()).toEqual([
+      "process.env.APPX_SECRET_NAMES",
+      "process.env.NODE_ENV",
+      "process.env.VERCEL",
+      "process.env[name",
+    ])
+    expect(http).toContain("trustForwardedFor: Boolean(process.env.VERCEL)")
+  })
+
+  it("binds the route kit in server/http.ts and keeps Phase 2's exports", () => {
+    for (const name of ["ok", "fail", "jsonError", "HttpError", "withErrors", "parseJson", "fetchWithTimeout"]) {
+      expect(http).toMatch(new RegExp(`export (?:async )?(?:function|class|const) ${name}\\b`))
+    }
+    expect(http).toContain('import { unstable_rethrow } from "next/navigation";')
+    expect(http).toContain('import { after } from "next/server";')
+    expect(http).toContain('import { createServerKit } from "@/lib/appx-server/runtime";')
+    expect(http).not.toMatch(/from "@\/server\/data"/)
+    const loaded = loadHttpWith({})
+    for (const name of ["route", "readJson", "readForm", "readText", "serverFetch", "verifyHmacSignature", "idempotencyKeyOf"]) {
+      expect(typeof loaded[name], name).toBe("function")
+    }
+    for (const name of ["ServiceNotConnected", "Forbidden", "Conflict", "RateLimited", "BadRequest", "HoneypotTripped", "SiteError"]) {
+      expect(typeof loaded[name], name).toBe("function")
+    }
+    // server/data.ts exports SignInRequired; server/http.ts doesn't, so a route never imports two.
+    expect(loaded.SignInRequired).toBeUndefined()
+    expect(loaded.ServiceNotConnected).toBe(ServiceNotConnected)
+  })
+
+  it("bakes AppxPrompt's origin in, and no APPX_APP_URL", () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://appxprompt.com/")
+    expect(siteHttpFile(PLAN)).toContain('const APP_URL: string | null = "https://appxprompt.com";')
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", undefined)
+    expect(siteHttpFile(PLAN)).toContain("const APP_URL: string | null = null;")
+    expect(siteHttpFile(PLAN)).not.toContain("APPX_APP_URL")
+  })
+
+  it("withErrors lets redirect and notFound through", async () => {
+    const loaded = loadHttpWith({})
+    await expect(loaded.withErrors(() => redirect("/x"))(new Request("https://x"))).rejects.toMatchObject({
+      digest: expect.stringMatching(/^NEXT_REDIRECT;/),
+    })
+    await expect(loaded.withErrors(() => notFound())(new Request("https://x"))).rejects.toMatchObject({
+      digest: expect.stringMatching(/^NEXT_HTTP_ERROR_FALLBACK;404/),
+    })
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const failed = await loaded.withErrors(() => {
+      throw new Error("x")
+    })(new Request("https://x"))
+    expect([failed.status, await failed.json()]).toEqual([500, { error: { code: "unavailable", message: SITE_SERVER_MESSAGES.en.failed } }])
+  })
+
+  it("lists the secrets by name at call time: the server key and APPX_SECRET_NAMES", () => {
+    const loaded = loadHttpWith({})
+    vi.stubEnv("APPX_SECRET_NAMES", undefined)
+    expect(loaded.secretNames()).toEqual(["APPXPROMPT_SERVER_KEY"])
+    vi.stubEnv("APPX_SECRET_NAMES", " OPENAI_API_KEY ,STRIPE_SECRET_KEY,,bad-name,APPXPROMPT_SERVER_KEY")
+    expect(loaded.secretNames()).toEqual(["APPXPROMPT_SERVER_KEY", "OPENAI_API_KEY", "STRIPE_SECRET_KEY"])
+  })
+
+  it("requireCredential reads process.env when called, and answers 503 not_connected naming the service when unset", async () => {
+    const loaded = loadHttpWith({})
+    vi.stubEnv("OPENAI_API_KEY", undefined)
+    expect(() => loaded.requireCredential("OPENAI_API_KEY", "openai")).toThrow(ServiceNotConnected)
+    vi.stubEnv("OPENAI_API_KEY", "")
+    let thrown: unknown
+    try {
+      loaded.requireCredential("OPENAI_API_KEY", "openai")
+    } catch (error) {
+      thrown = error
+    }
+    const answered = loaded.jsonError(thrown)
+    expect([answered.status, await answered.json()]).toEqual([
+      503,
+      { error: { code: "not_connected", message: SITE_SERVER_MESSAGES.en.notConnected, service: "openai" } },
+    ])
+    const routed = await loaded.route(async () => loaded.ok({ key: loaded.requireCredential("OPENAI_API_KEY", "openai") }))(new Request("https://x/api/a"), {})
+    expect([routed.status, (await routed.json()).error.service]).toEqual([503, "openai"])
+
+    vi.stubEnv("OPENAI_API_KEY", "sk-test-0123456789")
+    expect(loaded.requireCredential("OPENAI_API_KEY", "openai")).toBe("sk-test-0123456789")
+    // AppxPrompt's own names are never a service's credential.
+    vi.stubEnv("APPXPROMPT_SERVER_KEY", "server-key-0123456789")
+    expect(() => loaded.requireCredential("APPXPROMPT_SERVER_KEY", "x")).toThrow()
+    expect(() => loaded.requireCredential("APPX_OWNER_SECRET", "x")).toThrow()
+  })
+
+  it("blocks an answer that carries a secret APPX_SECRET_NAMES lists", async () => {
+    const loaded = loadHttpWith({})
+    vi.stubEnv("APPX_SECRET_NAMES", "OPENAI_API_KEY")
+    vi.stubEnv("OPENAI_API_KEY", "sk-test-0123456789")
+    const leak = loaded.route(async () => loaded.ok({ key: loaded.requireCredential("OPENAI_API_KEY", "openai") }))
+    const response = await leak(new Request("https://x/api/a"), {})
+    expect(response.status).toBe(500)
+    expect(await response.text()).not.toContain("sk-test-0123456789")
+    // Not listed, the same value isn't known to be secret.
+    vi.stubEnv("APPX_SECRET_NAMES", "")
+    expect((await leak(new Request("https://x/api/a"), {})).status).toBe(200)
+  })
+
+  it("builds with no credentials set", async () => {
+    const { createEnv } = (await import(pathToFileURL(templateRequire.resolve("@t3-oss/env-nextjs")).href)) as {
+      createEnv: (options: unknown) => Record<string, unknown>
+    }
+    const zod = await import(pathToFileURL(templateRequire.resolve("zod")).href)
+    const loaded = loadSiteModule(
+      [{ path: "lib/env.ts", content: env }],
+      "lib/env.ts",
+      { "server-only": {}, "@t3-oss/env-nextjs": { createEnv }, zod },
+      { process: { env: { NODE_ENV: "production" } } },
+    )
+    expect(loaded.env.SITE_URL).toBe("http://localhost:3000")
+    expect(loaded.env.APPX_ALLOWED_HOSTS).toBeUndefined()
+  })
+
+  it("words the kit's answers in the plan's language", () => {
+    const ar = fileOf(generatedSiteServerFiles({ ...PLAN, locale: "ar" }), "server/http.ts")
+    expect(ar).toContain("حدث خطأ ما")
+    expect(SITE_SERVER_MESSAGES.en).toEqual({
+      failed: "Something went wrong. Try again.",
+      tooLong: "This took too long. Try again.",
+      tooMany: "Too many tries. Wait a minute and try again.",
+      taken: "That was just taken. Choose another.",
+      badInput: "Some details are missing or wrong.",
+      notConnected: "This isn't set up yet.",
+      signIn: "Sign in to continue.",
+      forbidden: "You can't do that.",
+    })
+    expect(SITE_SERVER_MESSAGES.ar).toEqual({
+      failed: "حدث خطأ ما. حاول مرة أخرى.",
+      tooLong: "استغرق هذا وقتًا طويلًا. حاول مرة أخرى.",
+      tooMany: "محاولات كثيرة. انتظر دقيقة ثم حاول مرة أخرى.",
+      taken: "تم حجز هذا للتو. اختر غيره.",
+      badInput: "بعض التفاصيل ناقصة أو غير صحيحة.",
+      notConnected: "هذه الميزة غير مُعدّة بعد.",
+      signIn: "سجّل الدخول للمتابعة.",
+      forbidden: "لا يمكنك القيام بذلك.",
+    })
+  })
+
+  it.each([...files, ...generatedSiteServerFiles({ ...CONNECTED, locale: "ar" })].map((f) => [f.path, f]))("%s parses", (_path, f) => {
+    expect(() => parse(f.content, { sourceType: "module", plugins: ["typescript", "jsx"] })).not.toThrow()
+    expect(f.content).not.toMatch(/:\s*any\b|\bas any\b|<any>/)
+  })
+
+  it("puts plan values into code through JSON.stringify", () => {
+    const hostile = { ...BACKEND, authUrl: 'https://auth.x/"; throw 1; "', authKey: 'k"\n; evil()' }
+    const auth = fileOf(generatedSiteServerFiles({ ...PLAN, backend: hostile }), "server/auth.ts")
+    expect(auth).toContain(`const AUTH_URL: string | null = ${JSON.stringify(hostile.authUrl)};`)
+    expect(auth).toContain(`const AUTH_KEY: string | null = ${JSON.stringify(hostile.authKey)};`)
+    expect(() => parse(auth, { sourceType: "module", plugins: ["typescript"] })).not.toThrow()
+    // Only an https sign-in address is called.
+    const plain = fileOf(generatedSiteServerFiles({ ...PLAN, backend: { ...BACKEND, authUrl: "http://auth.x" } }), "server/auth.ts")
+    expect(plain).toContain("const AUTH_URL: string | null = null;")
+  })
+
+  it("treats the new files as generated", () => {
+    expect(GENERATED_SITE_PATHS("server/http.ts") && GENERATED_SITE_PATHS("lib/api.ts") && GENERATED_SITE_PATHS("server/auth.ts")).toBe(true)
+    expect(GENERATED_SITE_PATHS("server/availability.ts")).toBe(false)
+    expect(generatedSiteFiles(PLAN).some((f) => f.path === "server/http.ts")).toBe(true)
+  })
+})
+
+describe("server/auth.ts", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const ENTRY: SiteFile = {
+    path: "entry.ts",
+    content: 'export * from "@/server/auth";\nexport { BackendBusy, SignInRequired } from "@/server/data";\n',
+  }
+
+  function loadAuth(env: Record<string, unknown> = { APPX_ALLOWED_HOSTS: "auth.cloudhike.test" }, plan: SitePlan = CONNECTED) {
+    return loadSiteModule([...generatedSiteFiles(plan), ENTRY], "entry.ts", {
+      "server-only": {},
+      zod: zodModule,
+      "@/lib/env": { env },
+      ...SITE_HTTP_EXTERNALS,
+    })
+  }
+
+  const signedIn = (token = "tok_123") => new Request("https://site.test/api/me", { headers: { authorization: `Bearer ${token}` } })
+
+  it("asks CloudHike Auth whose the bearer token is, through serverFetch", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ user: { id: "u1", email: "ana@example.com", name: "" } }),
+    )
+    vi.stubGlobal("fetch", fetch)
+    const auth = loadAuth()
+    expect(await auth.getCaller(signedIn())).toEqual({ id: "u1", email: "ana@example.com", name: "ana" })
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe("https://auth.cloudhike.test/api/auth/get-session")
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer tok_123")
+    expect(new Headers(init?.headers).get("x-api-key")).toBe("ck_pub")
+    expect(init?.redirect).toBe("manual")
+  })
+
+  it("is null when signed out, and requireCaller throws data.ts's SignInRequired", async () => {
+    const fetch = vi.fn(async () => Response.json({ message: "no" }, { status: 401 }))
+    vi.stubGlobal("fetch", fetch)
+    const auth = loadAuth()
+    expect(await auth.getCaller(new Request("https://site.test/api/me"))).toBeNull()
+    expect(await auth.getCaller(new Request("https://site.test/api/me", { headers: { "x-device-id": "d".repeat(64) } }))).toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await auth.getCaller(signedIn())).toBeNull()
+    const error = await auth.requireCaller(signedIn()).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(auth.SignInRequired)
+    // Without a backend there's nobody to ask.
+    expect(await loadAuth(undefined, PLAN).getCaller(signedIn())).toBeNull()
+  })
+
+  it("throws when sign-in is down or busy, rather than calling the visitor signed out", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 502 })))
+    await expect(loadAuth().getCaller(signedIn())).rejects.toThrow("Sign-in answered 502")
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 429 })))
+    const auth = loadAuth()
+    const busy = await auth.getCaller(signedIn()).catch((e: unknown) => e)
+    expect(busy).toBeInstanceOf(auth.BackendBusy)
+  })
+
+  it("never calls the sign-in host unless it's an allowed host", async () => {
+    const fetch = vi.fn(async () => Response.json({ user: { id: "u1", email: "a@b.c" } }))
+    vi.stubGlobal("fetch", fetch)
+    await expect(loadAuth({}).getCaller(signedIn())).rejects.toThrow(/allowed hosts/)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe("lib/api.ts", () => {
+  const HOSTS = { connect: [], frameAncestors: ["https://appxprompt.com"], images: [] }
+
+  function loadApi(options: { fetch: unknown; nodeEnv?: string; framed?: boolean; hosts?: unknown; authHeaders?: () => Promise<Record<string, string>> }) {
+    const parent = { postMessage: vi.fn() }
+    const window: Record<string, unknown> = {}
+    window.parent = options.framed === false ? window : parent
+    const api = loadSiteModule(
+      [{ path: "lib/api.ts", content: fileOf(generatedSiteServerFiles(PLAN), "lib/api.ts") }],
+      "lib/api.ts",
+      {
+        react: { useState: vi.fn(), useCallback: vi.fn() },
+        "@/lib/backend": { authHeaders: options.authHeaders ?? (async () => ({ authorization: "Bearer tok" })) },
+        "@/lib/site-hosts.json": { __esModule: true, default: options.hosts ?? HOSTS },
+      },
+      { fetch: options.fetch, window, process: { env: { NODE_ENV: options.nodeEnv ?? "development" } } },
+    )
+    return { api, parent }
+  }
+
+  const answer = (body: unknown, status = 200) => Response.json(body, { status })
+
+  it("is client code that imports nothing server-only and never the inspector protocol", () => {
+    const code = fileOf(generatedSiteServerFiles(PLAN), "lib/api.ts")
+    expect(code).toMatch(/^"use client";/)
+    expect(code).not.toMatch(/server-only|@\/lib\/env|@\/server\/|inspector-protocol|appx\//)
+    expect(code).toContain('import hosts from "@/lib/site-hosts.json";')
+  })
+
+  it("POSTs JSON with who's asking and the idempotency key, and returns the answer", async () => {
+    const fetch = vi.fn(async (_path: string, _init: RequestInit) => answer({ id: "b1" }))
+    const { api } = loadApi({ fetch })
+    expect(await api.callApi("/api/book", { time: "09:00" }, { idempotencyKey: "k".repeat(32) })).toEqual({ id: "b1" })
+    const [path, init] = fetch.mock.calls[0]
+    expect(path).toBe("/api/book")
+    expect(init.method).toBe("POST")
+    expect(init.body).toBe('{"time":"09:00"}')
+    expect(init.credentials).toBe("same-origin")
+    const headers = new Headers(init.headers)
+    expect(headers.get("content-type")).toBe("application/json")
+    expect(headers.get("authorization")).toBe("Bearer tok")
+    expect(headers.get("idempotency-key")).toBe("k".repeat(32))
+    await api.callApi("/api/ping")
+    expect(new Headers(fetch.mock.calls[1][1].headers).has("idempotency-key")).toBe(false)
+    expect(fetch.mock.calls[1][1].body).toBe("{}")
+  })
+
+  it("throws ApiError in the route's own words", async () => {
+    const fetch = vi.fn(async () => answer({ error: { code: "conflict", message: "Taken.", field: "slot" } }, 409))
+    const { api } = loadApi({ fetch })
+    const error = await api.callApi("/api/book", {}).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(api.ApiError)
+    expect(error).toMatchObject({ status: 409, code: "conflict", message: "Taken.", field: "slot" })
+
+    const down = loadApi({
+      fetch: async () => {
+        throw new TypeError("network")
+      },
+    }).api
+    await expect(down.callApi("/api/book")).rejects.toMatchObject({ status: 0, code: "unavailable", message: SITE_SERVER_MESSAGES.en.failed })
+    const garbled = loadApi({ fetch: async () => new Response("<html>", { status: 502 }) }).api
+    await expect(garbled.callApi("/api/book")).rejects.toMatchObject({ status: 502, code: "unavailable", message: SITE_SERVER_MESSAGES.en.failed })
+  })
+
+  it("only calls the site's own routes", async () => {
+    const fetch = vi.fn()
+    const { api } = loadApi({ fetch })
+    for (const path of ["https://evil.test/api", "//evil.test/api", "api/book", "/\\evil.test"]) {
+      await expect(api.callApi(path), path).rejects.toThrow(TypeError)
+    }
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it("asks the framing workspace to connect a service, in development only", async () => {
+    const notConnected = async () => answer({ error: { code: "not_connected", message: "x", service: "openai" } }, 503)
+    const dev = loadApi({ fetch: notConnected })
+    await expect(dev.api.callApi("/api/write")).rejects.toMatchObject({ code: "not_connected", service: "openai" })
+    expect(dev.parent.postMessage).toHaveBeenCalledWith({ channel: "appx-inspector", type: "service-needed", slug: "openai" }, "https://appxprompt.com")
+
+    for (const quiet of [
+      loadApi({ fetch: notConnected, nodeEnv: "production" }),
+      loadApi({ fetch: notConnected, framed: false }),
+      loadApi({ fetch: notConnected, hosts: { frameAncestors: ["https://*.example.com"] } }),
+      loadApi({ fetch: notConnected, hosts: { frameAncestors: [] } }),
+      loadApi({ fetch: async () => answer({ error: { code: "not_connected", message: "x", service: "../x" } }, 503) }),
+    ]) {
+      await expect(quiet.api.callApi("/api/write")).rejects.toMatchObject({ code: "not_connected" })
+      expect(quiet.parent.postMessage).not.toHaveBeenCalled()
+    }
+  })
+
+  it("makes idempotency keys the kit accepts", () => {
+    const code = fileOf(generatedSiteServerFiles(PLAN), "lib/api.ts")
+    expect(code).toContain("export function useIdempotencyKey(): { key: string; reset(): void }")
+    const react = {
+      useState: <T,>(init: () => T) => [init(), vi.fn()],
+      useCallback: <T,>(fn: T) => fn,
+    }
+    const api = loadSiteModule([{ path: "lib/api.ts", content: code }], "lib/api.ts", {
+      react,
+      "@/lib/backend": { authHeaders: async () => ({}) },
+      "@/lib/site-hosts.json": { __esModule: true, default: HOSTS },
+    })
+    const { key } = api.useIdempotencyKey()
+    expect(key).toMatch(/^[A-Za-z0-9_-]{16,128}$/)
+    expect(api.useIdempotencyKey().key).not.toBe(key)
   })
 })

@@ -1,9 +1,11 @@
 // Writes a generated site's server/data.ts: how its routes and server components reach the site's records on
-// AppxPrompt's data API, with the site's server key, which never leaves the server.
+// AppxPrompt's data API, with the site's server key, which never leaves the server. Also the rest of its server
+// plumbing: lib/env.ts, server/http.ts, server/auth.ts, and lib/api.ts, which pages call the routes with.
 
 import type { SiteFile } from "@/lib/generated-site/files"
 import { SITE_BACKEND_COPY, SITE_HOLDS_SOURCE, SITE_NO_ID_SOURCE, siteBackendConfig } from "@/lib/generated-site/generate/backend"
 import { checkSiteCollections, siteSchemaName } from "@/lib/generated-site/generate/data"
+import { SITE_SERVER_MESSAGES, siteEnvFile, siteHttpFile } from "@/lib/generated-site/generate/server"
 import type { SitePlan } from "@/lib/site-protocol"
 
 /** How long a server call to the data API may take before it's given up. */
@@ -64,6 +66,16 @@ export class SignInRequired extends Error {
   constructor() {
     super(COPY.signInRequired);
     this.name = "SignInRequired";
+  }
+}
+
+/** The data API is turning the site's calls away for a moment. Routes answer it as 503, asking to try again later. */
+export class BackendBusy extends Error {
+  readonly status = 429;
+
+  constructor() {
+    super(COPY.unreachable);
+    this.name = "BackendBusy";
   }
 }
 
@@ -129,6 +141,7 @@ function failure(mode: Mode, status: number, body: unknown): Error {
   if (status === 409) return new RecordConflictError(message, text(answer?.field));
   // In app mode only the key is checked, so a 401 means it was rotated or revoked.
   if (status === 401) return mode.kind === "caller" ? new SignInRequired() : new BackendNotConnected();
+  if (status === 429) return new BackendBusy();
   return new Error("The backend answered " + status);
 }
 
@@ -259,4 +272,205 @@ export const SITE_DATA_FILE = "server/data.ts"
 /** server/data.ts, the server's access to the site's records. */
 export function siteServerFiles(plan: SitePlan): SiteFile[] {
   return [{ path: SITE_DATA_FILE, content: dataFile(plan) }]
+}
+
+// CloudHike Auth's address, when it's one the server may call: https only.
+function serverAuth(plan: SitePlan): { url: string | null; key: string | null } {
+  const config = siteBackendConfig(plan.backend)
+  if (config.provider !== "cloudhike" || !config.authUrl || !/^https:\/\/[^/]/.test(config.authUrl)) return { url: null, key: null }
+  return { url: config.authUrl.replace(/\/+$/, ""), key: config.authKey }
+}
+
+/** server/auth.ts: who sent a route's request, asked of CloudHike Auth through the kit's serverFetch. */
+export function siteAuthFile(plan: SitePlan): string {
+  const auth = serverAuth(plan)
+  return `import "server-only";
+
+import { BackendBusy, SignInRequired } from "@/server/data";
+import { serverFetch } from "@/server/http";
+
+// Who sent a route's request: the visitor signed in to the site. The browser sends its CloudHike Auth session as a
+// bearer token (lib/api.ts's callApi does), and CloudHike Auth says whose it is. Its host must be one of
+// APPX_ALLOWED_HOSTS, as every host serverFetch calls.
+
+const AUTH_URL: string | null = ${JSON.stringify(auth.url)};
+const AUTH_KEY: string | null = ${JSON.stringify(auth.key)};
+
+const BEARER = /^Bearer\\s+(\\S+)$/i;
+
+export type Caller = { id: string; email: string; name: string };
+
+type Session = { user?: { id?: unknown; email?: unknown; name?: unknown } } | null;
+
+/** Who sent the request, or null when nobody is signed in. It only throws when sign-in itself is down or busy. */
+export async function getCaller(request: Request): Promise<Caller | null> {
+  const token = request.headers.get("authorization")?.match(BEARER)?.[1];
+  if (!token || !AUTH_URL) return null;
+  const headers: Record<string, string> = { authorization: "Bearer " + token };
+  if (AUTH_KEY) headers["x-api-key"] = AUTH_KEY;
+  const response = await serverFetch(AUTH_URL + "/get-session", { headers, cache: "no-store" });
+  if (response.status === 429) throw new BackendBusy();
+  if (response.status >= 500) throw new Error("Sign-in answered " + response.status);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  const session = (await response.json().catch(() => null)) as Session;
+  const user = session?.user;
+  if (typeof user?.id !== "string" || typeof user.email !== "string" || !user.id || !user.email) return null;
+  const name = typeof user.name === "string" && user.name ? user.name : user.email.split("@")[0];
+  return { id: user.id, email: user.email, name };
+}
+
+/** The signed-in visitor. Nobody signed in throws SignInRequired, which answers 401 sign_in. */
+export async function requireCaller(request: Request): Promise<Caller> {
+  const caller = await getCaller(request);
+  if (!caller) throw new SignInRequired();
+  return caller;
+}
+`
+}
+
+/** How long a page waits for one of the site's routes: a little over the kit's 30-second limit. */
+export const SITE_API_TIMEOUT_MS = 35_000
+
+/** lib/api.ts: how pages call the site's own routes. Client code: it reads only NODE_ENV and imports nothing server-only. */
+export function siteApiClientFile(plan: SitePlan): string {
+  const messages = SITE_SERVER_MESSAGES[plan.locale === "ar" ? "ar" : "en"]
+  return `"use client";
+
+import { useCallback, useState } from "react";
+
+import { authHeaders } from "@/lib/backend";
+import hosts from "@/lib/site-hosts.json";
+
+// How a page calls the site's own routes under app/api/: a JSON POST that says who's asking, with an
+// idempotency-key header for a booking or an order. A failure throws ApiError, in the route's own words.
+
+const COPY = ${JSON.stringify({ failed: messages.failed, tooLong: messages.tooLong }, null, 2)};
+
+const TIMEOUT_MS = ${SITE_API_TIMEOUT_MS};
+const SERVICE_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const PLAIN_HOSTNAME = /^[a-z0-9.-]+$/;
+
+/** A route's error answer. \`status\` is 0 when the site couldn't be reached. */
+export class ApiError extends Error {
+  status: number;
+  /** The route's code, such as "conflict" or "not_connected". */
+  code: string;
+  /** The service that isn't connected yet. */
+  service?: string;
+  /** The field a conflict is about. */
+  field?: string;
+
+  constructor(status: number, code: string, message: string, service?: string, field?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.service = service;
+    this.field = field;
+  }
+}
+
+type Failure = { error?: { code?: unknown; message?: unknown; service?: unknown; field?: unknown } } | null;
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+// AppxPrompt's workspace, which frames the preview: lib/site-hosts.json's first frame ancestor, when it's an exact
+// origin (https, or http on this machine).
+function workspaceOrigin(): string | null {
+  const listed: unknown = hosts.frameAncestors;
+  const first: unknown = Array.isArray(listed) ? listed[0] : undefined;
+  if (typeof first !== "string") return null;
+  try {
+    const url = new URL(first);
+    if (url.origin !== first || !PLAIN_HOSTNAME.test(url.hostname)) return null;
+    if (url.protocol === "https:") return first;
+    const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    return url.protocol === "http:" && local ? first : null;
+  } catch {
+    return null;
+  }
+}
+
+// In AppxPrompt's preview, a route whose service isn't connected yet asks the workspace to offer connecting it.
+function askForService(slug: string | undefined) {
+  if (process.env.NODE_ENV !== "development" || !slug || !SERVICE_SLUG.test(slug)) return;
+  if (typeof window === "undefined" || window.parent === window) return;
+  const origin = workspaceOrigin();
+  if (!origin) return;
+  try {
+    window.parent.postMessage({ channel: "appx-inspector", type: "service-needed", slug }, origin);
+  } catch {
+    // A workspace that can't be reached just isn't asked.
+  }
+}
+
+const isSitePath = (path: string) => path.startsWith("/") && !path.startsWith("//") && !path.includes("\\\\");
+
+/**
+ * POSTs \`body\` as JSON to one of the site's own routes, such as "/api/book", and returns its answer. Send a booking
+ * or an order with \`idempotencyKey\` from useIdempotencyKey, so a retry never makes a second one.
+ */
+export async function callApi<T>(path: string, body?: unknown, options: { idempotencyKey?: string } = {}): Promise<T> {
+  if (!isSitePath(path)) throw new TypeError("callApi only calls this site's own routes, such as /api/book.");
+  let headers: Record<string, string>;
+  try {
+    headers = { ...(await authHeaders()), "content-type": "application/json" };
+  } catch {
+    throw new ApiError(0, "unavailable", COPY.failed);
+  }
+  if (options.idempotencyKey) headers["idempotency-key"] = options.idempotencyKey;
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body ?? {}),
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === "TimeoutError";
+    throw new ApiError(0, "unavailable", timedOut ? COPY.tooLong : COPY.failed);
+  }
+  const answer: unknown = await response.json().catch(() => null);
+  if (response.ok) return answer as T;
+  const failure = typeof answer === "object" && answer !== null ? (answer as Failure)?.error : undefined;
+  const code = text(failure?.code) ?? "unavailable";
+  const service = text(failure?.service);
+  if (code === "not_connected") askForService(service);
+  throw new ApiError(response.status, code, text(failure?.message) ?? COPY.failed, service, text(failure?.field));
+}
+
+function newKey(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** One idempotency key per booking or order: the same for every retry, and a new one after reset(), once it's done. */
+export function useIdempotencyKey(): { key: string; reset(): void } {
+  const [key, setKey] = useState(newKey);
+  const reset = useCallback(() => setKey(newKey()), []);
+  return { key, reset };
+}
+`
+}
+
+/**
+ * The site's server plumbing beside server/data.ts and server/owner.ts, from the plan alone: Phase 2's lib/env.ts,
+ * server/http.ts (the route kit), server/auth.ts and lib/api.ts.
+ */
+export function generatedSiteServerFiles(plan: SitePlan): SiteFile[] {
+  return [
+    { path: "lib/env.ts", content: siteEnvFile() },
+    { path: "server/http.ts", content: siteHttpFile(plan) },
+    { path: "server/auth.ts", content: siteAuthFile(plan) },
+    { path: "lib/api.ts", content: siteApiClientFile(plan) },
+  ]
 }

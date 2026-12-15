@@ -264,6 +264,62 @@ export const POST = withErrors(async (request: Request) => {
 `,
 }
 
+// A route written against the route kit and server/auth.ts, and a page that calls it through lib/api.ts.
+const KIT_ROUTE: SiteFile = {
+  path: "app/api/book/route.ts",
+  content: `import { z } from "zod";
+
+import { requireCaller } from "@/server/auth";
+import { data } from "@/server/data";
+import {
+  Conflict,
+  idempotencyKeyOf,
+  ok,
+  readForm,
+  requireCredential,
+  route,
+  serverFetch,
+} from "@/server/http";
+
+const body = z.object({ time: z.string(), website: z.string().optional() });
+
+export const POST = route(async (request) => {
+  const { time } = await readForm(request, body, { bucket: "book", limit: 5, windowSeconds: 600 });
+  const caller = await requireCaller(request);
+  const key = requireCredential("OPENAI_API_KEY", "openai");
+  const answer = await serverFetch("https://api.openai.com/v1/models", { headers: { authorization: "Bearer " + key } });
+  if (!answer.ok) throw new Conflict("time");
+  const { record } = await data.asCaller(request).collection("bookings").insertOnce({ time }, idempotencyKeyOf(request));
+  return ok({ id: record.id, email: caller.email });
+});
+`,
+}
+
+const API_PAGE: SiteFile = {
+  path: "app/(marketing)/book/page.tsx",
+  content: `"use client";
+
+import { ApiError, callApi, useIdempotencyKey } from "@/lib/api";
+
+export default function BookPage() {
+  const { key, reset } = useIdempotencyKey();
+  const book = async () => {
+    try {
+      const { id } = await callApi<{ id: string }>("/api/book", { time: "09:00" }, { idempotencyKey: key });
+      if (id) reset();
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "conflict" && error.field !== "idempotencyKey") reset();
+    }
+  };
+  return (
+    <button type="button" onClick={book}>
+      Book
+    </button>
+  );
+}
+`,
+}
+
 describe("generated files in the site template", () => {
   it.each(Object.keys(PLANS))("type-check for %s", { timeout: 120_000 }, async (name) => {
     const { kept, skipped } = compilable(generatedSiteFiles(PLANS[name]))
@@ -276,6 +332,8 @@ describe("generated files in the site template", () => {
         "server/http.ts",
         "server/data.ts",
         "server/owner.ts",
+        "server/auth.ts",
+        "lib/api.ts",
         "app/api/appx/owner/route.ts",
         "app/api/appx/admin/[collection]/route.ts",
         "app/api/appx/admin/[collection]/[id]/route.ts",
@@ -297,7 +355,7 @@ describe("generated files in the site template", () => {
         content: siteFontsFile(direction, locale),
       })),
     )
-    const route = PLANS[name].backend ? [SERVER_ROUTE] : []
+    const route = PLANS[name].backend ? [SERVER_ROUTE, KIT_ROUTE, API_PAGE] : []
     expect(await typeCheck(templateCopy([...kept, ...fonts, BACKEND_PAGE, ADMIN_PAGE, ...route]))).toBe("")
   })
 
@@ -308,7 +366,7 @@ describe("generated files in the site template", () => {
     // lib/backend/ is left out of the formatter, but still linted.
     expect(await biome(dir, ["lint", "--vcs-enabled=false", "lib/backend"])).toBe("")
     // So is server/: its generated files are left out of the formatter too.
-    expect(await biome(dir, ["lint", "--vcs-enabled=false", "server"])).toBe("")
+    expect(await biome(dir, ["lint", "--vcs-enabled=false", "server", "lib/api.ts"])).toBe("")
     // And the site's own routes, and the admin layout's owner gate.
     expect(await biome(dir, ["lint", "--vcs-enabled=false", "app/api/appx", "app/(admin)/layout.tsx"])).toBe("")
   })

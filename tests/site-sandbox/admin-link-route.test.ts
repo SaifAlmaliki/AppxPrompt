@@ -37,6 +37,7 @@ import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { createSiteOwnerToken, createSitePreviewToken, siteOwnerSecret } from "@/lib/site-sandbox/token"
 
 import { loadSiteModule } from "../generated-site/load"
+import { SITE_HTTP_EXTERNALS } from "../generated-site/site-http"
 import { SITE_PLAN_FIXTURE } from "../generated-site/site-plan-fixture"
 
 const PROJECT = "11111111-1111-4111-8111-111111111111"
@@ -52,6 +53,7 @@ function siteOwner() {
     "server-only": {},
     "@/lib/env": { env: {} },
     "next/headers": { cookies: async () => ({ get: () => undefined }) },
+    ...SITE_HTTP_EXTERNALS,
   })
 }
 

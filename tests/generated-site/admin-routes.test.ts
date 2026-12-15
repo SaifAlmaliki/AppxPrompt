@@ -7,6 +7,7 @@ import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/s
 import type { SitePlan } from "@/lib/site-protocol"
 
 import { loadSiteModule } from "./load"
+import { SITE_HTTP_EXTERNALS } from "./site-http"
 import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
 
 const plan: SitePlan = SITE_PLAN_FIXTURE
@@ -76,7 +77,7 @@ let http: Record<string, any>
 function load(path: string, p: SitePlan = plan) {
   const files = generatedSiteFiles(p)
   // Phase 2's own server/http.ts, the one the routes answer through.
-  http = loadSiteModule(files, "server/http.ts", { "server-only": {} })
+  http = loadSiteModule(files, "server/http.ts", { "server-only": {}, "@/lib/env": { env: {} }, ...SITE_HTTP_EXTERNALS })
   return loadSiteModule(files, path, {
     "server-only": {},
     "@/server/owner": { requireOwner },

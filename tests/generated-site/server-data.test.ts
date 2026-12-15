@@ -6,7 +6,7 @@ import type { DataCollection } from "@/lib/agent-protocol"
 import { SITE_BACKEND_COPY, SITE_HOLDS_SOURCE, SITE_NO_ID_SOURCE, siteBackendFiles } from "@/lib/generated-site/generate/backend"
 import { siteOwnerFiles } from "@/lib/generated-site/owner-files"
 import { siteSchemaFiles } from "@/lib/generated-site/generate/data"
-import { SITE_ENV_VARS, SITE_HTTP_FILE, siteEnvFile } from "@/lib/generated-site/generate/server"
+import { SITE_ENV_VARS, siteEnvFile, siteHttpFile } from "@/lib/generated-site/generate/server"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { siteFilesForRole } from "@/lib/generated-site/roles"
 import { siteServerFiles } from "@/lib/generated-site/server-files"
@@ -14,6 +14,7 @@ import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/s
 import type { SitePlan } from "@/lib/site-protocol"
 
 import { loadSiteModule } from "./load"
+import { SITE_HTTP_EXTERNALS } from "./site-http"
 import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
 
 const API = "https://appx.test/api/apps/p1"
@@ -69,14 +70,14 @@ const ENTRY: SiteFile = {
 }
 
 function filesFor(p: SitePlan): SiteFile[] {
-  return [...siteServerFiles(p), ...siteSchemaFiles(p.collections), { path: "server/http.ts", content: SITE_HTTP_FILE }, ENTRY]
+  return [...siteServerFiles(p), ...siteSchemaFiles(p.collections), { path: "server/http.ts", content: siteHttpFile(p) }, ENTRY]
 }
 
 function load(fetch: unknown, options: { env?: Record<string, unknown>; plan?: SitePlan; globals?: Record<string, unknown> } = {}) {
   return loadSiteModule(
     filesFor(options.plan ?? plan),
     "entry.ts",
-    { "server-only": {}, zod: zodModule, "@/lib/env": { env: options.env ?? { APPXPROMPT_SERVER_KEY: "k" } } },
+    { "server-only": {}, zod: zodModule, "@/lib/env": { env: options.env ?? { APPXPROMPT_SERVER_KEY: "k" } }, ...SITE_HTTP_EXTERNALS },
     { fetch, AbortSignal, ...options.globals },
   )
 }

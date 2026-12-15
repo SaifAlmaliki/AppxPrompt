@@ -114,6 +114,10 @@ export type SiteEnvContext = {
   runtimeSecrets: Record<string, string>
   /** The project's service credentials, all sent as secrets. */
   credentials: Record<string, string>
+  /** The hosts the site's routes may call, for APPX_ALLOWED_HOSTS. */
+  allowedHosts: string[]
+  /** The names of the credentials that are secret, for APPX_SECRET_NAMES. Names only, never values. */
+  secretNames: string[]
 }
 
 export type SiteEnvSource = { secret: boolean; value: (ctx: SiteEnvContext) => string | null }
@@ -134,6 +138,9 @@ export const SITE_ENV_SOURCES: Record<string, SiteEnvSource> = {
   // The live target's, which the preview VM never holds.
   APPX_OWNER_SECRET: { secret: true, value: runtimeSecret("APPX_OWNER_SECRET") },
   [SERVER_KEY_NAME]: { secret: true, value: runtimeSecret(SERVER_KEY_NAME) },
+  // Host and variable names, which the owner may read; the values they name stay secret.
+  APPX_ALLOWED_HOSTS: { secret: false, value: (ctx) => ctx.allowedHosts.join(",") },
+  APPX_SECRET_NAMES: { secret: false, value: (ctx) => ctx.secretNames.join(",") },
 }
 
 /**

@@ -14,6 +14,7 @@ import type { SitePlan } from "@/lib/site-protocol"
 import { upstreamHeaders } from "@/site-template/appx/front-gate.mjs"
 
 import { loadSiteModule } from "./load"
+import { SITE_HTTP_EXTERNALS } from "./site-http"
 import { SITE_PLAN_FIXTURE } from "./site-plan-fixture"
 
 const A = "11111111-1111-4111-8111-111111111111"
@@ -33,7 +34,7 @@ const nextHeaders = {
 }
 
 function load(path: string, p: SitePlan = plan) {
-  return loadSiteModule(generatedSiteFiles(p), path, { "server-only": {}, "@/lib/env": { env }, "next/headers": nextHeaders })
+  return loadSiteModule(generatedSiteFiles(p), path, { "server-only": {}, "@/lib/env": { env }, "next/headers": nextHeaders, ...SITE_HTTP_EXTERNALS })
 }
 
 const owner = () => load("server/owner.ts")

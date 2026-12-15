@@ -3,7 +3,7 @@ import { notFound, redirect, unstable_rethrow } from "next/navigation"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 
-import { SITE_HTTP_FILE } from "@/lib/generated-site/generate/server"
+import { siteHttpFile } from "@/lib/generated-site/generate/server"
 import { DIAGNOSTIC_HEADER, decodeDiagnostic } from "@/site-template/lib/appx-server/diagnostic"
 import {
   BadRequest,
@@ -17,6 +17,8 @@ import {
 } from "@/site-template/lib/appx-server/errors"
 import { createServerKit, type ServerKitConfig } from "@/site-template/lib/appx-server/runtime"
 import { createScrubber } from "@/site-template/lib/appx-server/scrub"
+
+import { SITE_PLAN_FIXTURE } from "../generated-site/site-plan-fixture"
 
 const MESSAGES = {
   failed: "Something went wrong. Try again.",
@@ -685,7 +687,7 @@ describe("ok, fail and jsonError", () => {
   })
 
   it("keeps SITE_ERROR_STATUS the same list as server/http.ts's FAIL_STATUS", () => {
-    const block = /export const FAIL_STATUS = \{([\s\S]*?)\} as const/.exec(SITE_HTTP_FILE)![1]
+    const block = /export const FAIL_STATUS = \{([\s\S]*?)\} as const/.exec(siteHttpFile(SITE_PLAN_FIXTURE))![1]
     const generated = Object.fromEntries([...block.matchAll(/(\w+): (\d+)/g)].map((match) => [match[1], Number(match[2])]))
     expect(SITE_ERROR_STATUS).toEqual(generated)
   })

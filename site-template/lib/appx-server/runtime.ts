@@ -216,11 +216,14 @@ function isZodError(error: unknown): error is Error & { issues: Issue[] } {
   return isNamed(error, "ZodError") && Array.isArray((error as { issues?: unknown }).issues)
 }
 
-// server/data.ts answers a gateway status it has no class for as a bare Error naming the status.
+// server/data.ts's BackendBusy, for a gateway 429. Sites generated before it had a name answered a bare Error naming
+// the status, which is still matched.
 function isBackendBusy(error: unknown): boolean {
   return (
     error instanceof Error &&
-    ((error as { status?: unknown }).status === 429 || (error.name === "Error" && error.message === "The backend answered 429"))
+    (error.name === "BackendBusy" ||
+      (error as { status?: unknown }).status === 429 ||
+      (error.name === "Error" && error.message === "The backend answered 429"))
   )
 }
 

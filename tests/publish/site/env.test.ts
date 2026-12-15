@@ -25,6 +25,8 @@ const ctx: SiteEnvContext = {
   siteUrl: "https://physio-clinic-x7k2.appxprompt.com",
   runtimeSecrets: { APPX_OWNER_SECRET: "o".repeat(43), APPXPROMPT_SERVER_KEY: "k".repeat(43) },
   credentials: {},
+  allowedHosts: [],
+  secretNames: [],
 }
 
 describe("envRequirements", () => {
@@ -139,6 +141,34 @@ describe("siteEnvVars", () => {
 
   it("never puts a malformed credential name in its error, since it may be a pasted value", () => {
     expect(() => siteEnvVars([], { ...ctx, credentials: { "sk-live-abcdef123456": "x" } })).toThrow(/^(?!.*sk-live)/)
+  })
+
+  it("sends the allowed hosts and the secret names comma-joined, as plain values that scrubbing never hides", () => {
+    const withServices = {
+      ...ctx,
+      credentials: { OPENAI_API_KEY: "sk-test-0123456789" },
+      allowedHosts: ["api.openai.com", "auth.cloudhike.test"],
+      secretNames: ["OPENAI_API_KEY", "STRIPE_SECRET_KEY"],
+    }
+    const { vars } = siteEnvVars([], withServices)
+    expect(vars).toContainEqual({ key: "APPX_ALLOWED_HOSTS", value: "api.openai.com,auth.cloudhike.test", secret: false })
+    expect(vars).toContainEqual({ key: "APPX_SECRET_NAMES", value: "OPENAI_API_KEY,STRIPE_SECRET_KEY", secret: false })
+    // What the publisher hides: every secret it sends, and the runtime secrets and credentials.
+    const hidden = [
+      ...vars.flatMap((v) => (v.secret ? [v.value] : [])),
+      ...Object.values(withServices.runtimeSecrets),
+      ...Object.values(withServices.credentials),
+    ]
+    const output = "hosts api.openai.com,auth.cloudhike.test names OPENAI_API_KEY,STRIPE_SECRET_KEY key sk-test-0123456789"
+    expect(scrubSecrets(output, hidden)).toBe("hosts api.openai.com,auth.cloudhike.test names OPENAI_API_KEY,STRIPE_SECRET_KEY key [hidden]")
+    // None of them, none sent.
+    expect(siteEnvVars([], ctx).vars.some((v) => v.key === "APPX_ALLOWED_HOSTS" || v.key === "APPX_SECRET_NAMES")).toBe(false)
+  })
+
+  it("refuses a credential named like the new system variables", () => {
+    for (const name of ["APPX_ALLOWED_HOSTS", "APPX_SECRET_NAMES", "APPX_INTERNAL_SECRET"]) {
+      expect(() => siteEnvVars([], { ...ctx, credentials: { [name]: "value-0123456789" } }), name).toThrow()
+    }
   })
 
   it("reports a required client variable it has no value for", () => {
