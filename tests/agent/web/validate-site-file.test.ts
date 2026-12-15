@@ -438,6 +438,48 @@ describe("fatal problems", () => {
     expect(fatal(page(`import { env } from "@/lib/env"`))).toEqual([expect.stringMatching(/^Read settings only in server code/)])
   })
 
+  it("never lets a page or component read a credential from process.env", () => {
+    const CREDENTIAL = "Pages never read credentials: call a server function instead."
+    const body = (expression: string) => `<p>{String(${expression})}</p>`
+    for (const code of [
+      `process.env.OPENAI_API_KEY`,
+      `process.env["OPENAI_API_KEY"]`,
+      `process.env[\`OPENAI_API_KEY\`]`,
+      `process?.env?.OPENAI_API_KEY`,
+      `process.env[name]`,
+      `process.env`,
+      `Object.keys(process.env)`,
+      `process["env"].STRIPE_SECRET_KEY`,
+      `JSON.stringify(process.env)`,
+    ]) {
+      for (const file of [page(body(code)), component("const name = \"X\";", body(code)), clientComponent("const name = \"X\";", body(code))]) {
+        expect(fatal(file), `${file.path}: ${code}`).toContain(CREDENTIAL)
+      }
+    }
+    for (const code of [
+      `const { OPENAI_API_KEY } = process.env;`,
+      // Any destructuring takes process.env apart as a whole, so even NODE_ENV is read as process.env.NODE_ENV.
+      `const { NODE_ENV } = process.env;`,
+      `const { env } = process;`,
+      `const { env: { OPENAI_API_KEY } } = process;`,
+      `const p = process;`,
+      `const all = { process };`,
+    ]) {
+      expect(fatal(component(code)), code).toContain(CREDENTIAL)
+    }
+  })
+
+  it("lets a page read NODE_ENV and NEXT_PUBLIC_ settings, and mention process.env in words", () => {
+    for (const code of [`process.env.NODE_ENV`, `process.env.NEXT_PUBLIC_SITE_NAME`, `process.env["NEXT_PUBLIC_X"]`, `process?.env?.NODE_ENV`]) {
+      expect(fatal(page(`<p>{String(${code})}</p>`)), code).toEqual([])
+      expect(fatal(clientComponent("", `<p>{String(${code})}</p>`)), code).toEqual([])
+    }
+    expect(fatal(component(`if (typeof process !== "undefined") console.log("server");`))).toEqual([])
+    expect(fatal(component(`// Never read process.env.OPENAI_API_KEY here.\n/* process.env */`))).toEqual([])
+    expect(fatal(page(`<p>{"Settings live in process.env.OPENAI_API_KEY on the server"}</p>`))).toEqual([])
+    expect(fatal(page("<p>{`process.env.SECRET`}</p>"))).toEqual([])
+  })
+
   it("follows a page's imports through the site's own files to server code", () => {
     const existing = [
       { path: "components/shared/slots.ts", content: `import { openSlots } from "@/server/availability";\nexport const slots = openSlots();` },

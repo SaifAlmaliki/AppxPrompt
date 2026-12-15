@@ -1,5 +1,6 @@
 import { type NextRequest } from "next/server"
 
+import { siteOutputSecrets } from "@/lib/agent/web/tool-output"
 import { SERVER_KEY_HEADER } from "@/lib/cloudhike/gateway-owner"
 import { hasRecentLiveCall, recordServerCall } from "@/lib/server-routes/activity"
 import { verifyServerKey } from "@/lib/services/server-key"
@@ -53,11 +54,18 @@ function parse(text: string): unknown {
   }
 }
 
-/** The values a report must not carry: the project's credentials and the site's runtime secrets. Null when they can't be loaded. */
+/**
+ * The values a report must not carry: the project's credentials and the secrets the site's server holds. In the
+ * preview that's everything its VM holds (siteOutputSecrets: the internal and preview secrets too); live, its runtime
+ * secrets. Neither hides the hosts and secret names. Null when they can't be loaded.
+ */
 async function secretsOf(projectId: string, report: SiteReport): Promise<string[] | null> {
   try {
-    const [{ env }, runtime] = await Promise.all([loadProjectEnvironment(projectId), siteRuntimeSecrets(projectId, report.source)])
-    return [...Object.values(env), ...siteRuntimeSecretValues(runtime)]
+    const [{ env }, held] = await Promise.all([
+      loadProjectEnvironment(projectId),
+      report.source === "preview" ? siteOutputSecrets(projectId) : siteRuntimeSecrets(projectId, "live").then(siteRuntimeSecretValues),
+    ])
+    return [...Object.values(env), ...held]
   } catch (error) {
     console.error("Loading a site's secrets for its report failed", error instanceof Error ? error.name : "unknown")
     return null

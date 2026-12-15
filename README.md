@@ -210,10 +210,10 @@ Also:
 - Keep explicit DNS records for every reserved name AppxPrompt uses, such as `www`. An explicit record takes precedence over the wildcard.
 - Add `appxprompt.com` to Google Search Console, so Safe Browsing reports about a customer site reach you early.
 - Apply the migrations before deploying the code that reads them, in order: `drizzle/0024_*.sql`, `drizzle/0025_*.sql`, then `drizzle/0026_*.sql`. 0026 adds `site_publishes` (one row per website project, with the publish's `gate_step`), `released_site_names` (a renamed or deleted site's name, held for 90 days) and `site_publish_usage` (publishes per person per UTC day: Free 10, Pro 30). It only adds tables.
-- Website server functions (phase 7) add `drizzle/0027_charming_wolfpack.sql`. Apply 0024, 0025, 0026 and then 0027, before deploying. 0027 is additive:
+- Website server functions (phase 7) add `drizzle/0027_happy_karnak.sql`. Apply 0024, 0025, 0026 and then 0027, before deploying. 0027 is additive:
   - a new `site_rate_limits` table (per-visitor form limits)
   - `server_route_calls.source`
-  - `site_publishes.live_files`, `upload_files`, `env_stale`, `redeploy_day` and `redeploy_count` (credential redeploys)
+  - `site_publishes.live_files`, `upload_files`, `env_stale`, `env_fingerprint`, `redeploy_day` and `redeploy_count` (credential redeploys)
   - `site_sandboxes.credentials_fingerprint`
 - The publishing token, `SITES_VERCEL_TOKEN` or `VERCEL_TOKEN` on the shared team, now also manages each site's environment variables: every publish, and every credential redeploy (at most 10 a day per site), syncs a site's service credentials as sensitive variables. Those calls go only to projects named `site-<uuid>`. `VERCEL_PROJECT_ID` and every `APPXPROMPT_VERCEL_PROJECTS` entry are refused before any request, so keep AppxPrompt's production project listed there.
 - Phase 7 changed the template: set `SITE_TEMPLATE_SNAPSHOT_ID` to the latest snapshot (the one ending `2ccu`) in the same deploy, and stop preview VMs started from older snapshots.

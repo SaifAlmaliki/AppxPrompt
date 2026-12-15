@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
@@ -54,6 +54,7 @@ vi.mock("@/lib/server-routes/activity", () => ({
 }))
 
 import * as route from "@/app/api/apps/[projectId]/site-report/route"
+import { siteInternalSecret, sitePreviewSecret } from "@/lib/site-sandbox/token"
 
 const { POST } = route
 const PROJECT = "11111111-1111-4111-8111-111111111111"
@@ -100,7 +101,13 @@ function freshProject() {
   return `33333333-3333-4333-8333-${String(projectCounter).padStart(12, "0")}`
 }
 
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
 beforeEach(() => {
+  // The preview's internal and preview secrets are derived from it.
+  vi.stubEnv("CLOUDHIKE_ENCRYPTION_KEY", "test-encryption-key-0123456789abcdef")
   mocks.order = []
   mocks.keyValid = true
   mocks.routeUrls = ["/api/book-slot"]
@@ -170,6 +177,21 @@ describe("POST /api/apps/[projectId]/site-report", () => {
     expect(text).not.toContain("plain-token-value")
     expect(text).not.toContain("owner-secret")
     // The allowed hosts aren't secret, so a host on them is still shown.
+    expect(row.diagnostic.fetches[0].host).toBe("api.example.com")
+  })
+
+  it("hides the preview VM's internal and preview secrets in a preview report, and leaves its host and secret names readable", async () => {
+    const internal = siteInternalSecret(PROJECT)
+    const preview = sitePreviewSecret(PROJECT)
+    mocks.runtime = { APPX_ALLOWED_HOSTS: "api.example.com", APPX_SECRET_NAMES: "STRIPE_SECRET_KEY" }
+    const message = `internal ${internal} preview ${preview} names STRIPE_SECRET_KEY`
+    const response = await post(report({ diagnostic: { ms: 1, fetches: [{ host: "api.example.com", status: 502, ms: 1 }], thrown: { name: "Error", message } } }))
+    expect(response.status).toBe(204)
+    const row = stored()
+    const text = JSON.stringify(row)
+    expect(text).not.toContain(internal)
+    expect(text).not.toContain(preview)
+    expect(row.diagnostic.thrown?.message).toContain("STRIPE_SECRET_KEY")
     expect(row.diagnostic.fetches[0].host).toBe("api.example.com")
   })
 

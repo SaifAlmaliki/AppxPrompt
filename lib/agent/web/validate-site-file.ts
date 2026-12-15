@@ -336,6 +336,51 @@ function importProblems(imports: Import[], files: Map<string, string | null>, pa
   return [...new Set(problems)]
 }
 
+// ---- process.env ----
+
+export const ENV_READ_PROBLEM = "Pages never read credentials: call a server function instead."
+
+/** The settings Next.js puts in the browser anyway, which a page may read. */
+const isPublicSetting = (name: string) => name === "NODE_ENV" || name.startsWith("NEXT_PUBLIC_")
+
+const isMember = (node: Node | null | undefined): node is Node => node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression"
+
+/** A member's property name when it's written out (`.x`, `["x"]`, `` [`x`] ``), else null. */
+function memberName(member: Node): string | null {
+  const key = member.property
+  if (!member.computed) return key.type === "Identifier" ? key.name : null
+  if (key.type === "StringLiteral") return key.value
+  if (key.type === "TemplateLiteral" && key.expressions.length === 0) return stringValue(key.quasis[0])
+  return null
+}
+
+/**
+ * Whether the code reads process.env other than as process.env.NODE_ENV or process.env.NEXT_PUBLIC_*: another name,
+ * a computed one, all of it (destructured, passed on), or `process` itself passed on or taken apart. The site is
+ * built with its credentials present, so any of those could put one in a page's HTML. Read from the AST, so words in
+ * strings and comments don't count; `typeof process` is only a check, and process.platform and the like hold no
+ * setting.
+ */
+function readsProcessEnv(program: Node): boolean {
+  const parents = new Map<Node, Node | null>()
+  walk(program, (node, parent) => parents.set(node, parent))
+  for (const [node, parent] of parents) {
+    if (node.type !== "Identifier" || node.name !== "process") continue
+    // A property or key named process, not the global. A shorthand `{ process }`'s value is its own node.
+    if (isMember(parent) && parent.property === node && !parent.computed) continue
+    if (parent && ["ObjectProperty", "ObjectMethod", "ClassProperty", "ClassMethod"].includes(parent.type) && parent.key === node && !parent.computed) continue
+    if (parent?.type === "UnaryExpression" && parent.operator === "typeof") continue
+    if (!isMember(parent) || parent.object !== node) return true
+    const property = memberName(parent)
+    if (property === null) return true
+    if (property !== "env") continue
+    const outer = parents.get(parent)
+    const name = isMember(outer) && outer.object === parent ? memberName(outer) : null
+    if (name === null || !isPublicSetting(name)) return true
+  }
+  return false
+}
+
 const PAGE_MODULE = /^@\/app\/(?:.+\/)?page(?:\.tsx?)?$/
 
 /** Pages are routes, not modules to share: what two files need belongs in a component. */
@@ -970,6 +1015,7 @@ export function siteFileCheck(file: SiteFile, ctx: SiteFileContext): { fatal: st
   const generated = generatedSiteFiles(ctx.plan)
   const imports = importsOf(program)
   fatal.push(...importProblems(imports, siteModules(ctx, generated), file.path, isClient))
+  if (readsProcessEnv(program)) fatal.push(ENV_READ_PROBLEM)
 
   const page = kind === "page" ? plannedPage(file.path, ctx.plan) : undefined
   const data = siteDataCheck(file, ctx)

@@ -87,6 +87,11 @@ describe("siteServiceSlugProblem", () => {
     expect(siteServiceSlugProblem(slug)).toBeNull(),
   )
 
+  it("refuses backend, the name a website's CloudHike backend goes by", () => {
+    expect(siteServiceSlugProblem("backend")).toMatch(/^The slug backend is the site's own backend/)
+    expect(siteServiceSlugProblem("backend-api")).toBeNull()
+  })
+
   it("accepts a slug only when its own names pass", () => {
     for (const slug of ["openai", "google-calendar", "stripe"]) {
       expect(siteEnvNameProblem(refreshTokenName(slug))).toBeNull()

@@ -82,6 +82,8 @@ export function siteEnvNameProblem(name: string): string | null {
  * mustn't be a reserved prefix, or the start of a name AppxPrompt, the preview or a proxy setting takes.
  */
 export function siteServiceSlugProblem(slug: string): string | null {
+  // What a server route lists for the site's data, and what the preview's service-needed opens the Backend dialog for.
+  if (slug === "backend") return "The slug backend is the site's own backend, which AppxPrompt connects itself. Use the provider's name as the slug."
   const start = `${envPrefix(slug)}_`
   const prefix = reservedPrefix(start)
   if (prefix) return `The slug ${slug} would give its keys names starting with ${prefix}, which is kept. Use another slug.`
