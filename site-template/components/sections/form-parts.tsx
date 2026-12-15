@@ -36,7 +36,10 @@ function pageLocale(): { lang: string | undefined; dir: "ltr" | "rtl" } {
 }
 
 type FieldProblem = "required" | "invalidEmail";
-type FieldProblems<F extends string> = Partial<Record<F, FieldProblem>>;
+/** Each field's problem: one of FieldProblem, or a form's own (P), such as a booking's taken time. */
+type FieldProblems<F extends string, P extends string = FieldProblem> = Partial<
+  Record<F, P>
+>;
 
 /**
  * What's wrong with the form's text fields called `names`: a required one left empty (spaces alone count as empty),
@@ -80,8 +83,8 @@ type ShowOptions<F extends string> = {
  * the first problem when focus can't move to it (it already has focus, as after Enter in the field, or it has nothing
  * to focus); that field's error renders as an alert, freshly inserted so it's read every time.
  */
-function useFieldProblems<F extends string>() {
-  const [problems, setProblems] = useState<FieldProblems<F>>({});
+function useFieldProblems<F extends string, P extends string = FieldProblem>() {
+  const [problems, setProblems] = useState<FieldProblems<F, P>>({});
   const [announced, setAnnounced] = useState<F>();
   const clear = (name: F) =>
     setProblems((current) => {
@@ -94,7 +97,7 @@ function useFieldProblems<F extends string>() {
   /** Shows `found` and takes the visitor to the first problem in `order`. Returns whether there was one. */
   const showProblems = (
     form: HTMLFormElement,
-    found: FieldProblems<F>,
+    found: FieldProblems<F, P>,
     order: readonly F[],
     { target, fallback }: ShowOptions<F> = {},
   ): boolean => {
@@ -127,9 +130,9 @@ function useFieldProblems<F extends string>() {
 }
 
 /** The message for a problem, in the site's words. */
-function problemMessage(
-  problem: FieldProblem | undefined,
-  labels: { required: string; invalidEmail: string },
+function problemMessage<P extends string = FieldProblem>(
+  problem: P | undefined,
+  labels: Record<P, string>,
 ): string | undefined {
   return problem ? labels[problem] : undefined;
 }
@@ -137,18 +140,22 @@ function problemMessage(
 type SubmitState = "idle" | "sending" | "sent" | "failed";
 
 /**
- * Runs `send` once at a time and tracks how it went. Resolves to whether it succeeded; a second call while one is
- * pending is ignored.
+ * Runs `send` once at a time and tracks how it went. Resolves to whether it succeeded, or to "taken" when `send`
+ * resolves "taken" (what was asked for has gone, which the form shows at its field, so the status goes back to
+ * idle); a second call while one is pending is ignored.
  */
-function useSubmission<T>(send: (value: T) => Promise<void>) {
+function useSubmission<T>(send: (value: T) => Promise<unknown>) {
   const [state, setState] = useState<SubmitState>("idle");
   const pending = useRef(false);
-  const submit = async (value: T): Promise<boolean> => {
+  const submit = async (value: T): Promise<boolean | "taken"> => {
     if (pending.current) return false;
     pending.current = true;
     setState("sending");
     try {
-      await send(value);
+      if ((await send(value)) === "taken") {
+        setState("idle");
+        return "taken";
+      }
       setState("sent");
       return true;
     } catch {

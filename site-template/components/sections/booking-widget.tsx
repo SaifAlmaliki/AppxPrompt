@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn, type StampProps, stampProps } from "@/lib/utils";
 
 import {
+  type FieldProblem,
   type FieldProblems,
   FormStatus,
   pageLocale,
@@ -43,8 +44,14 @@ export type BookingRequest = {
   email: string;
   phone?: string;
   notes?: string;
+  /** The honeypot, as typed: empty for a person. The server drops a booking where it isn't. */
+  website?: string;
   idempotencyKey: string;
 };
+
+/** What onSubmit resolves: nothing once it's booked, or "taken" when someone else booked the time first. */
+// biome-ignore lint/suspicious/noConfusingVoidType: an async onSubmit that returns nothing resolves void.
+export type BookingOutcome = void | "taken";
 
 export type BookingWidgetProps = {
   title: string;
@@ -56,7 +63,7 @@ export type BookingWidgetProps = {
   closedWeekdays?: number[];
   now?: Date;
   timeZone?: string;
-  onSubmit: (booking: BookingRequest) => Promise<void>;
+  onSubmit: (booking: BookingRequest) => Promise<BookingOutcome>;
   labels: {
     service: string;
     date: string;
@@ -78,6 +85,17 @@ export type BookingWidgetProps = {
 };
 
 type BookingField = "service" | "date" | "time" | "name" | "email";
+type BookingProblem = FieldProblem | "taken";
+
+/** An error that is a refused conflict, as the site's callApi throws for a reused idempotency key. */
+function isConflict(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === "conflict"
+  );
+}
+
 /** The order the form reads in, so focus goes to the first problem on the page. */
 const FIELD_ORDER: BookingField[] = [
   "service",
@@ -233,14 +251,24 @@ function BookingWidget({
   const [serviceId, setServiceId] = useState(onlyService);
   const [date, setDate] = useState<Date>();
   const [time, setTime] = useState("");
-  const { problems, announced, clear, showProblems } =
-    useFieldProblems<BookingField>();
+  const { problems, announced, clear, showProblems } = useFieldProblems<
+    BookingField,
+    BookingProblem
+  >();
   const [booked, setBooked] = useState("");
-  // One key per booking, kept across retries so the server can drop a repeat; replaced only once one goes through.
+  // One key per booking, kept across retries so the server can drop a repeat; replaced once one goes through, once
+  // its time is taken and once the server refuses the key (a conflict), so the next try is a new booking.
   // The server must refuse a repeated key whose details differ (409 conflict); only an identical repeat returns the
   // original booking, so a retry never books twice and a reused key never books something else.
   const idempotencyKey = useRef<string | null>(null);
-  const { state, submit } = useSubmission(onSubmit);
+  const { state, submit } = useSubmission(async (booking: BookingRequest) => {
+    try {
+      return await onSubmit(booking);
+    } catch (error) {
+      if (isConflict(error)) idempotencyKey.current = null;
+      throw error;
+    }
+  });
 
   const locale = mounted ? pageLocale() : undefined;
   const formats = localeFormats(locale?.lang);
@@ -260,6 +288,8 @@ function BookingWidget({
   const takenTimes = new Set(isoDate ? (taken[isoDate] ?? []) : []);
   const shownTimes = times.filter((t) => !isPast(isoDate, t));
   const freeTimes = shownTimes.filter((t) => !takenTimes.has(t));
+  // Someone else booked the chosen time while this visitor filled in the form: drop it, as a new day does.
+  if (time && takenTimes.has(time)) setTime("");
   const service = services.find((s) => s.id === serviceId);
   const summary = [
     service?.name,
@@ -299,19 +329,18 @@ function BookingWidget({
     event.preventDefault();
     if (!mounted || state === "sending") return;
     const form = event.currentTarget;
-    const found: FieldProblems<BookingField> = textFieldProblems(form, [
-      "name",
-      "email",
-    ]);
+    const found: FieldProblems<BookingField, BookingProblem> =
+      textFieldProblems(form, ["name", "email"]);
     if (!service) found.service = "required";
     if (!date) found.date = "required";
     if (!time) found.time = "required";
-    const shown = showProblems(form, found, FIELD_ORDER, {
-      target: groupTarget,
-      // A day with no times left: the visitor needs another day.
-      fallback: (field) => (field === "time" ? dayTarget() : null),
-    });
-    if (shown || !date) return;
+    const show = (problems: FieldProblems<BookingField, BookingProblem>) =>
+      showProblems(form, problems, FIELD_ORDER, {
+        target: groupTarget,
+        // A day with no times left: the visitor needs another day.
+        fallback: (field) => (field === "time" ? dayTarget() : null),
+      });
+    if (show(found) || !date) return;
 
     const data = new FormData(form);
     const text = (name: string) => String(data.get(name) ?? "").trim();
@@ -328,13 +357,20 @@ function BookingWidget({
       time,
       name: values.name,
       email: values.email,
+      website: String(data.get("website") ?? ""),
       idempotencyKey: idempotencyKey.current,
     };
     if (values.phone) booking.phone = values.phone;
     if (values.notes) booking.notes = values.notes;
 
     const what = summary.join(" · ");
-    if (await submit(booking)) {
+    const outcome = await submit(booking);
+    if (outcome === "taken") {
+      // Another visitor got there first: the next try, at another time, is a new booking.
+      idempotencyKey.current = null;
+      setTime("");
+      show({ time: "taken" });
+    } else if (outcome) {
       idempotencyKey.current = null;
       setBooked(what);
       form.reset();
@@ -521,7 +557,7 @@ function BookingWidget({
                   role={announced === "time" ? "alert" : undefined}
                   className={GROUP_ERROR}
                 >
-                  {labels.required}
+                  {problemMessage(problems.time, labels)}
                 </p>
               ) : null}
             </fieldset>
@@ -576,6 +612,16 @@ function BookingWidget({
             <Field id={`${id}-notes`} label={labels.notes}>
               {(control) => <Textarea {...control} name="notes" rows={3} />}
             </Field>
+            {/* A field only bots fill in: off-screen, out of the tab order and hidden from assistive tech. */}
+            <div aria-hidden="true" className="sr-only">
+              <input
+                type="text"
+                name="website"
+                tabIndex={-1}
+                autoComplete="off"
+                aria-hidden="true"
+              />
+            </div>
             <div className="flex flex-col gap-4 border-border border-t pt-6">
               <p
                 data-slot="booking-summary"

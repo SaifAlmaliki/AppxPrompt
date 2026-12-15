@@ -110,8 +110,11 @@ type CallState = {
 
 type FetchOutcome = { host: string; status?: number; error?: FetchError }
 
-/** An answer the kit makes. `report: false` is a call that is never reported (a bot's honeypot). */
-type Answer = { response: Response; errorCode: string | null; service: string | null; report: boolean }
+/**
+ * An answer the kit makes. `report: false` is a call that is never reported (a bot's honeypot); `reportLive: false`
+ * is one reported from the preview only (a busy backend, which isn't the site's to fix).
+ */
+type Answer = { response: Response; errorCode: string | null; service: string | null; report: boolean; reportLive?: boolean }
 
 type ErrorInit = { service?: string; field?: string; headers?: HeadersInit }
 
@@ -211,6 +214,14 @@ type Issue = { path?: readonly PropertyKey[]; message?: unknown }
 
 function isZodError(error: unknown): error is Error & { issues: Issue[] } {
   return isNamed(error, "ZodError") && Array.isArray((error as { issues?: unknown }).issues)
+}
+
+// server/data.ts answers a gateway status it has no class for as a bare Error naming the status.
+function isBackendBusy(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    ((error as { status?: unknown }).status === 429 || (error.name === "Error" && error.message === "The backend answered 429"))
+  )
 }
 
 function isSiteErrorCode(code: unknown): code is SiteErrorCode {
@@ -327,6 +338,22 @@ export function createServerKit(config: ServerKitConfig) {
     }
     if (error instanceof HoneypotTripped)
       return { response: json({ ok: true }, 200), errorCode: null, service: null, report: false }
+    // The data API is refusing the site's calls for now: the visitor tries again later, and nothing is broken.
+    if (isBackendBusy(error)) return { ...answer(503, "unavailable", messages.tooMany), reportLive: false }
+    return null
+  }
+
+  // server/data.ts's errors, told apart by name so the kit imports nothing generated, worded for a route's visitor.
+  function dataAnswer(error: unknown): Answer | null {
+    if (isNamed(error, "RecordConflictError")) {
+      const field = typeof error.field === "string" ? error.field : undefined
+      // `field` names what was taken (never its value), so a page tells a taken slot from a reused key. A reused key
+      // keeps data.ts's own message and never gets the stored record.
+      return coded("conflict", field === "idempotencyKey" ? error.message : messages.taken, { field })
+    }
+    if (isNamed(error, "RecordInputError")) return coded("bad_request", error.message)
+    if (isNamed(error, "SignInRequired")) return coded("sign_in", messages.signIn)
+    if (isNamed(error, "BackendNotConnected")) return coded("not_connected", messages.notConnected, { service: "backend" })
     return null
   }
 
@@ -629,7 +656,8 @@ export function createServerKit(config: ServerKitConfig) {
     } catch (error) {
       // redirect(), notFound() and the like are Next's to answer: they leave here unchanged and aren't reported.
       config.rethrow(error)
-      const known = error instanceof AnswerRefused || carriesSecret(error, state.scrubber) ? null : knownAnswer(error)
+      const known =
+        error instanceof AnswerRefused || carriesSecret(error, state.scrubber) ? null : (knownAnswer(error) ?? dataAnswer(error))
       if (known) return known
       if (isZodError(error)) return coded("bad_request", messages.badInput)
       state.thrown = state.scrubber.describeThrown(error)
@@ -711,7 +739,8 @@ export function createServerKit(config: ServerKitConfig) {
         const encoded = encodeDiagnostic(diagnostic)
         if (encoded) response.headers.set(DIAGNOSTIC_HEADER, encoded)
       }
-      if (outcome.report && !internal && (config.source === "preview" || response.status >= 500)) {
+      const reportedLive = response.status >= 500 && outcome.reportLive !== false
+      if (outcome.report && !internal && (config.source === "preview" || reportedLive)) {
         report(request, outcome, durationMs, diagnostic)
       }
       return response

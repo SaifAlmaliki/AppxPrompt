@@ -98,7 +98,7 @@ function ContactSection({
       message: text("message"),
       website: String(data.get("website") ?? ""),
     });
-    if (sent) form.reset();
+    if (sent === true) form.reset();
   };
 
   return (

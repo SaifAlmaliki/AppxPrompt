@@ -353,9 +353,98 @@ describe("BookingWidget", () => {
       name: "Aisha Khan",
       email: "aisha@example.com",
       phone: "+44 7700 900123",
+      website: "",
       idempotencyKey: expect.any(String),
     })
     expect(status()?.textContent).toContain("You're booked in.")
+  })
+
+  it("sends the booking honeypot, out of the tab order", async () => {
+    const onSubmit = vi.fn(async (_: BookingRequest) => {})
+    await render(<BookingWidget {...bookingProps({ onSubmit })} />)
+    const trap = $<HTMLInputElement>('input[name="website"]')
+    expect(trap?.getAttribute("tabindex")).toBe("-1")
+    expect(trap?.getAttribute("autocomplete")).toBe("off")
+    expect(trap?.closest('[aria-hidden="true"]')).not.toBeNull()
+    expect(trap?.closest(".sr-only")).not.toBeNull()
+    await fillBooking()
+    await click(submitButton())
+    expect(onSubmit.mock.calls[0][0].website).toBe("")
+
+    // A bot's value is passed on as typed, for the server to drop.
+    await fillBooking()
+    await type('input[name="website"]', "https://spam.example")
+    await click(submitButton())
+    expect(onSubmit.mock.calls[1][0].website).toBe("https://spam.example")
+  })
+
+  it("clears the chosen time when it becomes taken", async () => {
+    const onSubmit = vi.fn(async (_: BookingRequest) => {})
+    await render(<BookingWidget {...bookingProps({ onSubmit })} />)
+    await fillBooking()
+    expect(time("09:00")?.getAttribute("aria-pressed")).toBe("true")
+    // Another day's times filling up leaves the choice alone.
+    await render(<BookingWidget {...bookingProps({ onSubmit, taken: { "2026-12-07": ["10:00"], "2026-12-08": ["09:00"] } })} />)
+    expect(time("09:00")?.getAttribute("aria-pressed")).toBe("true")
+    // Someone else books 09:00 on the chosen day while this visitor fills in the form.
+    await render(<BookingWidget {...bookingProps({ onSubmit, taken: { "2026-12-07": ["09:00", "10:00"] } })} />)
+    expect(time("09:00")?.disabled).toBe(true)
+    expect(container.querySelector('button[data-time][aria-pressed="true"]')).toBeNull()
+    await click(submitButton())
+    expect(onSubmit).not.toHaveBeenCalled()
+    const group = time("11:00")?.closest("fieldset")
+    expect(document.getElementById(group?.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Required")
+    expect(document.activeElement).toBe(time("11:00"))
+  })
+
+  it("shows the taken label and starts a new key when onSubmit answers taken", async () => {
+    const onSubmit = vi
+      .fn(async (_: BookingRequest): Promise<"taken" | undefined> => undefined)
+      .mockResolvedValueOnce("taken")
+      .mockResolvedValueOnce(undefined)
+    await render(<BookingWidget {...bookingProps({ onSubmit })} />)
+    await fillBooking()
+    await click(submitButton())
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    // The time is the problem: named under the times, focus on them, and the choice cleared.
+    expect(container.querySelector('button[data-time][aria-pressed="true"]')).toBeNull()
+    const focused = document.activeElement as HTMLElement
+    expect(focused.matches("button[data-time]")).toBe(true)
+    const error = document.getElementById(focused.getAttribute("aria-describedby") ?? "")
+    expect(error?.textContent).toBe("Taken")
+    expect(error?.id).toBe(focused.closest("fieldset")?.getAttribute("aria-describedby"))
+    // Neither booked nor failed, and what was typed stays.
+    expect(status()?.textContent).toBe("")
+    expect($<HTMLInputElement>('input[name="name"]')?.value).toBe("Aisha Khan")
+
+    await click(time("11:00"))
+    expect(document.getElementById(focused.closest("fieldset")?.getAttribute("aria-describedby") ?? "")).toBeNull()
+    await click(submitButton())
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    const [first, second] = onSubmit.mock.calls.map(([booking]) => booking)
+    expect(second.time).toBe("11:00")
+    expect(second.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/)
+    expect(second.idempotencyKey).not.toBe(first.idempotencyKey)
+    expect(status()?.textContent).toContain("You're booked in.")
+  })
+
+  it("shows the error and starts a new key when a submit is refused as a conflict", async () => {
+    const reused = Object.assign(new Error("This request was already sent with different details."), {
+      code: "conflict",
+      field: "idempotencyKey",
+    })
+    const onSubmit = vi
+      .fn(async (_: BookingRequest) => {})
+      .mockRejectedValueOnce(reused)
+      .mockResolvedValueOnce(undefined)
+    await render(<BookingWidget {...bookingProps({ onSubmit })} />)
+    await fillBooking()
+    await click(submitButton())
+    expect(status()?.textContent).toContain("That didn't go through. Please try again.")
+    expect(time("09:00")?.getAttribute("aria-pressed")).toBe("true")
+    await click(submitButton())
+    const [first, second] = onSubmit.mock.calls.map(([booking]) => booking.idempotencyKey)
+    expect(second).not.toBe(first)
   })
 
   it("sends one idempotency key across a failed and a retried submit", async () => {
