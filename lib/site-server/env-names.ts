@@ -35,7 +35,7 @@ const TOOL_ENV_PREFIXES: readonly string[] = ["NOW_", "NPM_", "YARN_", "TURBO_",
 
 /** The shell's own names, and the proxies every HTTP client reads. */
 const SHELL_ENV_NAMES: readonly string[] = ["LANG", "SHELL", "USER", "PWD", "TMPDIR"]
-const PROXY_ENV_NAMES: readonly string[] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
+export const SITE_PROXY_ENV_NAMES: readonly string[] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
 
 /** The names AppxPrompt sets on a website's server. */
 export const SITE_SYSTEM_ENV = [
@@ -69,7 +69,7 @@ export function siteEnvNameProblem(name: string): string | null {
   if (SITE_RESERVED_ENV_NAMES.includes(name) || SHELL_ENV_NAMES.includes(name)) {
     return `${name} is a name the website's server sets for itself. Use a name that starts with the service's name.`
   }
-  if (PROXY_ENV_NAMES.includes(name) || name.endsWith("_PROXY")) {
+  if (SITE_PROXY_ENV_NAMES.includes(name) || name.endsWith("_PROXY")) {
     return `${name} would change how the website's server reaches the internet. Use a name that doesn't end in _PROXY.`
   }
   const prefix = reservedPrefix(name)
@@ -85,7 +85,7 @@ export function siteServiceSlugProblem(slug: string): string | null {
   const start = `${envPrefix(slug)}_`
   const prefix = reservedPrefix(start)
   if (prefix) return `The slug ${slug} would give its keys names starting with ${prefix}, which is kept. Use another slug.`
-  const taken = [...appxNames(), ...PREVIEW_ONLY_ENV, ...PROXY_ENV_NAMES].find((name) => name.startsWith(start))
+  const taken = [...appxNames(), ...PREVIEW_ONLY_ENV, ...SITE_PROXY_ENV_NAMES].find((name) => name.startsWith(start))
   if (taken) return `The slug ${slug} would give its keys names starting with ${start}, like ${taken}, which is kept. Use another slug.`
   return null
 }

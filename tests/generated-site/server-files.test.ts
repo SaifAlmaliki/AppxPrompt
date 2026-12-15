@@ -7,7 +7,14 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { SiteFile } from "@/lib/generated-site/files"
 import { SITE_ENV_VARS, SITE_SERVER_MESSAGES, siteEnvFile, siteHostsFile, siteHttpFile } from "@/lib/generated-site/generate/server"
-import { generatedSiteServerFiles } from "@/lib/generated-site/server-files"
+import { generatedSiteServerFiles, siteAuthHost } from "@/lib/generated-site/server-files"
+import { PREVIEW_ONLY_ENV } from "@/lib/publish/site/env"
+import {
+  SITE_PROXY_ENV_NAMES,
+  SITE_RESERVED_ENV_NAMES,
+  SITE_RESERVED_ENV_PREFIXES,
+  siteEnvNameProblem,
+} from "@/lib/site-server/env-names"
 import { GENERATED_SITE_PATHS, generatedSiteFiles } from "@/lib/generated-site/site-files"
 import type { SitePlan } from "@/lib/site-protocol"
 import { ServiceNotConnected } from "@/site-template/lib/appx-server/errors"
@@ -444,6 +451,43 @@ describe("generatedSiteServerFiles", () => {
     expect(() => loaded.requireCredential("APPX_OWNER_SECRET", "x")).toThrow()
   })
 
+  it("bakes in the same refused names as the credential name rules", () => {
+    const baked = (name: string) => {
+      const found = new RegExp(`const ${name}: readonly string\\[\\] = (\\[.*\\]);`).exec(http)
+      if (!found) throw new Error(`No ${name}`)
+      return JSON.parse(found[1]) as string[]
+    }
+    expect(baked("REFUSED_PREFIXES")).toEqual([...SITE_RESERVED_ENV_PREFIXES])
+    expect(baked("REFUSED_NAMES")).toEqual([...new Set([...SITE_RESERVED_ENV_NAMES, ...PREVIEW_ONLY_ENV])])
+    expect(baked("PROXY_NAMES")).toEqual([...SITE_PROXY_ENV_NAMES])
+    for (const name of [...baked("REFUSED_NAMES"), ...baked("PROXY_NAMES")]) expect(siteEnvNameProblem(name), name).not.toBeNull()
+  })
+
+  it("requireCredential refuses the names a credential can't take, even when they're set", () => {
+    const loaded = loadHttpWith({})
+    const refused = [
+      "VERCEL_OIDC_TOKEN",
+      "AWS_SECRET_KEY",
+      "NEXT_RUNTIME",
+      "NODE_OPTIONS",
+      "PORT",
+      "APPX_DIST_DIR",
+      "NEXT_TELEMETRY_DISABLED",
+      "APPX_PREVIEW_SECRET",
+      "APPXPROMPT_SERVER_KEY",
+      "HTTPS_PROXY",
+      "NO_PROXY",
+      "SOCKS_PROXY",
+      "lower_case",
+    ]
+    for (const name of refused) {
+      vi.stubEnv(name, "value-0123456789")
+      expect(() => loaded.requireCredential(name, "x"), name).toThrow("That isn't the name of a service's credential.")
+    }
+    vi.stubEnv("OPENAI_API_KEY", "sk-test-0123456789")
+    expect(loaded.requireCredential("OPENAI_API_KEY", "openai")).toBe("sk-test-0123456789")
+  })
+
   it("blocks an answer that carries a secret APPX_SECRET_NAMES lists", async () => {
     const loaded = loadHttpWith({})
     vi.stubEnv("APPX_SECRET_NAMES", "OPENAI_API_KEY")
@@ -576,6 +620,38 @@ describe("server/auth.ts", () => {
     const auth = loadAuth()
     const busy = await auth.getCaller(signedIn()).catch((e: unknown) => e)
     expect(busy).toBeInstanceOf(auth.BackendBusy)
+  })
+
+  it("lets go of the answer's body before it throws", async () => {
+    for (const status of [429, 500, 503]) {
+      const cancel = vi.fn()
+      const body = new ReadableStream({ cancel })
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status })))
+      await expect(loadAuth().getCaller(signedIn()), String(status)).rejects.toBeDefined()
+      expect(cancel, String(status)).toHaveBeenCalled()
+    }
+  })
+
+  it("exports the host it calls, from the same address server/auth.ts bakes in", () => {
+    const baked = (plan: SitePlan) => {
+      const found = /const AUTH_URL: string \| null = (.*);/.exec(fileOf(generatedSiteServerFiles(plan), "server/auth.ts"))
+      if (!found) throw new Error("No AUTH_URL")
+      const url = JSON.parse(found[1]) as string | null
+      return url === null ? null : new URL(url).hostname
+    }
+    const plans: SitePlan[] = [
+      CONNECTED,
+      { ...PLAN, backend: { ...BACKEND, authUrl: "https://AUTH.Example.com/api/auth//" } },
+      { ...PLAN, backend: { ...BACKEND, authUrl: "http://auth.example.com/api/auth" } },
+      { ...PLAN, backend: { ...BACKEND, authUrl: null } },
+      { ...PLAN, backend: { ...BACKEND, authUrl: "https://" } },
+      PLAN,
+    ]
+    expect(plans.map(siteAuthHost)).toEqual(["auth.cloudhike.test", "auth.example.com", null, null, null, null])
+    for (const plan of plans) expect(siteAuthHost(plan)).toBe(baked(plan))
+    expect(fileOf(generatedSiteServerFiles(plans[1]), "server/auth.ts")).toContain(
+      'const AUTH_URL: string | null = "https://AUTH.Example.com/api/auth";',
+    )
   })
 
   it("never calls the sign-in host unless it's an allowed host", async () => {

@@ -274,11 +274,23 @@ export function siteServerFiles(plan: SitePlan): SiteFile[] {
   return [{ path: SITE_DATA_FILE, content: dataFile(plan) }]
 }
 
-// CloudHike Auth's address, when it's one the server may call: https only.
-function serverAuth(plan: SitePlan): { url: string | null; key: string | null } {
+// CloudHike Auth's address, when it's one the server may call (https only, without a trailing slash), and its host.
+function serverAuth(plan: SitePlan): { url: string; host: string; key: string | null } | null {
   const config = siteBackendConfig(plan.backend)
-  if (config.provider !== "cloudhike" || !config.authUrl || !/^https:\/\/[^/]/.test(config.authUrl)) return { url: null, key: null }
-  return { url: config.authUrl.replace(/\/+$/, ""), key: config.authKey }
+  if (config.provider !== "cloudhike" || !config.authUrl || !/^https:\/\/[^/]/.test(config.authUrl)) return null
+  const url = config.authUrl.replace(/\/+$/, "")
+  let host: string
+  try {
+    host = new URL(url).hostname
+  } catch {
+    return null
+  }
+  return host ? { url, host, key: config.authKey } : null
+}
+
+/** The host server/auth.ts calls CloudHike Auth on, or null when it calls none. It must be one of APPX_ALLOWED_HOSTS. */
+export function siteAuthHost(plan: SitePlan): string | null {
+  return serverAuth(plan)?.host ?? null
 }
 
 /** server/auth.ts: who sent a route's request, asked of CloudHike Auth through the kit's serverFetch. */
@@ -293,8 +305,8 @@ import { serverFetch } from "@/server/http";
 // bearer token (lib/api.ts's callApi does), and CloudHike Auth says whose it is. Its host must be one of
 // APPX_ALLOWED_HOSTS, as every host serverFetch calls.
 
-const AUTH_URL: string | null = ${JSON.stringify(auth.url)};
-const AUTH_KEY: string | null = ${JSON.stringify(auth.key)};
+const AUTH_URL: string | null = ${JSON.stringify(auth?.url ?? null)};
+const AUTH_KEY: string | null = ${JSON.stringify(auth?.key ?? null)};
 
 const BEARER = /^Bearer\\s+(\\S+)$/i;
 
@@ -309,8 +321,11 @@ export async function getCaller(request: Request): Promise<Caller | null> {
   const headers: Record<string, string> = { authorization: "Bearer " + token };
   if (AUTH_KEY) headers["x-api-key"] = AUTH_KEY;
   const response = await serverFetch(AUTH_URL + "/get-session", { headers, cache: "no-store" });
-  if (response.status === 429) throw new BackendBusy();
-  if (response.status >= 500) throw new Error("Sign-in answered " + response.status);
+  if (response.status === 429 || response.status >= 500) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 429) throw new BackendBusy();
+    throw new Error("Sign-in answered " + response.status);
+  }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     return null;

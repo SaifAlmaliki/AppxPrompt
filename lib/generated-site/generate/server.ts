@@ -110,6 +110,41 @@ export const SITE_SERVER_MESSAGES: Record<SiteLocale, SiteServerMessages> = {
   },
 }
 
+// The names a credential can't take, as lib/site-server/env-names.ts and lib/publish/site/env.ts list them. Copied,
+// since both import this module; tests/generated-site/server-files.test.ts keeps them equal.
+/** SITE_RESERVED_ENV_PREFIXES. */
+export const CREDENTIAL_REFUSED_PREFIXES: readonly string[] = ["NEXT_PUBLIC_", "NEXT_", "VERCEL_", "APPX_", "APPXPROMPT_", "NODE_"]
+/** SITE_RESERVED_ENV_NAMES, then the PREVIEW_ONLY_ENV names it doesn't have. */
+export const CREDENTIAL_REFUSED_NAMES: readonly string[] = [
+  "AWS_SECRET_KEY",
+  "AWS_EXECUTION_ENV",
+  "AWS_LAMBDA_LOG_GROUP_NAME",
+  "AWS_LAMBDA_LOG_STREAM_NAME",
+  "AWS_LAMBDA_FUNCTION_NAME",
+  "AWS_LAMBDA_FUNCTION_MEMORY_SIZE",
+  "AWS_LAMBDA_FUNCTION_VERSION",
+  "NOW_REGION",
+  "TZ",
+  "LAMBDA_TASK_ROOT",
+  "LAMBDA_RUNTIME_DIR",
+  "AWS_ACCESS_KEY",
+  "PATH",
+  "HOME",
+  "TEMP",
+  "PORT",
+  "HOSTNAME",
+  "NODE_ENV",
+  "NODE_OPTIONS",
+  "CI",
+  "APPX_PREVIEW_SECRET",
+  "APPX_INTERNAL_SECRET",
+  "APPX_SELFCHECK",
+  "NEXT_TELEMETRY_DISABLED",
+  "APPX_DIST_DIR",
+]
+/** SITE_PROXY_ENV_NAMES. Any other name ending in _PROXY is refused too. */
+export const CREDENTIAL_PROXY_NAMES: readonly string[] = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
+
 /**
  * The content of server/http.ts: Phase 2's answers and helpers, the route kit (lib/appx-server/runtime) bound to the
  * site's env, and requireCredential. AppxPrompt's origin is baked in, so publishing rewrites it.
@@ -145,8 +180,10 @@ const APP_URL: string | null = ${JSON.stringify(siteAppOrigin() ?? null)};
 
 const SERVER_KEY = "APPXPROMPT_SERVER_KEY";
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-// AppxPrompt's own variables, which are never a service's credential.
-const APPX_NAME = /^APPX(PROMPT)?_/;
+// The names a service's credential can't take: AppxPrompt's, the hosting's, the preview's and the proxies.
+const REFUSED_PREFIXES: readonly string[] = ${JSON.stringify(CREDENTIAL_REFUSED_PREFIXES)};
+const REFUSED_NAMES: readonly string[] = ${JSON.stringify(CREDENTIAL_REFUSED_NAMES)};
+const PROXY_NAMES: readonly string[] = ${JSON.stringify(CREDENTIAL_PROXY_NAMES)};
 // Hidden from every answer too, though no route reads them.
 const APPX_SECRETS = ["APPX_OWNER_SECRET", "APPX_PREVIEW_SECRET", "APPX_INTERNAL_SECRET"];
 
@@ -164,12 +201,18 @@ export function secretNames(): string[] {
   return [...new Set([SERVER_KEY, ...listed])];
 }
 
+function isRefusedName(name: string): boolean {
+  if (!ENV_NAME.test(name) || REFUSED_NAMES.includes(name)) return true;
+  if (PROXY_NAMES.includes(name) || name.endsWith("_PROXY")) return true;
+  return REFUSED_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
 /**
  * A service's credential, read when the route runs. When it isn't set, this throws ServiceNotConnected, which answers
  * 503 not_connected naming \`service\`, so the site's owner can connect it.
  */
 export function requireCredential(name: string, service: string): string {
-  if (!ENV_NAME.test(name) || APPX_NAME.test(name)) throw new Error("That isn't the name of a service's credential.");
+  if (isRefusedName(name)) throw new Error("That isn't the name of a service's credential.");
   const value = setValue(name);
   if (value === undefined) throw new ServiceNotConnected(service);
   return value;
