@@ -517,7 +517,7 @@ Behind `APP_INTEGRATIONS=1`, on top of `WEB_PROJECTS=1` and `SANDBOX_PROVIDER=ve
   - `server_route_calls.source` (text, null for mobile rows)
   - `site_publishes.live_files` (jsonb), `upload_files` (jsonb), `env_stale` (boolean, default false), `redeploy_day` (date), `redeploy_count` (integer, default 0)
   - `site_sandboxes.credentials_fingerprint` (text)
-- **Template snapshot.** Phase 7 changed the template (the kit, the dry run, the inspector's `service-needed`). `SITE_TEMPLATE_SNAPSHOT_ID` must be the latest snapshot, the one ending `Yx5K` (built at c435fb6), and it must go out in the same deploy. Generated `server/http.ts` needs the kit's `isDryRun`, so a VM from an older snapshot fails every write. Stop the VMs that are running from older snapshots.
+- **Template snapshot.** Phase 7 changed the template (the kit, the dry run, the inspector's `service-needed`). `SITE_TEMPLATE_SNAPSHOT_ID` must be the latest snapshot, the one ending `2ccu` (built at 3c744b6, after the forged-webhook fix), and it must go out in the same deploy. Generated `server/http.ts` needs the kit's `isDryRun`, so a VM from an older snapshot fails every write. Stop the VMs that are running from older snapshots.
 - **Deferred to Phase 8.**
   - File uploads on websites (UPLOADS-LATER): both providers still refuse `uploadFile`.
   - Shared service and Activity strings still say "app" on websites ("Remove from app").

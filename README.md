@@ -216,7 +216,7 @@ Also:
   - `site_publishes.live_files`, `upload_files`, `env_stale`, `redeploy_day` and `redeploy_count` (credential redeploys)
   - `site_sandboxes.credentials_fingerprint`
 - The publishing token, `SITES_VERCEL_TOKEN` or `VERCEL_TOKEN` on the shared team, now also manages each site's environment variables: every publish, and every credential redeploy (at most 10 a day per site), syncs a site's service credentials as sensitive variables. Those calls go only to projects named `site-<uuid>`. `VERCEL_PROJECT_ID` and every `APPXPROMPT_VERCEL_PROJECTS` entry are refused before any request, so keep AppxPrompt's production project listed there.
-- Phase 7 changed the template: set `SITE_TEMPLATE_SNAPSHOT_ID` to the latest snapshot (the one ending `Yx5K`) in the same deploy, and stop preview VMs started from older snapshots.
+- Phase 7 changed the template: set `SITE_TEMPLATE_SNAPSHOT_ID` to the latest snapshot (the one ending `2ccu`) in the same deploy, and stop preview VMs started from older snapshots.
 - Moving later is one setting: new publishes use the new `SITES_DOMAIN`, and the old wildcard should then answer with permanent redirects to the new addresses. Those redirects aren't built yet.
 
 Publishing also needs:
