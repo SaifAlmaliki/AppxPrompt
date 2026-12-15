@@ -3,16 +3,20 @@
 // diagnostic (hostnames it called and the scrubbed first line of an error), and nothing
 // else: no body, header, query string, address or token ever reaches this file's table.
 
-import { desc, eq, notInArray, and } from "drizzle-orm"
+import { desc, eq, isNull, notInArray, and, sql } from "drizzle-orm"
 
 import { db, serverRouteCalls } from "@/db"
 import { sanitizeDiagnostic } from "@/lib/sandbox/diagnostic"
-import { SERVER_CALL_ERROR_CODES, type ServerCallEntry } from "@/lib/server-routes/activity-protocol"
+import { APP_CALL_ERROR_CODES, SERVER_CALL_ERROR_CODES, type ServerCallEntry } from "@/lib/server-routes/activity-protocol"
 
 export const MAX_STORED_CALLS = 200
+/** A live site's visitors can make calls fail, so its rows never take more than half the list. */
+export const MAX_LIVE_CALLS = 100
 const MAX_PATH_LENGTH = 300
 const MAX_METHOD_LENGTH = 10
 const MAX_SERVICE_LENGTH = 64
+
+export type ServerCallSource = "preview" | "live"
 
 export type ServerCallInput = {
   projectId: string
@@ -23,6 +27,8 @@ export type ServerCallInput = {
   service: string | null
   durationMs: number
   diagnostic?: unknown
+  /** A website's call, from its preview or its live site. Left out for an app's call. */
+  source?: ServerCallSource
 }
 
 /** Stored only when it says something the other columns don't: an outgoing call or an error. */
@@ -33,7 +39,9 @@ function toDetail(diagnostic: unknown) {
 
 /** The row to store: the query string is cut off and every field is held to a safe shape. */
 export function toCallRow(call: ServerCallInput) {
-  const code = (SERVER_CALL_ERROR_CODES as readonly string[]).includes(call.errorCode ?? "") ? call.errorCode : null
+  const source = call.source === "preview" || call.source === "live" ? call.source : null
+  const codes: readonly string[] = source ? SERVER_CALL_ERROR_CODES : APP_CALL_ERROR_CODES
+  const code = codes.includes(call.errorCode ?? "") ? call.errorCode : null
   const service = call.service && /^[a-z0-9][a-z0-9_-]*$/i.test(call.service) ? call.service.slice(0, MAX_SERVICE_LENGTH) : null
   return {
     projectId: call.projectId,
@@ -44,6 +52,38 @@ export function toCallRow(call: ServerCallInput) {
     service,
     durationMs: Math.max(0, Math.trunc(call.durationMs)),
     detail: toDetail(call.diagnostic),
+    ...(source ? { source } : {}),
+  }
+}
+
+/**
+ * Whether a live row with the same path, status, error code and thrown name was stored in the last minute, so a
+ * visitor repeating one failure fills the list only once. False when it can't tell.
+ */
+export async function hasRecentLiveCall(call: ServerCallInput): Promise<boolean> {
+  try {
+    const row = toCallRow(call)
+    const name = row.detail?.thrown?.name ?? null
+    const thrownName = sql`${serverRouteCalls.detail}->'thrown'->>'name'`
+    const [found] = await db
+      .select({ id: serverRouteCalls.id })
+      .from(serverRouteCalls)
+      .where(
+        and(
+          eq(serverRouteCalls.projectId, row.projectId),
+          eq(serverRouteCalls.source, "live"),
+          eq(serverRouteCalls.path, row.path),
+          eq(serverRouteCalls.status, row.status),
+          row.errorCode === null ? isNull(serverRouteCalls.errorCode) : eq(serverRouteCalls.errorCode, row.errorCode),
+          name === null ? sql`${thrownName} is null` : sql`${thrownName} = ${name}`,
+          sql`${serverRouteCalls.createdAt} > now() - interval '60 seconds'`,
+        ),
+      )
+      .limit(1)
+    return Boolean(found)
+  } catch (error) {
+    console.error("Looking for a repeated live call failed", error instanceof Error ? error.name : "unknown")
+    return false
   }
 }
 
@@ -52,6 +92,16 @@ export async function recordServerCall(call: ServerCallInput): Promise<void> {
   try {
     const row = toCallRow(call)
     await db.insert(serverRouteCalls).values(row)
+    if (row.source === "live") {
+      const live = and(eq(serverRouteCalls.projectId, row.projectId), eq(serverRouteCalls.source, "live"))
+      const newestLive = db
+        .select({ id: serverRouteCalls.id })
+        .from(serverRouteCalls)
+        .where(live)
+        .orderBy(desc(serverRouteCalls.id))
+        .limit(MAX_LIVE_CALLS)
+      await db.delete(serverRouteCalls).where(and(live, notInArray(serverRouteCalls.id, newestLive)))
+    }
     const newest = db
       .select({ id: serverRouteCalls.id })
       .from(serverRouteCalls)
@@ -82,5 +132,6 @@ export async function listServerCalls(projectId: string, limit = 100): Promise<S
     durationMs: row.durationMs,
     detail: toDetail(row.detail),
     createdAt: row.createdAt.toISOString(),
+    ...(row.source === "live" ? { source: "live" as const } : {}),
   }))
 }

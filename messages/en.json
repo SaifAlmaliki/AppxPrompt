@@ -1401,6 +1401,7 @@
       "duration": "Duration",
       "milliseconds": "{count} ms",
       "service": "Service: {service}",
+      "live": "Live site",
       "results": {
         "ok": "OK",
         "failed": "Failed (error {status})",
@@ -1408,7 +1409,10 @@
         "sign_in": "Sign-in needed",
         "bad_request": "The request was not valid",
         "unavailable": "The test server isn't available",
-        "preview": "Only works in your preview"
+        "preview": "Only works in your preview",
+        "forbidden": "Not allowed",
+        "conflict": "Already taken",
+        "rate_limited": "Too many tries"
       },
       "detail": {
         "status": "Called {host}: answered {status}",

@@ -1,6 +1,9 @@
 // What the Activity panel and its route share. Safe to import from the browser.
 
-export const SERVER_CALL_ERROR_CODES = ["not_connected", "sign_in", "bad_request", "unavailable", "preview"] as const
+/** The codes an app's call can store. */
+export const APP_CALL_ERROR_CODES = ["not_connected", "sign_in", "bad_request", "unavailable", "preview"] as const
+/** Every code a call can store: a website's call can also be refused, taken or rate-limited. */
+export const SERVER_CALL_ERROR_CODES = [...APP_CALL_ERROR_CODES, "forbidden", "conflict", "rate_limited"] as const
 export type ServerCallErrorCode = (typeof SERVER_CALL_ERROR_CODES)[number]
 
 import { failurePath, type ServerFailureContext } from "@/lib/agent-protocol"
@@ -17,6 +20,8 @@ export type ServerCallEntry = {
   /** Hosts the function reached and the first line of what it threw. Null when there is nothing to tell. */
   detail: CallDiagnostic | null
   createdAt: string
+  /** Only on a website's call from its published site. */
+  source?: "live"
 }
 
 /** Words for one outgoing call: a message key under preview.activity.detail plus its values. */

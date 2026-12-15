@@ -1401,6 +1401,7 @@
       "duration": "المدة",
       "milliseconds": "{count} م.ث",
       "service": "الخدمة: {service}",
+      "live": "الموقع المنشور",
       "results": {
         "ok": "نجح",
         "failed": "فشل (الخطأ {status})",
@@ -1408,7 +1409,10 @@
         "sign_in": "يلزم تسجيل الدخول",
         "bad_request": "الطلب غير صالح",
         "unavailable": "خادم الاختبار غير متاح",
-        "preview": "يعمل في معاينتك فقط"
+        "preview": "يعمل في معاينتك فقط",
+        "forbidden": "غير مسموح",
+        "conflict": "محجوز مسبقًا",
+        "rate_limited": "محاولات كثيرة"
       },
       "detail": {
         "status": "تم استدعاء {host}: كان الرد {status}",
