@@ -58,9 +58,10 @@ export type SiteBackend = AppBackend
 
 /**
  * A website's server function: a POST route at `app/api/<id>/route.ts` (the path always comes from the id). Its
- * access takes the page values, and websites have no agent routes.
+ * access takes the page values, and websites have no agent routes. `webhook` marks a public route another service
+ * calls with a signed body (such as Stripe's events), which the server checker holds to the webhook rules.
  */
-export type SiteServerRoute = Omit<PlannedServerRoute, "access" | "kind"> & { kind: "function"; access: PageAccess }
+export type SiteServerRoute = Omit<PlannedServerRoute, "access" | "kind"> & { kind: "function"; access: PageAccess; webhook?: true }
 
 /** A component change that's written and being checked: its code before, the pages it passed on, and its fixes so far. */
 export type SiteComponentRewrite = { previousCode: string; checked: string[]; fixRounds: number }

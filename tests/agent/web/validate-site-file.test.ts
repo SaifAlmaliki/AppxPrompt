@@ -429,6 +429,11 @@ describe("fatal problems", () => {
     // A type is gone by build time, and pages read shared records through server/data as before.
     expect(fatal(page(`import type { Caller } from "@/server/auth"`))).toEqual([])
     expect(fatal(page(`import { data } from "@/server/data"`))).toEqual([])
+    // From server/owner, a page only takes isOwnerSession.
+    expect(fatal(page(`import { isOwnerSession } from "@/server/owner"`))).toEqual([])
+    for (const code of [`import { signSiteToken } from "@/server/owner"`, `import * as owner from "@/server/owner"`, `export { OWNER_COOKIE } from "@/server/owner"`]) {
+      expect(fatal(page(code)), code).toEqual([expect.stringMatching(/only takes isOwnerSession/)])
+    }
     // @/lib/env keeps its own message.
     expect(fatal(page(`import { env } from "@/lib/env"`))).toEqual([expect.stringMatching(/^Read settings only in server code/)])
   })

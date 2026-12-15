@@ -1,13 +1,18 @@
 // Checks a server file the website's agent writes (a route under app/api, a helper under server/, or a helper's
-// test) before it's saved or run. Every problem says what to write instead. Names and calls are read from the code
-// with comments and the text of strings blanked (lib/agent/code-scan.ts), so prose can't fail a file; the shapes
-// that need structure (exports, module memory, credentials, redirects) are read from @babel/parser's tree. Server only.
+// test) before it's saved or run. Every problem says what to write instead.
+//
+// The file is read from @babel/parser's tree with its scopes resolved (server-scope.ts), so each name is known to be
+// an import, a local binding or a global. Every global it uses must be on SITE_SERVER_GLOBALS, every import must take
+// a name its module allows, and the kit's functions must be the kit's: that is what keeps a route's calls going
+// through serverFetch and its credentials coming only from requireCredential. Prose in strings and comments never
+// fails a file. Server only.
 
 import { parse } from "@babel/parser"
 
 import type { DataCollection } from "@/lib/agent-protocol"
-import { type CodeViews, forbiddenProblems, hasCodeMatch, importSources, literalUrlProblems, scanCode } from "@/lib/agent/code-scan"
+import { forbiddenProblems, importSources, literalUrlProblems, scanCode } from "@/lib/agent/code-scan"
 import { serverImportTarget } from "@/lib/agent/validate-server-route"
+import { analyzeScopes, type Binding, isFunctionNode, isNode, type Node, type Reference, type ScopeAnalysis } from "@/lib/agent/web/server-scope"
 import { packageOf } from "@/lib/agent/web/validate-site-file"
 import { isAllowedSiteImport, SITE_ALLOWED_PACKAGES } from "@/lib/generated-site/packages"
 import { compileServerFile } from "@/lib/sandbox/routes"
@@ -21,15 +26,12 @@ export type SiteServerFileContext = {
   helperPaths: string[]
   /** The route's access, or null for a helper or a test. */
   access: SiteServerRoute["access"] | null
+  /** Whether the plan marks the route as a webhook (`SiteServerRoute.webhook`). Only then do the webhook rules apply. */
+  webhook: boolean
   collections: DataCollection[]
 }
 
-// Babel's node types are large and we only touch a few fields of them.
-type Node = { type: string; [key: string]: any }
-
 const SKIPPED_KEYS: ReadonlySet<string> = new Set(["loc", "extra", "comments", "errors", "tokens", "leadingComments", "trailingComments", "innerComments"])
-
-const isNode = (value: unknown): value is Node => Boolean(value) && typeof value === "object" && typeof (value as { type?: unknown }).type === "string"
 
 /** Every node, with its ancestors, nearest first. */
 function walk(value: unknown, enter: (node: Node, ancestors: Node[]) => void, ancestors: Node[] = []): void {
@@ -51,20 +53,82 @@ export const CREDENTIAL_MESSAGE = 'Read credentials with `requireCredential("NAM
 export const EGRESS_MESSAGE = 'Use serverFetch from "@/server/http".'
 export const MEMORY_MESSAGE = "Memory in the server doesn't last: keep it in the app's data."
 export const REDIRECT_MESSAGE = "Return `ok({ url })` and send the visitor from the page."
+const REDIRECT_PROBLEM = `A route never redirects the visitor, to this site or another. ${REDIRECT_MESSAGE}`
 const APPX_MESSAGE = 'Use "@/server/data" instead.'
 const NAME_WRITTEN_OUT =
   'Call requireCredential by that name only, with the credential\'s name written out as a string, such as requireCredential("OPENAI_API_KEY", "openai").'
 const ENV_ONLY_SITE_URL = 'From "@/lib/env" read only env.SITE_URL, as `import { env } from "@/lib/env"`.'
+const CONSOLE_MESSAGE = "It uses console, which server code never does: throw or return fail(...), and the site reports what went wrong."
+const STRIPE_MESSAGE =
+  'Use Stripe only as `new Stripe(key, { httpClient: Stripe.createFetchHttpClient(serverFetch) })`, with `import Stripe from "stripe"` and serverFetch from "@/server/http", and set no httpAgent, host, port or protocol.'
+const COMPUTED_MESSAGE =
+  "It reads a property with a worked-out key (`x[...]`), which isn't allowed in server code. Use a written-out property, a number or a local variable as the key, such as `items[i]`, or `.at(-1)` for the last item."
 
 const isAppxName = (name: string) => name.startsWith("APPX_") || name.startsWith("APPXPROMPT_")
+
+// ---- Globals ----
+
+/** The globals a site's server code may use. Anything else, such as fetch, process or globalThis, isn't available. */
+export const SITE_SERVER_GLOBALS: ReadonlySet<string> = new Set([
+  "JSON", "Math", "Date", "URL", "URLSearchParams", "crypto", "Promise", "Object", "Array", "Number", "String", "Boolean", "Symbol", "BigInt",
+  "Error", "TypeError", "RangeError", "SyntaxError", "Map", "Set", "WeakMap", "WeakSet", "Response", "Headers", "Request", "TextEncoder",
+  "TextDecoder", "Intl", "RegExp", "ArrayBuffer", "Uint8Array", "DataView", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI",
+  "isNaN", "isFinite", "parseInt", "parseFloat", "undefined", "NaN", "Infinity", "AbortController", "AbortSignal", "Blob", "FormData",
+  "structuredClone", "atob", "btoa", "setTimeout", "clearTimeout",
+])
+
+/** Ways out of the server other than serverFetch. */
+const NETWORK_GLOBALS: ReadonlySet<string> = new Set(["XMLHttpRequest", "WebSocket", "EventSource", "globalThis", "global", "self", "window", "navigator"])
+/** Globals forbiddenProblems already words. */
+const FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set(["eval", "require", "Function", "Reflect"])
+
+function globalProblem(name: string): string | null {
+  if (name === "fetch") return EGRESS_MESSAGE
+  if (name === "process") return CREDENTIAL_MESSAGE
+  if (name === "console") return CONSOLE_MESSAGE
+  if (name === "redirect" || name === "permanentRedirect") return REDIRECT_PROBLEM
+  if (FORBIDDEN_GLOBALS.has(name)) return null
+  if (NETWORK_GLOBALS.has(name)) return `\`${name}\` isn't available in a site's server code. ${EGRESS_MESSAGE}`
+  return `\`${name}\` isn't available in a site's server code.`
+}
+
+const OBJECT_MEMBERS: ReadonlySet<string> = new Set(["keys", "values", "entries", "fromEntries", "assign", "freeze", "isFrozen", "hasOwn", "is", "create", "groupBy"])
+
+// ---- Modules ----
+
+/** What each of the site's server modules may be imported for. Type imports are always fine. */
+const MODULE_EXPORTS: Readonly<Record<string, readonly string[]>> = {
+  "@/server/http": [
+    "route", "ok", "fail", "jsonError", "readJson", "readForm", "readText", "serverFetch", "verifyHmacSignature", "idempotencyKeyOf",
+    "requireCredential", "HttpError", "BadRequest", "Conflict", "Forbidden", "RateLimited", "ServiceNotConnected", "HoneypotTripped", "SiteError",
+    "FAIL_STATUS", "withErrors", "parseJson",
+  ],
+  "@/server/data": ["data", "BackendNotConnected", "SignInRequired", "BackendBusy", "RecordInputError", "RecordConflictError"],
+  "@/server/auth": ["requireCaller", "getCaller"],
+  "@/server/owner": ["requireOwner"],
+  "@/lib/env": ["env"],
+}
+
+/** The kit's functions, which a file only ever takes from their own module, by their own name. */
+const KIT_NAMES: Readonly<Record<string, string>> = {
+  route: "@/server/http",
+  serverFetch: "@/server/http",
+  requireCredential: "@/server/http",
+  verifyHmacSignature: "@/server/http",
+  readText: "@/server/http",
+  readForm: "@/server/http",
+  readJson: "@/server/http",
+  idempotencyKeyOf: "@/server/http",
+  requireOwner: "@/server/owner",
+  requireCaller: "@/server/auth",
+}
 
 // ---- What a file is ----
 
 type FileKind = "route" | "helper" | "test"
 
 function fileKind(path: string): FileKind | null {
-  const route = SITE_API_ROUTE_FILE.exec(path)
-  if (route) return isReservedSiteRouteId(path.split("/")[2]) ? null : "route"
+  if (SITE_API_ROUTE_FILE.test(path)) return isReservedSiteRouteId(path.split("/")[2]) ? null : "route"
   if (!SITE_SERVER_HELPER_FILE.test(path) || (SITE_SYSTEM_SERVER_FILES as readonly string[]).includes(path)) return null
   return path.endsWith(".test.ts") ? "test" : "helper"
 }
@@ -77,6 +141,46 @@ function parseProgram(code: string): { program: Node | null; error: string | nul
   }
 }
 
+// ---- Tree helpers ----
+
+const isMemberNode = (node: Node | undefined): node is Node => node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression"
+const isCallNode = (node: Node | undefined): node is Node => node?.type === "CallExpression" || node?.type === "OptionalCallExpression"
+
+/** A member's property name when it's written out: `x.name` or `x["name"]`. */
+function memberName(member: Node): string | null {
+  if (!member.computed) return member.property?.type === "Identifier" ? member.property.name : null
+  return member.property?.type === "StringLiteral" ? member.property.value : null
+}
+
+/** An object key's name when it's written out: `name:`, `"name":` or `["name"]:`. */
+function keyName(property: Node): string | null {
+  const key = property.key
+  if (property.computed) return key?.type === "StringLiteral" ? key.value : null
+  return key?.type === "Identifier" ? key.name : key?.type === "StringLiteral" ? key.value : key?.type === "NumericLiteral" ? String(key.value) : null
+}
+
+type Imports = { binding(node: Node | undefined): Binding | null; isImport(node: Node | undefined, name: string, source: string): boolean }
+
+function importsOf(analysis: ScopeAnalysis): Imports {
+  const binding = (node: Node | undefined) => (node?.type === "Identifier" ? (analysis.referenceOf(node)?.binding ?? null) : null)
+  return {
+    binding,
+    isImport(node, name, source) {
+      const found = binding(node)
+      return found?.kind === "import" && found.source === source && found.imported === name && !found.typeOnly
+    },
+  }
+}
+
+/** The calls whose callee is the kit function `name` imported from `source`. */
+function importCalls(program: Node, imports: Imports, name: string, source: string): Node[] {
+  const calls: Node[] = []
+  walk(program, (node) => {
+    if (isCallNode(node) && imports.isImport(node.callee, name, source)) calls.push(node)
+  })
+  return calls
+}
+
 // ---- Exports ----
 
 const HANDLER_EXPORT = /\bexport\s+(?:async\s+function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|const\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*[=:])/
@@ -84,30 +188,29 @@ const ROUTE_CALL = /\broute\s*\(/
 
 const ROUTE_EXPORT_MESSAGE = "A route's only export is `export const POST = route(async (request) => { ... })`, with route from \"@/server/http\"."
 
-/** Whether a top-level statement is `export const POST = route(...)`. */
-function isPostRoute(node: Node): boolean {
+/** The `route(...)` call of `export const POST = route(...)`, or null when the statement isn't that. */
+function postRouteCall(node: Node, imports: Imports): Node | null {
   const declaration = node.declaration
-  if (node.type !== "ExportNamedDeclaration" || declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") return false
+  if (node.type !== "ExportNamedDeclaration" || declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") return null
   const [declarator, ...rest] = declaration.declarations
   const init = declarator?.init
-  return (
-    rest.length === 0 &&
-    declarator.id?.type === "Identifier" &&
-    declarator.id.name === "POST" &&
-    init?.type === "CallExpression" &&
-    init.callee?.type === "Identifier" &&
-    init.callee.name === "route"
-  )
+  if (rest.length > 0 || declarator.id?.type !== "Identifier" || declarator.id.name !== "POST" || init?.type !== "CallExpression") return null
+  return imports.isImport(init.callee, "route", "@/server/http") ? init : null
 }
 
 const isTypeExport = (node: Node) =>
-  node.exportKind === "type" || node.declaration?.type === "TSTypeAliasDeclaration" || node.declaration?.type === "TSInterfaceDeclaration"
+  node.exportKind === "type" ||
+  node.declaration?.type === "TSTypeAliasDeclaration" ||
+  node.declaration?.type === "TSInterfaceDeclaration" ||
+  node.declaration?.declare === true
 
 const EXPORT_TYPES: ReadonlySet<string> = new Set(["ExportNamedDeclaration", "ExportDefaultDeclaration", "ExportAllDeclaration", "TSExportAssignment"])
 
-function routeExportProblems(program: Node): string[] {
+/** The handler passed to `export const POST = route(...)`, or null when the file has no such export alone. */
+function routeHandler(program: Node, imports: Imports): { call: Node | null; problems: string[] } {
   const exports = (program.body as Node[]).filter((node) => EXPORT_TYPES.has(node.type) && !isTypeExport(node))
-  return exports.length === 1 && isPostRoute(exports[0]) ? [] : [ROUTE_EXPORT_MESSAGE]
+  const call = exports.length === 1 ? postRouteCall(exports[0], imports) : null
+  return { call, problems: call ? [] : [ROUTE_EXPORT_MESSAGE] }
 }
 
 /** Whether the helper exports a function: `export function`, `export const x = () =>`, or `export { x }` naming one. */
@@ -130,6 +233,14 @@ function exportsFunction(program: Node): boolean {
     if (declaration?.type === "VariableDeclaration") return declaration.declarations.some((declarator: Node) => isFunction(declarator.init))
     return (node.specifiers ?? []).some((specifier: Node) => !node.source && functions.has(specifier.local?.name))
   })
+}
+
+/** `export … from`, `export *`, and `export { x }` of an import: a file only exports what it declares. */
+function reexportProblems(analysis: ScopeAnalysis): string[] {
+  const reexportsImport = analysis.references.some(({ ancestors: [parent], binding }) => parent?.type === "ExportSpecifier" && binding?.kind === "import")
+  return analysis.reexports.length > 0 || reexportsImport
+    ? ["It exports what it imports (`export … from`, `export *` or `export { x }` of an import), which server code never does. Export only the functions and values the file declares."]
+    : []
 }
 
 // ---- Imports ----
@@ -161,56 +272,152 @@ function importProblems(path: string, kind: FileKind, sources: string[], ctx: Si
   return problems
 }
 
+/** The names each import takes: only the ones its module allows, each by its own name. */
+function importNameProblems(program: Node): string[] {
+  const problems: string[] = []
+  for (const node of program.body as Node[]) {
+    if (node.type !== "ImportDeclaration" || node.importKind === "type") continue
+    const source: string = node.source.value
+    const specifiers: Node[] = (node.specifiers ?? []).filter((specifier: Node) => specifier.importKind !== "type")
+    const allowed = MODULE_EXPORTS[source]
+    if (allowed) {
+      for (const specifier of specifiers) {
+        if (specifier.type !== "ImportSpecifier") {
+          problems.push(`Import names from "${source}" one by one, as \`import { … } from "${source}"\`.`)
+          continue
+        }
+        const imported: string = specifier.imported?.name ?? specifier.imported?.value
+        if (!allowed.includes(imported)) {
+          problems.push(`It imports ${imported} from "${source}", which a site's server code doesn't use. From "${source}" import only: ${allowed.join(", ")}.`)
+        } else if (specifier.local.name !== imported) {
+          problems.push(`Import ${imported} from "${source}" by its own name, not as ${specifier.local.name}.`)
+        }
+      }
+    } else if (source === "stripe") {
+      const onlyDefault = specifiers.length === 1 && specifiers[0].type === "ImportDefaultSpecifier" && specifiers[0].local.name === "Stripe"
+      if (!onlyDefault) problems.push(`Import Stripe as \`import Stripe from "stripe"\`, and nothing else from it. ${STRIPE_MESSAGE}`)
+    } else if (source === "server-only" && specifiers.length > 0) {
+      problems.push('Import "server-only" as `import "server-only"`, with no names.')
+    }
+  }
+  return unique(problems)
+}
+
+/** The kit's functions are never declared, only imported from their module. */
+function kitNameProblems(analysis: ScopeAnalysis): string[] {
+  const problems: string[] = []
+  for (const binding of analysis.bindings) {
+    const source = KIT_NAMES[binding.name]
+    if (!source || (binding.kind === "import" && binding.source === source)) continue
+    problems.push(`It declares its own ${binding.name}, which only ever comes from "${source}": import it from there and don't reuse the name.`)
+  }
+  return unique(problems)
+}
+
+// ---- Globals, escapes, constructor and computed keys ----
+
+/** Globals used other than as their allowed forms: every name off the list, Object's reflection, and Response's redirect. */
+function globalProblems(analysis: ScopeAnalysis): string[] {
+  const problems: string[] = []
+  for (const { node, ancestors, binding } of analysis.references) {
+    if (binding) continue
+    const name: string = node.name
+    const [parent] = ancestors
+    if (!SITE_SERVER_GLOBALS.has(name)) {
+      const problem = globalProblem(name)
+      if (problem) problems.push(problem)
+      continue
+    }
+    const instance = parent?.type === "BinaryExpression" && parent.operator === "instanceof" && parent.right === node
+    const member = isMemberNode(parent) && parent.object === node ? memberName(parent) : null
+    if (name === "Object" && !instance && !(member && OBJECT_MEMBERS.has(member))) {
+      problems.push(`It uses Object${member ? `.${member}` : " that way"}, which isn't allowed in server code. Use Object.${[...OBJECT_MEMBERS].join(", Object.")}.`)
+    }
+    if (name === "Response") {
+      const constructed = parent?.type === "NewExpression" && parent.callee === node
+      const json = (member === "json" || member === "error") && isCallNode(ancestors[1]) && ancestors[1].callee === parent
+      if (!constructed && !json && !instance) problems.push(`It uses Response other than as \`new Response(...)\` or \`Response.json(...)\`. ${REDIRECT_PROBLEM}`)
+    }
+  }
+  return unique(problems)
+}
+
+const BANNED_PROPERTY = (name: string) =>
+  name === "constructor" || name === "prototype" || name.startsWith("__") || name === "prepareStackTrace" || name === "captureStackTrace" || name === "stackTraceLimit"
+
+const BANNED_KEY_NAMES: ReadonlySet<string> = new Set([
+  "fetch", "process", "require", "module", "eval", "Function", "Reflect", "globalThis", "global", "self", "window", "navigator",
+  "XMLHttpRequest", "WebSocket", "EventSource", "__non_webpack_require__", "__webpack_require__",
+])
+
+const LOCAL_KINDS: ReadonlySet<Binding["kind"]> = new Set(["var", "let", "const", "param", "catch"])
+
+/** Unicode-escaped names, `constructor` and the like as properties, and keys worked out at run time. */
+function nameProblems(program: Node, code: string, analysis: ScopeAnalysis): string[] {
+  const problems: string[] = []
+  const property = (name: string) => {
+    if (BANNED_PROPERTY(name)) problems.push(`It reaches .${name}, which isn't allowed in server code. Remove it.`)
+    else if (BANNED_KEY_NAMES.has(name)) problems.push(`It reads the property ${name} by name, which isn't allowed in server code.`)
+  }
+  const computedKey = (key: Node) => {
+    if (key.type === "NumericLiteral") return
+    if (key.type === "StringLiteral") return property(key.value)
+    const binding = key.type === "Identifier" ? analysis.referenceOf(key)?.binding : null
+    if (!binding || !LOCAL_KINDS.has(binding.kind)) problems.push(COMPUTED_MESSAGE)
+  }
+  walk(program, (node, [parent]) => {
+    if ((node.type === "Identifier" || node.type === "JSXIdentifier") && code.slice(node.start, node.start + node.name.length) !== node.name) {
+      problems.push(`It writes the name ${node.name} with escapes (\\u…), which server code never does. Write names plainly.`)
+    }
+    if (isMemberNode(node)) {
+      if (node.computed) computedKey(node.property)
+      else if (node.property?.type === "Identifier") {
+        if (BANNED_PROPERTY(node.property.name)) property(node.property.name)
+      } else if (node.property?.type === "PrivateName") {
+        // #private is the class's own.
+      }
+    }
+    if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
+      if (node.computed) computedKey(node.key)
+      else {
+        const name = keyName(node)
+        if (name !== null && (BANNED_PROPERTY(name) || BANNED_KEY_NAMES.has(name))) property(name)
+      }
+    }
+  })
+  for (const node of analysis.unsupported) {
+    problems.push(`It uses ${node.type === "MetaProperty" ? `${node.meta?.name}.${node.property?.name}` : "a TypeScript namespace, `import =` or `export =`"}, which server code never does.`)
+  }
+  return unique(problems)
+}
+
 // ---- Credentials ----
 
 /** `process` never appears; credentials are read only with requireCredential("<literal>", ...), and env only for SITE_URL. */
-function credentialProblems(views: CodeViews, program: Node | null, ctx: SiteServerFileContext): string[] {
+function credentialProblems(blanked: string, analysis: ScopeAnalysis, ctx: SiteServerFileContext): string[] {
   const problems: string[] = []
-  if (/\bprocess\b/.test(views.blanked)) problems.push(CREDENTIAL_MESSAGE)
-  if (!program) return problems
+  if (/\bprocess\b/.test(blanked)) problems.push(CREDENTIAL_MESSAGE)
 
   const names: string[] = []
   let misused = false
-  const envLocals = new Set<string>()
   let envMisused = false
-  for (const node of program.body as Node[]) {
-    if (node.type !== "ImportDeclaration") continue
-    for (const specifier of node.specifiers ?? []) {
-      const imported = specifier.imported?.name ?? specifier.imported?.value
-      if (node.source.value === "@/lib/env") {
-        if (specifier.type === "ImportSpecifier" && imported === "env" && specifier.local.name === "env") envLocals.add("env")
-        else if (node.importKind !== "type" && specifier.importKind !== "type") envMisused = true
-      }
-      if (imported === "requireCredential" && specifier.local.name !== "requireCredential") misused = true
-    }
-    if (node.source.value === "@/server/http" && (node.specifiers ?? []).some((specifier: Node) => specifier.type === "ImportNamespaceSpecifier")) misused = true
-  }
-
-  walk(program, (node, [parent]) => {
-    if (node.type !== "Identifier") return
-    if (node.name === "requireCredential") {
-      if (parent?.type === "ImportSpecifier") return
-      const isCall = (parent?.type === "CallExpression" || parent?.type === "OptionalCallExpression") && parent.callee === node
-      const first = isCall ? parent.arguments[0] : undefined
+  for (const { node, ancestors, binding } of analysis.references) {
+    if (binding?.kind !== "import" || binding.typeOnly) continue
+    const [parent] = ancestors
+    if (binding.source === "@/server/http" && binding.imported === "requireCredential") {
+      const first = isCallNode(parent) && parent.callee === node ? parent.arguments[0] : undefined
       if (first?.type === "StringLiteral") names.push(first.value)
       else misused = true
-      return
     }
-    if (!envLocals.has(node.name) || parent?.type === "ImportSpecifier") return
-    // A property or a key named env isn't the import.
-    if ((parent?.type === "MemberExpression" || parent?.type === "OptionalMemberExpression") && parent.property === node && !parent.computed) return
-    if (parent?.type === "ObjectProperty" && parent.key === node && !parent.computed && !parent.shorthand) return
-    const isMember = (parent?.type === "MemberExpression" || parent?.type === "OptionalMemberExpression") && parent.object === node
-    const property = isMember && !parent.computed && parent.property?.type === "Identifier" ? (parent.property.name as string) : null
-    if (property === "SITE_URL") return
-    if (property === null) envMisused = true
-    else if (isAppxName(property)) problems.push(APPX_MESSAGE)
-    else if (ctx.credentialNames.includes(property)) {
-      problems.push(`It reads env.${property}, but credentials aren't in "@/lib/env". ${CREDENTIAL_MESSAGE}`)
-    } else {
-      problems.push(`It reads env.${property}, which "@/lib/env" doesn't have. ${ENV_ONLY_SITE_URL} ${CREDENTIAL_MESSAGE}`)
+    if (binding.source === "@/lib/env" && binding.imported === "env") {
+      const property = isMemberNode(parent) && parent.object === node && !parent.computed && parent.property?.type === "Identifier" ? (parent.property.name as string) : null
+      if (property === "SITE_URL") continue
+      if (property === null) envMisused = true
+      else if (isAppxName(property)) problems.push(APPX_MESSAGE)
+      else if (ctx.credentialNames.includes(property)) problems.push(`It reads env.${property}, but credentials aren't in "@/lib/env". ${CREDENTIAL_MESSAGE}`)
+      else problems.push(`It reads env.${property}, which "@/lib/env" doesn't have. ${ENV_ONLY_SITE_URL} ${CREDENTIAL_MESSAGE}`)
     }
-  })
+  }
 
   for (const name of unique(names).filter((name) => !ctx.credentialNames.includes(name))) {
     problems.push(isAppxName(name) ? APPX_MESSAGE : `It reads ${name}, which isn't one of its credentials: ${ctx.credentialNames.join(", ") || "none"}.`)
@@ -220,105 +427,197 @@ function credentialProblems(views: CodeViews, program: Node | null, ctx: SiteSer
   return unique(problems)
 }
 
-// ---- Outside calls ----
+// ---- Stripe ----
 
-// The ways out of the server other than serverFetch, as names in the code. A property (`x.self`) or an object key
-// (`{ self: 1 }`) is another name, and `serverFetch` is another identifier.
-const EGRESS = /(?<![\w$]|\.\s*|\?\.\s*)(?:fetch|XMLHttpRequest|WebSocket|EventSource|globalThis|self|window)(?![\w$])/g
-const OBJECT_KEY_AFTER = /^\s*\??:/
-// `;` separates the members of a type literal: `{ self: string; fetch: string }`.
-const OBJECT_KEY_BEFORE = /[{,;]\s*$/
+const STRIPE_REFUSED_OPTIONS: ReadonlySet<string> = new Set(["httpAgent", "host", "port", "protocol"])
 
-function usesEgress(blanked: string): boolean {
-  for (const match of blanked.matchAll(EGRESS)) {
-    const after = blanked.slice(match.index + match[0].length)
-    const before = blanked.slice(0, match.index)
-    if (OBJECT_KEY_AFTER.test(after) && OBJECT_KEY_BEFORE.test(before)) continue
-    return true
-  }
-  return false
-}
-
-const NEW_STRIPE = /\bnew\s+Stripe\s*\(/
-const STRIPE_CLIENT = /\bStripe\s*\.\s*createFetchHttpClient\s*\(\s*serverFetch\s*\)/
-const STRIPE_MESSAGE = "Give Stripe the site's fetch: `new Stripe(key, { httpClient: Stripe.createFetchHttpClient(serverFetch) })`."
-
-// forbiddenProblems' advice for `globalThis[...]` names fetch, which websites never use.
-const INDEXES_GLOBAL = "It indexes globalThis"
-
-function outsideCallProblems(views: CodeViews, ctx: SiteServerFileContext): string[] {
+/** `Stripe` is the default import, used only as `new Stripe(key, { httpClient: Stripe.createFetchHttpClient(serverFetch) })`. */
+function stripeProblems(program: Node, analysis: ScopeAnalysis, imports: Imports): string[] {
   const problems: string[] = []
-  if (usesEgress(views.blanked)) problems.push(EGRESS_MESSAGE)
-  problems.push(...literalUrlProblems(views.noComments, ctx.allowedHosts))
-  if (NEW_STRIPE.test(views.blanked) && !STRIPE_CLIENT.test(views.blanked)) problems.push(STRIPE_MESSAGE)
-  return problems
+  const isStripe = (node: Node | undefined) => imports.isImport(node, "default", "stripe")
+  const approved = new Set<Node>()
+
+  walk(program, (node) => {
+    if (node.type === "NewExpression" && isStripe(node.callee)) {
+      const options = node.arguments[1]
+      const properties: Node[] = options?.type === "ObjectExpression" ? options.properties : []
+      const clients = properties.filter((property) => property.type === "ObjectProperty" && !property.computed && keyName(property) === "httpClient")
+      const plain = properties.every((property) => property.type === "ObjectProperty" && !property.computed && !STRIPE_REFUSED_OPTIONS.has(keyName(property) ?? ""))
+      const client = clients[0]?.value
+      const fetchClient =
+        isCallNode(client) &&
+        isMemberNode(client.callee) &&
+        !client.callee.computed &&
+        isStripe(client.callee.object) &&
+        memberName(client.callee) === "createFetchHttpClient" &&
+        client.arguments.length === 1 &&
+        imports.isImport(client.arguments[0], "serverFetch", "@/server/http")
+      if (node.arguments.length === 2 && plain && clients.length === 1 && fetchClient) {
+        approved.add(node.callee)
+        approved.add(client.callee.object)
+      } else problems.push(STRIPE_MESSAGE)
+    }
+    if (isMemberNode(node) && ["createNodeHttpClient", "createDefaultHttpClient"].includes(memberName(node) ?? "")) problems.push(STRIPE_MESSAGE)
+  })
+
+  for (const { node, ancestors, binding } of analysis.references) {
+    if (binding?.kind !== "import" || binding.source !== "stripe" || binding.typeOnly || approved.has(node)) continue
+    // Stripe.errors.* are the SDK's error classes, for instanceof checks.
+    const [parent] = ancestors
+    if (isMemberNode(parent) && parent.object === node && !parent.computed && memberName(parent) === "errors") continue
+    if (!(parent?.type === "NewExpression" && parent.callee === node)) problems.push(STRIPE_MESSAGE)
+  }
+  return unique(problems)
 }
 
 // ---- Memory ----
 
 const MEMORY_TYPES: ReadonlySet<string> = new Set(["Map", "Set", "WeakMap", "WeakSet"])
-const FUNCTION_TYPES: ReadonlySet<string> = new Set(["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration", "ClassMethod", "ObjectMethod"])
+const MUTATORS: ReadonlySet<string> = new Set(["push", "pop", "shift", "unshift", "splice", "set", "add", "delete", "clear", "sort", "reverse", "fill", "copyWithin"])
+const PATTERN_PARENTS: ReadonlySet<string> = new Set(["ArrayPattern", "ObjectPattern", "RestElement", "AssignmentPattern", "ObjectProperty"])
 
-/** A module-level `let` or `var`, or a `new Map`/`Set`/`WeakMap` made when the module loads. */
-function keepsMemory(program: Node): boolean {
+/** Whether the reference writes to what it names: assigns it, updates it, deletes from it, or calls a mutating method on it. */
+function isWrite({ node, ancestors }: Reference): boolean {
+  let current = node
+  let index = 0
+  // `x.a.b` writes x too.
+  while (isMemberNode(ancestors[index]) && ancestors[index].object === current) current = ancestors[index++]
+  const parent = ancestors[index]
+  if (current !== node && isMemberNode(current) && MUTATORS.has(memberName(current) ?? "") && isCallNode(parent) && parent.callee === current) return true
+  if (parent?.type === "UpdateExpression") return true
+  if (parent?.type === "UnaryExpression" && parent.operator === "delete") return true
+  if (parent?.type === "CallExpression" && parent.arguments[0] === current && isMemberNode(parent.callee) && memberName(parent.callee) === "assign") {
+    const object = parent.callee.object
+    if (object?.type === "Identifier" && object.name === "Object") return true
+  }
+  // Through a destructuring target: `[a, b] = ...`, `({ a } = ...)`.
+  while (PATTERN_PARENTS.has(ancestors[index]?.type)) {
+    const above = ancestors[index]
+    // A key, or a default's value, is read, not written.
+    if ((above.type === "ObjectProperty" && above.key === current) || (above.type === "AssignmentPattern" && above.left !== current)) break
+    current = ancestors[index++]
+  }
+  const target = ancestors[index]
+  return (target?.type === "AssignmentExpression" && target.left === current) || ((target?.type === "ForOfStatement" || target?.type === "ForInStatement") && target.left === current)
+}
+
+/**
+ * Memory that outlasts a request: a module-level `let` or `var`, a `new Map`/`Set`/`WeakMap` made when the module
+ * loads, a module-level value a function writes to, a class's static fields, and a module-level IIFE or instance
+ * of the file's own class.
+ */
+function keepsMemory(program: Node, analysis: ScopeAnalysis): boolean {
   for (const statement of program.body as Node[]) {
     const node = statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration" ? statement.declaration : statement
-    if (node?.type !== "VariableDeclaration") continue
-    if (node.kind === "let" || node.kind === "var") return true
+    if (node?.type === "VariableDeclaration" && (node.kind === "let" || node.kind === "var")) return true
     let found = false
-    walk(node.declarations, (inner, ancestors) => {
-      if (inner.type !== "NewExpression" || inner.callee?.type !== "Identifier" || !MEMORY_TYPES.has(inner.callee.name)) return
-      if (!ancestors.some((ancestor) => FUNCTION_TYPES.has(ancestor.type))) found = true
+    walk(node, (inner, ancestors) => {
+      if (ancestors.some(isFunctionNode) || isFunctionNode(inner)) return
+      if (inner.type === "NewExpression" && inner.callee?.type === "Identifier") {
+        if (MEMORY_TYPES.has(inner.callee.name)) found = true
+        if (analysis.referenceOf(inner.callee)?.binding?.kind === "class") found = true
+      }
+      if (isCallNode(inner) && (inner.callee?.type === "ArrowFunctionExpression" || inner.callee?.type === "FunctionExpression")) found = true
     })
     if (found) return true
   }
-  return false
+  let found = false
+  walk(program, (node) => {
+    if ((node.type === "ClassProperty" || node.type === "ClassPrivateProperty" || node.type === "ClassAccessorProperty") && node.static) found = true
+    if (node.type === "StaticBlock") found = true
+  })
+  if (found) return true
+  return analysis.references.some((reference) => reference.binding?.scope === analysis.programScope && analysis.inFunction(reference.scope) && isWrite(reference))
 }
 
 // ---- Access, idempotency and webhooks ----
 
-const WRITES = /\.\s*(?:insert|insertOnce|update|remove)\s*\(/
-const READ_FORM = /\breadForm\s*\(/
-const READ_JSON = /\breadJson\s*\(/
-const REQUIRE_CALLER = /\brequireCaller\s*\(\s*request\s*\)/
-const OWNER_CHECK = /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*await\s+requireOwner\s*\(\s*request\s*\)\s*;?\s*if\s*\(\s*\1\s*\)\s*(?:\{\s*)?return\s+\1\b/
-const INSERT_ONCE = /\.\s*insertOnce\s*\(/
-const KEY_OF_REQUEST = /\bidempotencyKeyOf\s*\(\s*request\s*\)/
-const COLLECTION_CALL = /\.\s*collection\s*(?:<[^>()]*>)?\s*\(\s*(?:(["'])([^"'\\\n]*)\1\s*|([^)]*))\)/g
+const WRITE_METHODS: ReadonlySet<string> = new Set(["insert", "insertOnce", "update", "remove"])
 
-function accessProblems(views: CodeViews, access: SiteServerFileContext["access"], webhook: boolean): string[] {
-  const { blanked } = views
-  const problems: string[] = []
-  if (access === "signed-in" && !REQUIRE_CALLER.test(blanked)) {
-    problems.push('A signed-in route starts with `const caller = await requireCaller(request)` from "@/server/auth".')
-  }
-  if (access === "owner" && !OWNER_CHECK.test(blanked)) {
-    problems.push('An owner route starts with `const denied = await requireOwner(request); if (denied) return denied` from "@/server/owner".')
-  }
-  // A webhook's caller is the service, which signs its body, so it reads readText and checks the signature instead.
-  if (access === "public" && !webhook && WRITES.test(blanked) && (!READ_FORM.test(blanked) || READ_JSON.test(blanked))) {
-    problems.push(
-      "A public route that saves records reads its input with `readForm(request, Schema, { bucket, limit, windowSeconds })`, which limits each visitor and checks the form's honeypot, never with readJson.",
-    )
-  }
-  return problems
+/** The `.insert(`, `.insertOnce(`, `.update(` and `.remove(` calls, in source order. */
+function writeCalls(program: Node): Node[] {
+  const calls: Node[] = []
+  walk(program, (node) => {
+    if (isCallNode(node) && isMemberNode(node.callee) && WRITE_METHODS.has(memberName(node.callee) ?? "")) calls.push(node)
+  })
+  return calls.sort((a, b) => a.start - b.start)
 }
 
-function idempotencyProblems(views: CodeViews, collections: DataCollection[], webhook: boolean): string[] {
-  if (!INSERT_ONCE.test(views.blanked)) return []
+const unwrapAwait = (node: Node | undefined) => (node?.type === "AwaitExpression" ? node.argument : node)
+
+/** Whether `call` is `<name>(<request>)` with the kit's function and the handler's own request. */
+function callsWithRequest(call: Node | undefined, imports: Imports, name: string, source: string, request: Binding): boolean {
+  if (!isCallNode(call) || !imports.isImport(call.callee, name, source) || call.arguments.length !== 1) return false
+  return imports.binding(call.arguments[0]) === request
+}
+
+/** Whether a statement is `return x` or `throw ...`, or a block that starts with one. */
+function stops(statement: Node | undefined, value?: Binding, imports?: Imports): boolean {
+  const first = statement?.type === "BlockStatement" ? statement.body[0] : statement
+  if (first?.type === "ThrowStatement") return value === undefined
+  if (first?.type !== "ReturnStatement") return false
+  return value === undefined || (imports !== undefined && imports.binding(first.argument) === value)
+}
+
+function accessProblems(handler: Node | null, analysis: ScopeAnalysis, imports: Imports, access: SiteServerFileContext["access"]): string[] {
+  if (access !== "owner" && access !== "signed-in") return []
+  const fn = handler?.arguments?.[0]
+  const param = fn && (fn.type === "ArrowFunctionExpression" || fn.type === "FunctionExpression") ? fn.params[0] : undefined
+  const request = param?.type === "Identifier" ? analysis.bindings.find((binding) => binding.node === param) : undefined
+  const body: Node[] = fn?.body?.type === "BlockStatement" ? fn.body.body : []
+  const [first, second] = body
+
+  if (access === "signed-in") {
+    const declared = first?.type === "VariableDeclaration" && first.kind === "const" && first.declarations.length === 1 ? first.declarations[0].init : undefined
+    const awaited = first?.type === "ExpressionStatement" ? first.expression : declared
+    const ok = request && awaited?.type === "AwaitExpression" && callsWithRequest(unwrapAwait(awaited), imports, "requireCaller", "@/server/auth", request)
+    return ok ? [] : ['A signed-in route starts with `const caller = await requireCaller(request)` from "@/server/auth", as the first line of the function it passes to route().']
+  }
+
+  const declarator = first?.type === "VariableDeclaration" && first.kind === "const" && first.declarations.length === 1 ? first.declarations[0] : undefined
+  const denied = declarator?.id?.type === "Identifier" ? analysis.bindings.find((binding) => binding.node === declarator.id) : undefined
+  const checked =
+    request &&
+    denied &&
+    declarator.init?.type === "AwaitExpression" &&
+    callsWithRequest(declarator.init.argument, imports, "requireOwner", "@/server/owner", request) &&
+    second?.type === "IfStatement" &&
+    !second.alternate &&
+    imports.binding(second.test) === denied &&
+    stops(second.consequent, denied, imports)
+  return checked
+    ? []
+    : ['An owner route starts with `const denied = await requireOwner(request); if (denied) return denied` from "@/server/owner", as the first two lines of the function it passes to route().']
+}
+
+function publicWriteProblems(program: Node, imports: Imports, ctx: SiteServerFileContext, writes: Node[]): string[] {
+  if (ctx.access !== "public" || ctx.webhook || writes.length === 0) return []
+  const forms = importCalls(program, imports, "readForm", "@/server/http")
+  const json = importCalls(program, imports, "readJson", "@/server/http")
+  return forms.length > 0 && json.length === 0
+    ? []
+    : [
+        "A public route that saves records reads its input with `readForm(request, Schema, { bucket, limit, windowSeconds })`, which limits each visitor and checks the form's honeypot, never with readJson.",
+      ]
+}
+
+function idempotencyProblems(program: Node, imports: Imports, ctx: SiteServerFileContext, writes: Node[]): string[] {
+  const inserts = writes.filter((call) => memberName(call.callee) === "insertOnce")
+  if (inserts.length === 0) return []
   const problems: string[] = []
   // A webhook's key is the event's own id; a page's request sends its key in the idempotency-key header.
-  if (!webhook && !KEY_OF_REQUEST.test(views.blanked)) {
+  if (!ctx.webhook && importCalls(program, imports, "idempotencyKeyOf", "@/server/http").length === 0) {
     problems.push("insertOnce takes the request's key: `insertOnce(values, idempotencyKeyOf(request))`, which the page sends once per booking or order.")
   }
-  for (const match of views.noComments.matchAll(COLLECTION_CALL)) {
-    if (views.blanked[match.index] !== views.noComments[match.index]) continue
-    const name = match[2]
-    if (name === undefined) {
+  walk(program, (node) => {
+    if (!isCallNode(node) || !isMemberNode(node.callee) || memberName(node.callee) !== "collection") return
+    const first = node.arguments[0]
+    if (first?.type !== "StringLiteral") {
       problems.push('Write each collection\'s name out, such as data.asApp().collection("bookings"), in a file that calls insertOnce.')
-      continue
+      return
     }
-    const collection = collections.find((candidate) => candidate.name === name)
+    const name: string = first.value
+    const collection = ctx.collections.find((candidate) => candidate.name === name)
     const key = collection?.fields.find((candidate) => candidate.name === "idempotencyKey")
     if (!collection) problems.push(`There's no ${name} collection in the plan, and insertOnce needs one with a unique idempotencyKey text field.`)
     else if (key?.type !== "string" || key.unique !== true) {
@@ -326,58 +625,91 @@ function idempotencyProblems(views: CodeViews, collections: DataCollection[], we
         `The ${name} collection needs an idempotencyKey text field with unique set, so insertOnce can tell a resent request from a new one: add { name: "idempotencyKey", type: "string", unique: true } to it in the plan.`,
       )
     }
-  }
+  })
   return unique(problems)
 }
 
-const READ_TEXT = /\breadText\s*\(/
-const SIGNATURE_CHECK = /\b(?:constructEventAsync|verifyHmacSignature)\s*\(/
+const SIGNATURE_PROBLEM =
+  "A webhook checks the sender's signature before it saves anything: `await stripe.webhooks.constructEventAsync(payload, signature, secret)`, or `if (!(await verifyHmacSignature({ ... }))) return fail(...)`, before the first insert, insertOnce, update or remove."
 
-function webhookProblems(views: CodeViews): string[] {
+/** Where each signature check of the file has taken effect: the end of the statement that refuses a bad one. */
+function signatureChecks(program: Node, analysis: ScopeAnalysis, imports: Imports): number[] {
+  const ends: number[] = []
+  const gate = (test: Node, statement: Node) => statement.type === "IfStatement" && statement.test === test && !statement.alternate && stops(statement.consequent)
+  walk(program, (node, ancestors) => {
+    if (!isCallNode(node)) return
+    let index = 0
+    let current = node
+    if (ancestors[0]?.type === "AwaitExpression") current = ancestors[index++]
+    if (imports.isImport(node.callee, "verifyHmacSignature", "@/server/http")) {
+      const parent = ancestors[index]
+      // if (!(await verifyHmacSignature(...))) return ...
+      if (parent?.type === "UnaryExpression" && parent.operator === "!" && gate(parent, ancestors[index + 1])) ends.push(ancestors[index + 1].end)
+      // const valid = await verifyHmacSignature(...); if (!valid) return ...
+      if (parent?.type === "VariableDeclarator" && parent.init === current && parent.id?.type === "Identifier" && ancestors[index + 1]?.kind === "const") {
+        const valid = analysis.bindings.find((binding) => binding.node === parent.id)
+        walk(program, (inner, [above]) => {
+          if (inner.type === "UnaryExpression" && inner.operator === "!" && valid && imports.binding(inner.argument) === valid && above && gate(inner, above)) {
+            ends.push(above.end)
+          }
+        })
+      }
+      return
+    }
+    // await <stripe>.webhooks.constructEventAsync(...), which throws on a bad signature.
+    const callee = node.callee
+    if (current === node || !isMemberNode(callee) || memberName(callee) !== "constructEventAsync") return
+    const webhooks = callee.object
+    if (!isMemberNode(webhooks) || memberName(webhooks) !== "webhooks") return
+    const client = imports.binding(webhooks.object)
+    const init = client?.kind === "const" ? client.declarator?.init : undefined
+    if (init?.type === "NewExpression" && imports.isImport(init.callee, "default", "stripe")) ends.push(node.end)
+  })
+  return ends
+}
+
+function webhookProblems(program: Node, analysis: ScopeAnalysis, imports: Imports, writes: Node[]): string[] {
   const problems: string[] = []
-  if (!READ_TEXT.test(views.blanked) || !SIGNATURE_CHECK.test(views.blanked)) {
-    problems.push(
-      "A webhook reads its body with `readText(request)` and checks the sender's signature with `stripe.webhooks.constructEventAsync(...)` or `verifyHmacSignature(...)` before using it.",
-    )
-  }
-  if (!INSERT_ONCE.test(views.blanked)) problems.push("A webhook saves each event with `insertOnce(values, event.id)`, so an event sent twice is handled once.")
+  if (importCalls(program, imports, "readText", "@/server/http").length === 0) problems.push("A webhook reads its body with `readText(request)` from \"@/server/http\", exactly as it was signed.")
+  const firstWrite = writes[0]?.start ?? Number.POSITIVE_INFINITY
+  if (!signatureChecks(program, analysis, imports).some((end) => end <= firstWrite)) problems.push(SIGNATURE_PROBLEM)
+  if (!writes.some((call) => memberName(call.callee) === "insertOnce")) problems.push("A webhook saves each event with `insertOnce(values, event.id)`, so an event sent twice is handled once.")
   return problems
 }
 
 // ---- Redirects ----
 
-const RESPONSE_REDIRECT = /\bResponse\s*(?:\?\.|\.)\s*redirect\b/
-const SITE_PATH = /^\/(?![/\\])[^\\]*$/
-
 const isLocation = (value: unknown) => typeof value === "string" && value.toLowerCase() === "location"
 
-function keyName(property: Node): string | null {
-  if (property.computed) return property.key?.type === "StringLiteral" ? property.key.value : null
-  return property.key?.type === "Identifier" ? property.key.name : property.key?.type === "StringLiteral" ? property.key.value : null
-}
+/** A `location` header in any form, a 3xx status, or a redirect call: a route answers with ok({ url }) instead. */
+function redirects(program: Node, analysis: ScopeAnalysis, imports: Imports): boolean {
+  // Objects that become headers: a `headers:` value, `new Headers(...)`'s argument, or a const used as either.
+  const headerObjects = new Set<Node>()
+  const headerBindings = new Set<Binding>()
+  const asHeaders = (value: Node | undefined) => {
+    if (value?.type === "ObjectExpression") headerObjects.add(value)
+    const binding = imports.binding(value)
+    if (binding) headerBindings.add(binding)
+  }
+  walk(program, (node) => {
+    if (node.type === "ObjectProperty" && keyName(node)?.toLowerCase() === "headers") asHeaders(node.value)
+    if (node.type === "NewExpression" && node.callee?.type === "Identifier" && node.callee.name === "Headers") asHeaders(node.arguments[0])
+  })
+  for (const binding of headerBindings) if (binding.declarator?.init?.type === "ObjectExpression") headerObjects.add(binding.declarator.init)
 
-/** A `location` header, a `redirect(` to anything but a path on this site, or Response.redirect. */
-function redirectsOffSite(views: CodeViews, program: Node | null): boolean {
-  if (RESPONSE_REDIRECT.test(views.blanked)) return true
-  if (!program) return false
   let found = false
-  walk(program, (node, [parent, grandparent]) => {
-    if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
-      const callee = node.callee
-      const first = node.arguments[0]
-      if (callee?.type === "Identifier" && (callee.name === "redirect" || callee.name === "permanentRedirect")) {
-        if (first?.type !== "StringLiteral" || !SITE_PATH.test(first.value)) found = true
-      }
-      const method = callee?.type === "MemberExpression" && !callee.computed ? callee.property?.name : null
-      if ((method === "set" || method === "append") && first?.type === "StringLiteral" && isLocation(first.value)) found = true
-      return
+  walk(program, (node, [parent]) => {
+    if (node.type === "ObjectProperty" && parent && headerObjects.has(parent) && (isLocation(keyName(node)) || (node.computed && node.key?.type !== "StringLiteral"))) found = true
+    if (node.type === "SpreadElement" && parent && headerObjects.has(parent)) found = true
+    if (node.type === "ArrayExpression" && node.elements[0]?.type === "StringLiteral" && isLocation(node.elements[0].value)) found = true
+    if (isCallNode(node) && isMemberNode(node.callee) && ["set", "append"].includes(memberName(node.callee) ?? "")) {
+      if (node.arguments[0]?.type === "StringLiteral" && isLocation(node.arguments[0].value)) found = true
     }
-    // { location: ... } in a `headers` object or `new Headers({...})`.
-    if (node.type !== "ObjectProperty" || !isLocation(keyName(node)) || parent?.type !== "ObjectExpression") return
-    const inHeaders =
-      (grandparent?.type === "ObjectProperty" && grandparent.value === parent && keyName(grandparent)?.toLowerCase() === "headers") ||
-      (grandparent?.type === "NewExpression" && grandparent.callee?.type === "Identifier" && grandparent.callee.name === "Headers")
-    if (inHeaders) found = true
+    if (node.type === "ObjectProperty" && keyName(node) === "status" && node.value?.type === "NumericLiteral" && node.value.value >= 300 && node.value.value < 400) found = true
+    if (isCallNode(node) && imports.isImport(node.callee, "ok", "@/server/http")) {
+      const status = node.arguments[1]
+      if (status?.type === "NumericLiteral" && status.value >= 300 && status.value < 400) found = true
+    }
   })
   return found
 }
@@ -406,37 +738,46 @@ export function siteServerFileProblems(path: string, code: string, ctx: SiteServ
   const views = scanCode(code)
   const blanked = views.blanked
 
-  if (kind === "route" && program) problems.push(...routeExportProblems(program))
   if (kind !== "route" && (ROUTE_CALL.test(blanked) || HANDLER_EXPORT.test(blanked))) {
     problems.push("Helpers can't handle requests: they have no route( call and no POST export. Move the handler into an app/api route.")
   }
-
   problems.push(...importProblems(path, kind, importSources(views), ctx))
   if (kind === "test" && /\bserverFetch\b/.test(blanked)) {
     problems.push("A test never calls serverFetch: it checks a pure helper's answers, with no calls out.")
   }
+  if (/\bprocess\b/.test(blanked)) problems.push(CREDENTIAL_MESSAGE)
 
-  problems.push(...credentialProblems(views, program, ctx))
-  const outside = outsideCallProblems(views, ctx)
+  const outside = literalUrlProblems(views.noComments, ctx.allowedHosts)
   problems.push(...outside)
 
+  let usesNetworkGlobal = false
+  if (program) {
+    const analysis = analyzeScopes(program)
+    const imports = importsOf(analysis)
+    const handler = kind === "route" ? routeHandler(program, imports) : null
+    if (handler) problems.push(...handler.problems)
+    problems.push(...reexportProblems(analysis), ...importNameProblems(program), ...kitNameProblems(analysis))
+
+    const globals = globalProblems(analysis)
+    usesNetworkGlobal = globals.some((problem) => problem.includes(EGRESS_MESSAGE))
+    problems.push(...globals, ...nameProblems(program, code, analysis))
+    problems.push(...credentialProblems(blanked, analysis, ctx), ...stripeProblems(program, analysis, imports))
+    if (keepsMemory(program, analysis)) problems.push(MEMORY_MESSAGE)
+
+    const writes = writeCalls(program)
+    if (kind === "route") {
+      problems.push(...accessProblems(handler?.call ?? null, analysis, imports, ctx.access))
+      problems.push(...publicWriteProblems(program, imports, ctx, writes))
+      if (ctx.webhook) problems.push(...webhookProblems(program, analysis, imports, writes))
+      if (redirects(program, analysis, imports)) problems.push(REDIRECT_PROBLEM)
+    }
+    problems.push(...idempotencyProblems(program, imports, ctx, writes))
+  }
+
+  // forbiddenProblems' advice for `globalThis[...]` names fetch, which websites never use.
   const forbidden = forbiddenProblems(views)
-  problems.push(...(outside.includes(EGRESS_MESSAGE) ? forbidden.filter((problem) => !problem.startsWith(INDEXES_GLOBAL)) : forbidden))
-  if (hasCodeMatch(/\bconsole\b/g, views)) {
-    problems.push("It uses console, which server code never does: throw or return fail(...), and the site reports what went wrong.")
-  }
+  problems.push(...(usesNetworkGlobal ? forbidden.filter((problem) => !problem.startsWith("It indexes globalThis")) : forbidden))
   if (findKeys(code).length > 0) problems.push(`It contains what looks like a key. ${CREDENTIAL_MESSAGE}`)
-
-  if (program && keepsMemory(program)) problems.push(MEMORY_MESSAGE)
-
-  const webhook = kind === "route" && path.split("/")[2].includes("webhook")
-  if (kind === "route") problems.push(...accessProblems(views, ctx.access, webhook))
-  problems.push(...idempotencyProblems(views, ctx.collections, webhook))
-  if (webhook) problems.push(...webhookProblems(views))
-
-  if (kind === "route" && redirectsOffSite(views, program)) {
-    problems.push(`A route never sends the visitor anywhere itself, and redirect() only takes a path on this site, such as redirect("/thanks"). ${REDIRECT_MESSAGE}`)
-  }
 
   return unique(problems)
 }

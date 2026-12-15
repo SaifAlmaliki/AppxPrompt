@@ -188,6 +188,8 @@ function serverOnlyChain(path: string, files: Map<string, string | null>, seen =
 // page's HTML. Pages read shared records through server/data (generated, and judged by the data rules), and the
 // owner check is generated too; everything else in server/, and every route, stays out of pages and components.
 const PAGE_SAFE_SERVER_MODULES: readonly string[] = ["@/server/data", "@/server/owner"]
+/** What a page or component may take from server/owner.ts: whether the request is the owner's, and nothing that signs. */
+const OWNER_PAGE_EXPORTS: readonly string[] = ["isOwnerSession"]
 
 const STATIC_REASON =
   'which a page or component never imports: the site is built with its credentials present, so one could end up in a page\'s HTML. Call the route from a client component with callApi from "@/lib/api" instead.'
@@ -284,6 +286,13 @@ function importProblems(imports: Import[], files: Map<string, string | null>, pa
       // A client component's server imports have their own message below.
       if (!isClient && !typeOnly && isServerCode(source)) {
         problems.push(`It imports ${source}, server code, ${STATIC_REASON}`)
+        continue
+      }
+      const taken = names.filter(({ imported }) => !OWNER_PAGE_EXPORTS.includes(imported))
+      if (!isClient && !typeOnly && source.replace(/\.tsx?$/, "") === "@/server/owner" && (taken.length > 0 || names.length === 0)) {
+        problems.push(
+          `It imports ${taken.map(({ imported }) => (imported === "*" ? "everything" : imported)).join(", ") || "all of"} from ${source}, but a page or component only takes isOwnerSession from it, as \`import { isOwnerSession } from "@/server/owner"\`.`,
+        )
         continue
       }
       const resolved = resolveAlias(source, files)

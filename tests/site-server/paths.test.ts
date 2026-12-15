@@ -84,4 +84,12 @@ describe("normalizeSiteServerRoutes", () => {
     ])
     expect(normalizeSiteServerRoutes([])).toEqual([])
   })
+
+  it("keeps webhook only when it's true, and only on a public route", () => {
+    const saved = { id: "book", path: "app/api/book/route.ts", purpose: "p", services: [], access: "public", kind: "function" }
+    expect(normalizeSiteServerRoutes([route({ webhook: true })])).toEqual([{ ...saved, webhook: true }])
+    expect(normalizeSiteServerRoutes([route({ webhook: false })])).toEqual([saved])
+    expect(typeof normalizeSiteServerRoutes([route({ webhook: "yes" })])).toBe("string")
+    expect(typeof normalizeSiteServerRoutes([route({ webhook: true, access: "owner" })])).toBe("string")
+  })
 })

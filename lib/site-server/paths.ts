@@ -36,7 +36,7 @@ export function normalizeSiteServerRoutes(input: unknown[]): SiteServerRoute[] |
   const ids = new Set<string>()
   for (const entry of input) {
     if (!isRecord(entry)) return "Each server route needs an id, purpose, services, access and kind."
-    const { id, purpose, services, access, kind } = entry
+    const { id, purpose, services, access, kind, webhook } = entry
     if (typeof id !== "string" || !SERVER_ROUTE_ID.test(id)) {
       return `${typeof id === "string" && id ? id : "A server route's id"} isn't a valid server route id. Use short kebab-case that starts with a letter, at most 40 characters.`
     }
@@ -55,6 +55,8 @@ export function normalizeSiteServerRoutes(input: unknown[]): SiteServerRoute[] |
     if (findKeys(purpose).length > 0) {
       return `The purpose of ${id} contains what looks like a key. Never put a key in a plan: the owner enters it in the keys dialog.`
     }
+    if (webhook !== undefined && typeof webhook !== "boolean") return `The webhook of ${id} must be true or false.`
+    if (webhook === true && access !== "public") return `${id} is a webhook, which another service calls, so its access must be public.`
 
     routes.push({
       id,
@@ -63,6 +65,7 @@ export function normalizeSiteServerRoutes(input: unknown[]): SiteServerRoute[] |
       services: [...new Set(services as string[])],
       access: access as PageAccess,
       kind: "function",
+      ...(webhook === true ? { webhook: true as const } : {}),
     })
   }
   return routes
