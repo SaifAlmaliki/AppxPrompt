@@ -4,7 +4,7 @@
 import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm"
 
 import { db, projects, serverRoutes, type ServerRoute } from "@/db"
-import type { AppPlan, ScreenStatus } from "@/lib/agent-protocol"
+import type { ScreenStatus } from "@/lib/agent-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
@@ -16,7 +16,10 @@ export function listServerRoutes(projectId: string): Promise<ServerRoute[]> {
  * Makes the table match the plan before a build: every planned route has a row, those that
  * aren't built are waiting again, and routes the plan dropped are gone. Helpers stay.
  */
-export async function prepareServerRoutes(projectId: string, plan: AppPlan): Promise<ServerRoute[]> {
+export async function prepareServerRoutes(
+  projectId: string,
+  plan: { serverRoutes?: { path: string; kind: "function" | "agent"; purpose: string }[] },
+): Promise<ServerRoute[]> {
   const planned = plan.serverRoutes ?? []
   const paths = planned.map((route) => route.path)
   await db.transaction(async (tx) => {

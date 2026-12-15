@@ -69,10 +69,10 @@ export function serviceContext(definition: ServiceDefinition): ServerServiceCont
 const unique = <T>(values: T[]) => [...new Set(values)]
 
 /** The first waiting function route, and only when none is waiting, the first waiting agent route. */
-export function nextServerRoute(
-  planned: PlannedServerRoute[],
+export function nextServerRoute<R extends { path: string; kind: string }>(
+  planned: R[],
   rows: { path: string; status: ScreenStatus }[]
-): PlannedServerRoute | null {
+): R | null {
   const waiting = (kind: PlannedServerRoute["kind"]) =>
     planned.find(
       (route) =>
@@ -201,11 +201,29 @@ export async function buildServerRoute(
 
   const selfTest = options.selfTest
   if (!selfTest) return { code }
-  if (ctx.route.kind !== "function") return { code, selfTest: { status: "skipped", detail: SELF_TEST_REASONS.agent } }
+  return runSelfTestRounds({ prompt, code, kind: ctx.route.kind, generate, problemsOf, selfTest, signal: options.signal })
+}
+
+/**
+ * Tries a checked route once and gives the builder up to two chances to fix what fails. `prompt` is the request
+ * that wrote `code`, and a fix that `problemsOf` refuses isn't kept.
+ */
+export async function runSelfTestRounds(input: {
+  prompt: AgentInputItem
+  code: string
+  kind: "function" | "agent"
+  generate: Generate
+  problemsOf: (code: string) => string[]
+  selfTest: SelfTestHooks
+  signal?: AbortSignal
+}): Promise<{ code: string; selfTest: RouteSelfTest }> {
+  const { prompt, generate, problemsOf, selfTest, signal } = input
+  let code = input.code
+  if (input.kind !== "function") return { code, selfTest: { status: "skipped", detail: SELF_TEST_REASONS.agent } }
 
   let testBody = extractTestBody(code)
   if (testBody === SKIP_TEST) return { code, selfTest: { status: "skipped", detail: SELF_TEST_REASONS.sendsOrSpends } }
-  let outcome = await runSelfTest(selfTest, code, testBody, options.signal)
+  let outcome = await runSelfTest(selfTest, code, testBody, signal)
   let earlierFailure: string | null = null
   for (let round = 0; outcome.result.status === "failed"; round++) {
     const summary = summarizeSelfTest(outcome.result)
@@ -220,11 +238,11 @@ export async function buildServerRoute(
     try {
       fixed = visibleCode(await generate([prompt, assistant(code), user(selfTestFixMessage(summary))], stop)).trim() + "\n"
     } catch (error) {
-      options.signal?.throwIfAborted()
+      signal?.throwIfAborted()
       if (!stop?.aborted) throw error
       return { code, selfTest: failed }
     }
-    options.signal?.throwIfAborted()
+    signal?.throwIfAborted()
     // A fix that breaks the rules isn't kept: the file that passed the checks stays, as a failed test.
     if (problemsOf(fixed).length > 0) return { code, selfTest: failed }
     code = fixed
@@ -233,7 +251,7 @@ export async function buildServerRoute(
       outcome = { result: { status: "skipped", reason: SELF_TEST_REASONS.sendsOrSpends } }
     } else {
       testBody = next ?? testBody
-      outcome = await runSelfTest(selfTest, code, testBody, options.signal)
+      outcome = await runSelfTest(selfTest, code, testBody, signal)
     }
   }
   const { result } = outcome

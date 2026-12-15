@@ -24,7 +24,7 @@ export const SELF_TEST_RETRY_DELAY_MS = 10_000
 export const SELF_TEST_MIN_STEP_MS = 60_000
 
 const SERVER_CALL_LIMIT_MS = 30_000
-const HANDLED_CODES = ["sign_in", "not_connected", "bad_request"]
+const HANDLED_CODES: readonly string[] = ["sign_in", "not_connected", "bad_request"]
 const MAX_ERROR_MESSAGE_LENGTH = 300
 const NO_BODY_STATUSES = [204, 205]
 
@@ -64,6 +64,10 @@ export type SelfTestInput = {
   backendConnected?: boolean
   /** The slug that stands for the app's backend in `usesServices`. */
   backendSlug?: string
+  /** The URL the route answers on. By default, the one its path gives. */
+  url?: string
+  /** The error codes that count as handled. By default, sign_in, not_connected and bad_request. */
+  handledCodes?: readonly string[]
   clock?: SelfTestClock
   budgetMs?: number
 }
@@ -94,7 +98,7 @@ function readErrorBody(body: string): { code: string; plain: boolean } | null {
 type Attempt = { kind: "answer"; value: Awaited<ReturnType<SandboxRunner["invoke"]>> } | { kind: "error"; error: unknown } | { kind: "timeout" }
 
 export async function selfTestRoute(input: SelfTestInput): Promise<SelfTestResult> {
-  const { projectId, path, testBody, runner, clock = realClock, budgetMs = SELF_TEST_BUDGET_MS } = input
+  const { projectId, path, testBody, runner, url = apiRouteUrl(path), handledCodes = HANDLED_CODES, clock = realClock, budgetMs = SELF_TEST_BUDGET_MS } = input
   const connected = new Set(input.connectedServices ?? [])
   const backend = input.backendSlug ?? "backend"
   const uses = input.usesServices ?? []
@@ -110,7 +114,7 @@ export async function selfTestRoute(input: SelfTestInput): Promise<SelfTestResul
     const stop = new AbortController()
     try {
       const call = runner
-        .invoke(projectId, { method: "POST", path: apiRouteUrl(path), headers: { "content-type": "application/json" }, body })
+        .invoke(projectId, { method: "POST", path: url, headers: { "content-type": "application/json" }, body })
         .then((value): Attempt => ({ kind: "answer", value }))
         .catch((error: unknown): Attempt => ({ kind: "error", error }))
       return await Promise.race([call, clock.delay(left, stop.signal).then((): Attempt => ({ kind: "timeout" }))])
@@ -148,7 +152,7 @@ export async function selfTestRoute(input: SelfTestInput): Promise<SelfTestResul
 
   const errorBody = answer.status >= 400 ? readErrorBody(answer.body) : null
   if (errorBody) {
-    const handled = HANDLED_CODES.includes(errorBody.code) && errorBody.plain
+    const handled = handledCodes.includes(errorBody.code) && errorBody.plain
     return { status: handled ? "passed" : "failed", ...base, errorCode: errorBody.code }
   }
   if (answer.status >= 300) return { status: "failed", ...base }
