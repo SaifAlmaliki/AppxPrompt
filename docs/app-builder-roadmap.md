@@ -525,7 +525,11 @@ Behind `APP_INTEGRATIONS=1`, on top of `WEB_PROJECTS=1` and `SANDBOX_PROVIDER=ve
   - Shared service and Activity strings still say "app" on websites ("Remove from app").
   - Run-time hardening of the kit against `Function` and the global `fetch` (see "Residual risk").
   - The stale-VM check doesn't run when a snapshot ends by the watchdog, an owner stop or teardown.
-  - From the final review: Minor 4, Minor 6 and Minor 9. Minor 5 (the redeploy's full-publish fallback ships the current stored files, drafts included) is kept as it is and documented under "Redeploy on a credential change".
+  - From the final review:
+    - A report's `source` is the site's own claim, so preview reports should require the internal header. That needs a template change and a snapshot rebuild.
+    - On websites, a generic 500 shows in Activity as "The test server isn't available". It should get website wording, together with the shared "app" strings.
+    - The form limiter shows the project-wide 429 from `isRateLimited` to a visitor as "Too many tries", which blames them for the whole site's load.
+    - Whether a credential redeploy may ever publish drafts. For now the full-publish fallback ships the current stored files, drafts included, and this is documented under "Redeploy on a credential change".
 - **Also noted.** Builders read the integrations flag at startup, so a flip needs a restart, while the planner reads it per turn. Vercel's env pagination (`until`) follows the REST API's general convention, up to 10 pages.
 
 ### Owner checklist (phase 7)
