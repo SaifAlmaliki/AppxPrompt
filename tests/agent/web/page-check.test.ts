@@ -49,6 +49,15 @@ describe("cleanToolOutput", () => {
     expect(out).toContain("'abc'")
   })
 
+  it("redacts a listed secret's URL-encoded, base64, base64url and hex forms too", () => {
+    const secret = "s3cr+t/v@lue==?"
+    const bytes = Buffer.from(secret)
+    const hex = bytes.toString("hex")
+    const forms = [encodeURIComponent(secret), bytes.toString("base64"), bytes.toString("base64url"), hex, hex.toUpperCase()]
+    const out = cleanToolOutput(forms.map((form) => `x ${form}`).join("\n"), 4000, [secret])
+    expect(out).toBe(forms.map(() => "x [redacted]").join("\n"))
+  })
+
   it("redacts a secret before trimming, so no tail of it survives", () => {
     const secret = "0123456789abcdef"
     expect(cleanToolOutput(`${secret}tail`, 8, [secret])).toBe("ted]tail")

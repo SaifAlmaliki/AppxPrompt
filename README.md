@@ -108,7 +108,7 @@ Open [http://localhost:3000](http://localhost:3000).
 | `SESSION_COOKIE_LEGACY_UNTIL` | Until when (an ISO date) production still accepts the old `appxprompt_session` cookie. See "Deploying host-only cookies" below |
 | `APP_EXTRA_ORIGINS` | Other https origins this site is also served from, comma-separated, e.g. `https://www.appxprompt.com`. State-changing API requests from any origin other than `NEXT_PUBLIC_APP_URL` and these get 403 |
 | `SITES_DOMAIN`, `SITES_HOLDING_PROJECT`, `APPXPROMPT_VERCEL_PROJECTS` | Publishing websites, on AppxPrompt's own Vercel team by default. See "Hosting customer websites" below |
-| `SITES_VERCEL_TEAM_ID`, `SITES_VERCEL_TOKEN` | Optional: a separate Vercel team for published websites. Each falls back to `VERCEL_TEAM_ID` / `VERCEL_TOKEN` |
+| `SITES_VERCEL_TEAM_ID`, `SITES_VERCEL_TOKEN` | Optional: a separate Vercel team for published websites. Each falls back to `VERCEL_TEAM_ID` / `VERCEL_TOKEN`. The token also manages each site's environment variables (its service credentials) |
 | `SITE_ADMIN_USERS` | User ids that may suspend and restore published websites, e.g. `12,40`. Empty means nobody |
 
 Publishing doesn't need a server-side Expo key, because each person connects their own Expo access token.
@@ -210,6 +210,13 @@ Also:
 - Keep explicit DNS records for every reserved name AppxPrompt uses, such as `www`. An explicit record takes precedence over the wildcard.
 - Add `appxprompt.com` to Google Search Console, so Safe Browsing reports about a customer site reach you early.
 - Apply the migrations before deploying the code that reads them, in order: `drizzle/0024_*.sql`, `drizzle/0025_*.sql`, then `drizzle/0026_*.sql`. 0026 adds `site_publishes` (one row per website project, with the publish's `gate_step`), `released_site_names` (a renamed or deleted site's name, held for 90 days) and `site_publish_usage` (publishes per person per UTC day: Free 10, Pro 30). It only adds tables.
+- Website server functions (phase 7) add `drizzle/0027_charming_wolfpack.sql`. Apply 0024, 0025, 0026 and then 0027, before deploying. 0027 is additive:
+  - a new `site_rate_limits` table (per-visitor form limits)
+  - `server_route_calls.source`
+  - `site_publishes.live_files`, `upload_files`, `env_stale`, `redeploy_day` and `redeploy_count` (credential redeploys)
+  - `site_sandboxes.credentials_fingerprint`
+- The publishing token, `SITES_VERCEL_TOKEN` or `VERCEL_TOKEN` on the shared team, now also manages each site's environment variables: every publish, and every credential redeploy (at most 10 a day per site), syncs a site's service credentials as sensitive variables. Those calls go only to projects named `site-<uuid>`. `VERCEL_PROJECT_ID` and every `APPXPROMPT_VERCEL_PROJECTS` entry are refused before any request, so keep AppxPrompt's production project listed there.
+- Phase 7 changed the template: set `SITE_TEMPLATE_SNAPSHOT_ID` to the latest snapshot (the one ending `Yx5K`) in the same deploy, and stop preview VMs started from older snapshots.
 - Moving later is one setting: new publishes use the new `SITES_DOMAIN`, and the old wildcard should then answer with permanent redirects to the new addresses. Those redirects aren't built yet.
 
 Publishing also needs:
@@ -219,7 +226,7 @@ Publishing also needs:
 - CloudHike Jobs with a public URL, because publishing runs as a Jobs chain (`POST /api/jobs/site-publish`)
 - a public https `NEXT_PUBLIC_APP_URL`. A published site bakes it in, so publishing is refused without it (`appOriginReady`)
 
-Until all of that is set, the Publish dialog says "Publishing websites isn't set up on this server yet." The end-to-end check and the production cookie audit are the owner checklist in "Website publishing (phase 6)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md).
+Until all of that is set, the Publish dialog says "Publishing websites isn't set up on this server yet." The end-to-end check and the production cookie audit are the owner checklist in "Website publishing (phase 6)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md). Server functions on websites (`APP_INTEGRATIONS=1`) have their own checklist in "Website server functions (phase 7)".
 
 ## Project structure
 

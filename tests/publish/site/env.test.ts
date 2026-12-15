@@ -189,6 +189,13 @@ describe("scrubSecrets", () => {
     expect(out).toBe("raw [hidden] url [hidden] b64 [hidden]")
   })
 
+  it("hides the base64 and hex forms too", () => {
+    const secret = "sk-live-0123456789abcdef"
+    const hex = Buffer.from(secret).toString("hex")
+    const text = `b64 ${Buffer.from(secret).toString("base64")} hex ${hex} HEX ${hex.toUpperCase()}`
+    expect(scrubSecrets(text, [secret])).toBe("b64 [hidden] hex [hidden] HEX [hidden]")
+  })
+
   it("treats a secret as text, not a pattern", () => {
     expect(scrubSecrets("x=a.b*c+d? y=aXbbbcd", ["a.b*c+d?"])).toBe("x=[hidden] y=aXbbbcd")
   })

@@ -12,15 +12,24 @@ const MIN_SECRET_LENGTH = 8
 
 const REDACTED = "[redacted]"
 
+/** A secret as written, and encoded the ways code commonly prints one: URL-encoded, base64, base64url and hex. */
+function secretForms(secret: string): string[] {
+  const bytes = Buffer.from(secret)
+  const base64 = bytes.toString("base64")
+  const hex = bytes.toString("hex")
+  return [secret, encodeURIComponent(secret), base64, base64.replace(/=+$/, ""), bytes.toString("base64url"), hex, hex.toUpperCase()]
+}
+
 /**
  * Strips ANSI codes and the preview VM's source stamps (its code frames quote the stamped copy), replaces each of
- * `secrets` (8 characters or more) with [redacted], removes API keys, and keeps the last `max` characters without
- * splitting a surrogate pair.
+ * `secrets` (8 characters or more), as written or encoded (secretForms), with [redacted], removes API keys, and keeps
+ * the last `max` characters without splitting a surrogate pair.
  */
 export function cleanToolOutput(text: string, max = 4000, secrets: string[] = []): string {
   let out = unstampText(stripVTControlCharacters(text))
-  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
-    if (typeof secret === "string" && secret.length >= MIN_SECRET_LENGTH) out = out.split(secret).join(REDACTED)
+  const values = secrets.filter((secret) => typeof secret === "string" && secret.length >= MIN_SECRET_LENGTH)
+  for (const form of [...new Set(values.flatMap(secretForms))].sort((a, b) => b.length - a.length)) {
+    out = out.split(form).join(REDACTED)
   }
   out = redactKeys(out).text
   if (out.length <= max) return out

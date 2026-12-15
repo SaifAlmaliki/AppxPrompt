@@ -25,6 +25,8 @@
 
 - **Website projects, phase 6: publishing.** A website publishes to its own Vercel project, on AppxPrompt's own Vercel team by default (a separate team is optional), at `<name>.appxprompt.com`, after a `next build` in its VM. Free sites carry a "Made with AppxPrompt" badge. The owner can change the address, admins can suspend a site, and deleting the project takes the site down. AppxPrompt's cookies became host-only and its API checks `Origin`, because customer sites now share its domain. See "Website publishing (phase 6)" below. Migration 0026 must be applied first, after 0024 and 0025, and the sites team must be set up (README, "Hosting customer websites").
 
+- **Website projects, phase 7: server functions.** A website gets server routes (`app/api/<id>/route.ts`) for forms, bookings, payments and outside services. They're written by the website server builder, checked statically, tried once as a dry run in the preview VM, and published with the site. Their credentials reach the preview VM on stdin and the live site as sensitive Vercel variables, and a credential change redeploys the live site. Failures land in Activity with Fix it. See "Website server functions (phase 7)" below. Migration 0027 must be applied first, after 0024 to 0026.
+
 - **Publish.** The Publish button exports `.aab`, `.apk`, or `.ipa` files. Nothing builds on Vercel, see "How publishing works" below.
 
 ## How plans and credits work
@@ -364,7 +366,7 @@
   - 120 environment variable creations a minute
 
   A publish uploads only the files the team doesn't have yet (Vercel's `missing_files`): every file once for the first site, then mostly the project's own changed pages, so the upload cap goes much further than one bundle per publish. Step 6 of the checklist confirms it on the real team. A 429 is retried up to 3 times (after 15, 30 and 45 seconds), and then the publish fails with `sitePublishStartFailed`. Pro builds run on demand, up to 500 at once, and are billed by CPU minute (https://vercel.com/docs/builds/managing-builds).
-- **Phase 7 builds on** `publishedSiteCredentials(projectId)` in `lib/publish/site/env.ts`. It returns `{}` today, and its values ship as sensitive variables. Credential names are refused when they aren't `[A-Z_][A-Z0-9_]*`, start with `NEXT_PUBLIC_`, or collide with a sourced or preview-only name. **Carry to Phase 7:** also refuse `NODE_ENV`, `VERCEL_*` and the other platform names.
+- **Phase 7 builds on** `publishedSiteCredentials(projectId)` in `lib/publish/site/env.ts`, which Phase 7 fills with the services' credentials, shipped as sensitive variables. Credential names are refused when they aren't `[A-Z_][A-Z0-9_]*`, start with `NEXT_PUBLIC_`, or collide with a sourced or preview-only name. Phase 7 also refuses `NODE_*`, `VERCEL_*`, `NEXT_*` and the other platform names (`siteEnvNameProblem`). See "Website server functions (phase 7)".
 - **Deferred to Phase 8 (hardening).**
   - A delayed Jobs self-check, so a died delivery recovers without a viewer.
   - Files deleted from the store can linger in a long-lived VM (sync writes but never deletes), and the gate's `next build` would still see them. The upload ships stored files only.
@@ -422,8 +424,130 @@ None of this has run yet: it needs the sites team (AppxPrompt's own by default),
 - [ ] **Step 6: Dry-run one publish on the sites team to confirm `missing_files` behaviour.** A publish creates the deployment from sha references first and uploads only the files Vercel answers `missing_files` for (`error.missing`), then asks once more, so the template's files are sent once per team rather than once per publish (Vercel Pro allows 40,000 API uploads per day per owner).
   - Expected: the first publish uploads every file once. Publishing it again with one page changed uploads one file.
 
+## Website server functions (phase 7)
+
+Behind `APP_INTEGRATIONS=1`, on top of `WEB_PROJECTS=1` and `SANDBOX_PROVIDER=vercel`. With the integrations off, the web planner, builders and generated files are unchanged.
+
+- **What gets built.** The web planner plans server routes in `plan.serverRoutes`: an id (`/api/<id>`), a purpose, the services it uses (plus `backend` for the site's data), its `access` (`public`, `signed-in` or `owner`) and `webhook: true` for a payment provider's webhook, which is always public. The build has a `server-route` step after the components and before the pages. It streams "Writing server function…" and then "Trying it…". The website server builder (`lib/agent/web/server-builder.ts`) writes `app/api/<id>/route.ts` and any helpers in `server/<name>.ts`, with Vitest tests for its pure helpers. The route and its helpers are saved in `site_files` in the same transaction as their `server_routes` row (P7-R2), so the gate, the VM and publishing all see them as site files. A route the plan drops loses its files. The Code tab shows them to the owner only: a shared viewer gets no `app/api/**`, `server/**` or `lib/env.ts`. Pages call routes with `callApi` from the generated `lib/api.ts`, and a booking that's taken shows "That was just taken."
+- **The runtime kit** (`site-template/lib/appx-server/`, template-owned, bound by the generated `server/http.ts`). `route()` wraps every handler:
+  - It cuts a call off at 30 seconds and refuses bodies over 1 MB. It answers errors in `fail()`'s shape (a `Conflict` is 409 `conflict` with its `field`, a gateway 429 is 503 `unavailable` with "too many"), and anything unexpected as a generic 500.
+  - It refuses a write whose `Origin` host isn't the host the call went to.
+  - It checks every answer, and every thrown error's message, service and field, against every secret it holds: raw, base64, base64url, hex, URL- and JSON-escaped, and each line of a multi-line secret. An answer that carries one is refused, and a thrown error that carries one is answered as unexpected.
+  - It gives the diagnostic header (hosts called, their answers, the scrubbed error) only to AppxPrompt's own internal calls, and reports each call to AppxPrompt (below).
+
+  `serverFetch` is the only outside call a route may make. It allows https only, to the hosts in `APPX_ALLOWED_HOSTS`, with a 10-second default timeout (25 seconds at most) inside the call's deadline. It follows at most 5 redirects, checking each host, and drops every caller header when a redirect changes host. The host allow-list, the timeouts and the report's list of hosts all live in it, and Vercel functions have no network egress policy of their own, so the checker refuses every other way out. Only generated code calls `fetch` directly: `server/data.ts` (to the baked gateway URL, with `redirect: "error"`) and the kit's own report and limit calls.
+- **Credentials in code** (P7-R1). Generated files are built from the plan alone, so no value and no list of names is ever written into a file. A route reads a credential only with `requireCredential("NAME", "<service slug>")` from `@/server/http`, which reads `process.env[NAME]` per request. The name must be a string literal among the route's services' credential names (`credentialNamesOf` the project's service definitions). It may not be an `APPX_`/`APPXPROMPT_` name, a reserved platform name (`siteEnvNameProblem`), a preview-only name or a proxy name. From `@/lib/env` a route may use `env.SITE_URL` only. Pages and components never import `@/server/http`, `@/server/auth`, the agent's `server/*` helpers or `app/api/*` (P7-STATIC), so no credential can reach static HTML at `next build`.
+- **The static checker** (`lib/agent/web/validate-site-server.ts`, with its own scope resolver in `server-scope.ts`). Every route, helper and test is checked before it's saved:
+  - **Free identifiers** must be on `SITE_SERVER_GLOBALS` (P7-FREEIDS): `JSON Math Date URL URLSearchParams crypto Promise Object Array Number String Boolean Symbol BigInt Error TypeError RangeError SyntaxError Map Set WeakMap WeakSet Response Headers Request TextEncoder TextDecoder Intl RegExp ArrayBuffer Uint8Array DataView encodeURIComponent decodeURIComponent encodeURI decodeURI isNaN isFinite parseInt parseFloat undefined NaN Infinity AbortController AbortSignal Blob FormData structuredClone atob btoa setTimeout clearTimeout`. So `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `globalThis`, `global`, `self`, `window`, `navigator`, `process`, `console`, `require` and `module` are refused. `declare` binds nothing, and escaped identifiers are refused. `Object` is limited to `keys values entries fromEntries assign freeze isFrozen hasOwn is create groupBy` and `instanceof`, and `Response` to `new Response`, `Response.json`, `Response.error` and `instanceof`.
+  - **Imports**, each by its own name (no default, namespace or `as`):
+
+    | Module | Allowed |
+    |---|---|
+    | `@/server/http` | route ok fail jsonError readJson readForm readText serverFetch verifyHmacSignature idempotencyKeyOf requireCredential HttpError BadRequest Conflict Forbidden RateLimited ServiceNotConnected HoneypotTripped SiteError FAIL_STATUS withErrors parseJson |
+    | `@/server/data` | data BackendNotConnected SignInRequired BackendBusy RecordInputError RecordConflictError |
+    | `@/server/auth` | requireCaller getCaller |
+    | `@/server/owner` | requireOwner |
+    | `@/lib/env` | env (only `env.SITE_URL`) |
+    | `stripe` | only `import Stripe from "stripe"` |
+    | `server-only` | the side-effect import |
+
+    Also allowed: `@/lib/schemas*`, `@/lib/types`, `zod`, `date-fns` and the listed helpers. Tests also import `vitest`. `isDryRun`, `DryRunWrite`, `fetchWithTimeout`, `kit` and `secretNames` aren't importable.
+  - **Shape rules:**
+    - One `export const POST = route(...)` per route, with no re-exports.
+    - The kit's names must be its imports.
+    - The access check is the first statement: `const denied = await requireOwner(request); if (denied) return denied`, or `await requireCaller(request)`.
+    - A public write uses `readForm`, and `insertOnce` needs `idempotencyKeyOf(request)` and a unique `idempotencyKey` field.
+    - A webhook calls `readText`, verifies the signature (`constructEventAsync` or `verifyHmacSignature`) before any write, and saves with `insertOnce(event.id)`.
+    - Stripe is built only as `new Stripe(key, { httpClient: Stripe.createFetchHttpClient(serverFetch), … })`.
+    - No module memory, no redirects (a route returns `ok({ url })` and the page navigates), and no `constructor`, `prototype`, `__proto__` or reflection.
+    - Computed keys are limited to literals, loop counters, arithmetic of those, and `Object.hasOwn`-guarded reads (P7-HASOWN).
+  - **Residual risk.** The checker is a static, best-effort control: it refuses the code shapes known to reach the network or the process, but static analysis of JavaScript can't prove every path to `Function` or to the raw `fetch` is closed. `serverFetch`'s host allow-list (`APPX_ALLOWED_HOSTS`) is the runtime control, and it only governs code that cooperates by calling `serverFetch`. Vercel functions have no network egress policy, so code that got past the checker and reached the global `fetch` or a socket could call any host. Credentials are read per request with `requireCredential` and scrubbed from answers, but nothing at the platform level stops an outbound call. Run-time hardening in the kit (making `Function` and the global `fetch` unreachable when it loads) would be a second layer, not built yet. In the preview, the VM's network policy is a real egress control as well.
+- **Self-tests are dry runs** (P7-DRYRUN, `lib/site-server/self-test.ts`). The step first syncs the route and the helpers it imports into the VM and runs their unit tests (Vitest's JSON report, read from `.next-vitest/report.json`). Then it posts the route's `// testBody` once as the owner, with `x-appxprompt-dry-run: 1` and a fresh idempotency key. The kit honours the header only beside the site's internal secret, which only the preview VM has, so it does nothing on a live site. In a dry run the generated `server/data.ts` refuses every write with `DryRunWrite`, the kit answers `200 { dryRun: true }`, and reads still work, so a self-test never saves anything. It can't stop what a route sends or spends outside the site, so a route that emails or charges writes `// testBody: skip`. A 2xx or a handled code (`sign_in`, `not_connected`, `bad_request`, `forbidden`, `conflict`, `rate_limited`) passes. A failure goes back to the builder, as on mobile. The test is free.
+- **The rate limiter** (P7-R12, `lib/site-server/rate-limit.ts`, `POST /api/apps/[id]/site-limit`). `readForm(request, schema, { bucket, limit, windowSeconds })` asks AppxPrompt, with the site's server key, whether the visitor may post. Builders default to 5 posts in 10 minutes. The subject is `sha256(serverKey + "|" + ip)`, so the IP never leaves the site. The route does these in order:
+  1. 404 for an id that isn't a UUID.
+  2. 401 without the server key, before the body is read.
+  3. 429 when the project's own server calls are over their limit.
+  4. 400 for a body over 2 KB.
+  5. One upsert into `site_rate_limits`: a fixed window by the database's clock, with the count and window reset in the same statement.
+  6. A prune after the answer.
+
+  It answers `{ allowed, retryAfterSeconds }`. **Fail-open rule:** only `allowed: false` or an HTTP 429 refuses (429 with `retry-after`). A network error, the 1.5-second timeout, a 5xx or any other 4xx lets the form through, so a rotated key or a limiter bug never blocks every lead. **Client IP order:** `x-vercel-forwarded-for`, then `x-real-ip`, then the first `x-forwarded-for` entry, but only when `VERCEL` is set. With no IP the limit is skipped, so there's no shared "unknown" bucket. The self-test's internal calls carry no client IP, so they never take from a visitor's limit. A filled honeypot field (`website`) answers 200, stores nothing and isn't reported.
+- **Reporting** (P7-R11, `POST /api/apps/[id]/site-report`, `lib/site-server/report.ts`). The kit reports with the server key and a 3-second timeout. Internal calls are never reported.
+  - **Preview** reports every call, with the scrubbed error message.
+  - **Live** reports only status ≥ 500. The kit empties the thrown message, and the endpoint empties it again, so a live row has the error's name, the hosts and statuses, and no error text. A gateway 429 isn't reported live.
+  - **The endpoint** checks, in order:
+    1. 404 for a bad id.
+    2. 401 without the key, before the body is read.
+    3. 404 for a project that isn't a website.
+    4. 429 past 60 reports a minute per project per process.
+    5. 400 for a body over 16 KB, or for a path that isn't one of the site's functions.
+
+    It drops live reports under 500. It scrubs the rest with the project's environment and runtime secrets: the hosts and secret names stay readable, and a host carrying a secret is stored as "redacted". A live report identical to one in the last 60 seconds (path, status, code, thrown name) is dropped. Live rows are capped at 100 of the project's 200 by pruning the oldest. Rows carry `server_route_calls.source` (`preview`/`live`, null for mobile). Activity labels live rows "Live site", and Fix it sends the failure to the website chat (P7-AGENTROUTE).
+- **Credentials and their hosts.** Values come only from the vault: `loadProjectEnvironment`, connected services only. `siteServiceCredentials` / `siteLiveServices` build three things from the same list:
+  - the values
+  - `APPX_ALLOWED_HOSTS`: the connected services' hosts plus CloudHike Auth's (`siteAuthHost`), lowercase, https names only, no IPs or localhost
+  - `APPX_SECRET_NAMES`: the secret names actually sent
+
+  The kit hides those values, the server key and the owner, preview and internal secrets. The two `APPX_` lists are names and hosts, not secrets, so they stay readable in output. The auth host is always included because of the **R16 gap**: the gateway has no endpoint that returns the caller, so `server/auth.ts` checks the visitor's session with CloudHike Auth itself, through `serverFetch`. AppxPrompt's own host isn't listed: `server/data.ts` and the kit's reports reach it with a plain fetch, which the VM's network policy already allows.
+  - **Preview:** `siteRuntimeSecrets(id, "preview")` reaches the VM on stdin only. Its network policy is Phase 1's hosts plus the services'. A credential change (the services routes, the OAuth callback, a server-key rotation) restarts the VM, but never during a build or publish snapshot (P7-R14). There, `site_sandboxes.credentials_fingerprint` stops matching and the VM is stopped when the build or snapshot ends.
+  - **Live:** each publish syncs the project's variables (`syncSiteEnv`): upsert, list, then remove every other variable except Vercel's own. It goes by the `site-<uuid>` name only, never `VERCEL_PROJECT_ID` or an `APPXPROMPT_VERCEL_PROJECTS` entry (P7-ENVGUARD). Every credential, public fields included, is a sensitive production variable. The total is capped at 60 KB (`sitePublishEnvTooLarge`).
+- **Redeploy on a credential change** (P7-R6, `createSitePublisher().redeploy`). The same changes queue a redeploy of a live site: one with a live URL that isn't suspended.
+  - It syncs the env and deploys the **`live_files`** manifest again, by sha, to the saved Vercel project. That's the files that went live, recorded at upload and kept at READY.
+  - There's **no gate**, VM, upload or `ensureProject`, and it doesn't hold the owner's edits.
+  - **Coalesced:** while a publish or redeploy runs, a change only sets `site_publishes.env_stale`. The next env sync clears it, and a finish that still sees it redeploys once.
+  - **Capped at 10 a day per site** (`REDEPLOY_DAILY_LIMIT`, `redeploy_day`/`redeploy_count`). It isn't counted against the owner's publish limit. Over the cap the change waits, flagged, for the next publish.
+  - Missing files, or no manifest, continue the same attempt as a full publish. A failed redeploy (`sitePublishRedeployFailed`) leaves the live site and its files as they were.
+  - **Residuals:**
+    - Env synced by a publish that then fails its build stays unbaked until the next publish: the live site keeps its old deployment.
+    - A credential redeploy after a failed rename publish moves the live site to the new name, with the old files.
+    - A downgrade during a redeploy gets its badge at the next publish.
+- **Scrubbing what the owner and the agent see.** The gate, the page check and a failed publish's build output hide every runtime secret as written and encoded (URL, base64, base64url, hex) before a fix prompt or the publish dialog shows it. Task 14 added the base64 and hex forms to `cleanToolOutput` and the hex form to `scrubSecrets`, after the leak sweep found them.
+- **The leak sweep** (`tests/site-server/no-leak.test.ts`). One OpenAI key in sealed `project_credentials` rows runs through each step below, and none of them may hold it in any form:
+  - the planner and builder prompts, the plan and the generated files
+  - the stored route files and build events, and the self-test's request
+  - the VM's files and start options
+  - the gate, page-check and publish output
+  - the bundle, the publish's and the redeploy's deployments, and the uploads
+  - everything else the publisher touches
+  - the stored report rows, the Activity and services APIs, the console and Sentry events
+
+  The test also checks that the key reaches only the VM's stdin and the sensitive `OPENAI_API_KEY` upsert.
+- **Migration 0027** (`drizzle/0027_charming_wolfpack.sql`, additive). Apply 0024, 0025, 0026 and 0027 in that order, before deploying:
+  - new table `site_rate_limits`: `project_id` (uuid, FK `projects.id` on delete cascade), `bucket` (text), `subject` (text), `window_start` (timestamp), `count` (integer). Its primary key is (`project_id`, `bucket`, `subject`), with an index on (`project_id`, `window_start`).
+  - `server_route_calls.source` (text, null for mobile rows)
+  - `site_publishes.live_files` (jsonb), `upload_files` (jsonb), `env_stale` (boolean, default false), `redeploy_day` (date), `redeploy_count` (integer, default 0)
+  - `site_sandboxes.credentials_fingerprint` (text)
+- **Template snapshot.** Phase 7 changed the template (the kit, the dry run, the inspector's `service-needed`). `SITE_TEMPLATE_SNAPSHOT_ID` must be the latest snapshot, the one ending `Yx5K` (built at c435fb6), and it must go out in the same deploy. Generated `server/http.ts` needs the kit's `isDryRun`, so a VM from an older snapshot fails every write. Stop the VMs that are running from older snapshots.
+- **Deferred to Phase 8.**
+  - File uploads on websites (UPLOADS-LATER): both providers still refuse `uploadFile`.
+  - Shared service and Activity strings still say "app" on websites ("Remove from app").
+  - Run-time hardening of the kit against `Function` and the global `fetch` (see "Residual risk").
+  - The stale-VM check doesn't run when a snapshot ends by the watchdog, an owner stop or teardown.
+- **Also noted.** Builders read the integrations flag at startup, so a flip needs a restart, while the planner reads it per turn. Vercel's env pagination (`until`) follows the REST API's general convention, up to 10 pages.
+
+### Owner checklist (phase 7)
+
+Not run yet. It needs migrations 0024 to 0027 applied, a public https AppxPrompt (`NEXT_PUBLIC_APP_URL`), `WEB_PROJECTS=1`, `SANDBOX_PROVIDER=vercel`, `APP_INTEGRATIONS=1`, the latest `SITE_TEMPLATE_SNAPSHOT_ID`, a CloudHike project, Stripe test keys and the sites team. Build "a site for my physiotherapy clinic with online booking and a contact form" with a Stripe deposit.
+
+- [ ] **In the preview**
+  - [ ] The build streams "Writing server function…" then "Trying it…" for `/api/book`, `/api/contact`, `/api/stripe-webhook` and `/api/admin-bookings`. The plan marks the webhook route `webhook: true`. The Code tab shows the routes and helpers to the owner, and a shared viewer sees none of them.
+  - [ ] The self-tests save nothing: after the build, the bookings and contact collections in CloudHike have no test record.
+  - [ ] Booking twice with one click gives one record. A second browser booking the same slot gets "That was just taken."
+  - [ ] Six contact posts in ten minutes give a 429 on the sixth. If the preview doesn't limit them, its requests carry no client IP header (the limit is skipped without one): note it, and check the limit on the live site. A filled `website` field gets 200 and stores nothing.
+  - [ ] An unsigned POST to `/api/stripe-webhook` gets 400.
+  - [ ] Activity lists each call. A forced bug shows Fix it, and the agent repairs it.
+- [ ] **After publishing**
+  - [ ] The same flows work on `https://<name>.appxprompt.com`.
+  - [ ] In the sites team, the Vercel project's credential variables are all "Sensitive". `APPX_ALLOWED_HOSTS` lists the services' hosts and CloudHike Auth's.
+  - [ ] Replacing the Stripe key in Services & keys triggers one redeploy, with no gate, and the site keeps working. Several changes in a row still give one. Past 10 in a UTC day, nothing redeploys until the next publish.
+  - [ ] A forced 500 on the live site appears in Activity labelled "Live site", with Fix it and no error text. Repeating it within a minute adds no second row.
+  - [ ] `curl -X POST https://<app>/api/apps/<id>/site-report` without the key gets 401.
+  - [ ] Searching the VM's logs and the Vercel runtime logs for the Stripe key finds nothing.
+- [ ] **Mobile:** a mobile project's preview, Activity and publish are unchanged.
+
 ## Remaining
 
+- **Website server functions: the owner checklist and Phase 8.** See "Owner checklist (phase 7)" and "Deferred to Phase 8" under "Website server functions (phase 7)".
 - **Website publishing: the owner checklist and Phase 8 hardening.** See "Owner checklist" and "Deferred to Phase 8" under "Website publishing (phase 6)".
 - **Per-user daily sandbox cap and a platform-wide concurrency ceiling.** Today only the per-project caps above exist. Build these before opening server functions to many owners, and run the first production test as a normal user while watching sandbox usage in Vercel.
 - **Phase 4: AI agents inside generated apps** (Agent tab, instructions the owner edits and end users can't see). See `docs/superpowers/plans/2026-11-23-integrations-phase-4-agents.md`.

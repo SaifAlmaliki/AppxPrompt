@@ -250,19 +250,22 @@ const HIDDEN = "[hidden]"
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /**
- * `text` with every secret of 6 or more characters replaced by `[hidden]`, as written and URL- or base64-encoded,
- * longest first, then cut to its last MAX_BUILD_OUTPUT characters.
+ * `text` with every secret of 6 or more characters replaced by `[hidden]`, as written and URL-, base64- or
+ * hex-encoded, longest first, then cut to its last MAX_BUILD_OUTPUT characters.
  */
 export function scrubSecrets(text: string, secrets: string[]): string {
   const forms = new Set<string>()
   for (const secret of secrets) {
     if (typeof secret !== "string" || secret.length < MIN_SECRET_LENGTH) continue
     const bytes = Buffer.from(secret)
+    const hex = bytes.toString("hex")
     for (const form of [
       secret,
       encodeURIComponent(secret),
       bytes.toString("base64url"),
       bytes.toString("base64").replace(/=+$/, ""),
+      hex,
+      hex.toUpperCase(),
     ]) {
       if (form.length >= MIN_SECRET_LENGTH) forms.add(form)
     }
