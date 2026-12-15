@@ -1,6 +1,7 @@
 // The planner a website owner chats with: it interviews them, proposes and revises the site plan, confirms it,
-// plans changes to the built site and switches the site's theme. Server only. The agent route calls it only for
-// website projects.
+// plans changes to the built site and switches the site's theme. With the integrations on, it also plans the site's
+// server functions, and researches, registers and learns about the outside services they use. Server only. The
+// agent route calls it only for website projects.
 
 import { Agent, assistant, tool, user, type Tool } from "@openai/agents"
 import { and, eq } from "drizzle-orm"
@@ -11,13 +12,22 @@ import { statusEvent, type StatusKey } from "@/lib/agent-protocol"
 import { configureAgents, PLANNER_MODEL } from "@/lib/agent/config"
 import { firstPlanGate, MAX_INTERVIEW_REPLIES, MIN_INTERVIEW_REPLIES } from "@/lib/agent/first-plan-gate"
 import { declinesInterview, leakedCallNudge, streamAgentRun, toInputItems } from "@/lib/agent/planner-run"
+import { createResearchTools, newResearchBudget, type ResearchBudget } from "@/lib/agent/research-tools"
 import type { ProjectRun } from "@/lib/agent/runs"
 import { canRetry, OUT_OF_TIME, outOfTime, PLANNER_HARD_STOP_MS, turnReply } from "@/lib/agent/turn-budget"
-import { siteChangeRequestOf, siteChangesSchema } from "@/lib/agent/web/change-schema"
+import { siteChangeRequestOf, siteChangesSchema, siteServerChangesSchema } from "@/lib/agent/web/change-schema"
 import { planSiteChanges, type SiteChanges } from "@/lib/agent/web/changes"
 import { webPlannerInstructions, type WebPlannerState } from "@/lib/agent/web/instructions"
 import { sitePageCostRows } from "@/lib/agent/web/pages-store"
-import { mergeSitePlan, normalizeSitePlan, sitePlanSchema, sitePlanTitle } from "@/lib/agent/web/site-plan"
+import {
+  mergeSitePlan,
+  normalizePlannedSiteRoutes,
+  normalizeSitePlan,
+  sitePlanSchema,
+  sitePlanTitle,
+  siteServerPlanSchema,
+  type SiteServerRouteInput,
+} from "@/lib/agent/web/site-plan"
 import type { BackendStatus } from "@/lib/backend-protocol"
 import { pageLimitMessage } from "@/lib/billing/credits"
 import { getBackendStatus, setUpBackend } from "@/lib/cloudhike/backend"
@@ -30,6 +40,18 @@ import { isWebPlatform } from "@/lib/projects"
 import { publishSnapshotRunning } from "@/lib/publish/site/snapshot"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { listServerRoutes } from "@/lib/server-routes/store"
+import { normalizeService, serviceDefinitionSchema } from "@/lib/services/definition"
+import { integrationsEnabled } from "@/lib/services/flags"
+import { cleanLesson } from "@/lib/services/lessons"
+import { type PlannerService, refreshTokenName, type ServiceDefinition } from "@/lib/services/protocol"
+import { plannerServices } from "@/lib/services/status"
+import {
+  addServiceLesson as addLessonToService,
+  getServiceNotes,
+  listServiceSummaries,
+  registerService as registerServiceDefinition,
+} from "@/lib/services/store"
+import { siteEnvNameProblem, siteServiceSlugProblem } from "@/lib/site-server/env-names"
 import { isSitePlan, pageFilePath, siteComponentPath, type SitePlan } from "@/lib/site-protocol"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
@@ -57,6 +79,12 @@ export type WebPlannerContext = WebPlannerState & {
   interviewBlocked: boolean
   /** When this turn started, so tools can stop in time. */
   turnStartedAt: number
+  /** Whether the integrations are on, as this turn's agent and instructions were picked. */
+  integrations: boolean
+  /** The site's outside services. None with the integrations off. */
+  services: PlannerService[]
+  /** What's left of this turn's searches and page reads. */
+  research: ResearchBudget
 }
 
 /** Model-facing: the answer of a tool websites don't have yet. */
@@ -86,59 +114,74 @@ function creditsMissing(ctx: WebPlannerContext, plan: SitePlan) {
   return `This costs ${cost} credits and the person has ${ctx.account.credits}. ${UPGRADE_NOTE}`
 }
 
-const proposePlan = tool<typeof sitePlanSchema, WebPlannerContext>({
-  name: "propose_plan",
-  description: `Show the person the site plan (or a revised plan) as a card in the chat, with a button to confirm it. Always pass the complete plan. On a project with no plan yet, don't call this until they have answered at least ${MIN_INTERVIEW_REPLIES} questions (up to ${MAX_INTERVIEW_REPLIES} if you're still unsure), or they told you to decide. Revising a plan they can already see is immediate.`,
-  parameters: sitePlanSchema,
-  async execute(input, runContext) {
-    const ctx = runContext!.context
-    if (outOfTime(ctx)) return OUT_OF_TIME
-    if (ctx.status === "building") return "The site is being built right now, so the plan can't change."
-    if (ctx.builtPages > 0) return "The site is already built: use update_app to change it."
-    const refusal = firstPlanGate({
-      hasPlan: Boolean(ctx.plan),
-      declined: declinesInterview(ctx.latestUserMessage),
-      replies: ctx.priorAssistantReplies,
-      blocked: ctx.interviewBlocked,
-      confidence: input.confidence,
-      openDecisions: input.openDecisions,
-    })
-    if (refusal) {
-      ctx.interviewBlocked = true
-      return refusal
-    }
+const PROPOSE_PLAN_DESCRIPTION = `Show the person the site plan (or a revised plan) as a card in the chat, with a button to confirm it. Always pass the complete plan. On a project with no plan yet, don't call this until they have answered at least ${MIN_INTERVIEW_REPLIES} questions (up to ${MAX_INTERVIEW_REPLIES} if you're still unsure), or they told you to decide. Revising a plan they can already see is immediate.`
 
-    const { maxScreens } = PLANS[ctx.account.plan]
-    if (input.pages.length > maxScreens) {
-      return `Plan not saved: ${pageLimitReached(ctx)} Call propose_plan again with what matters most within the limit, folding the rest into those pages.`
-    }
-    const plan = normalizeSitePlan(input, { maxPages: maxScreens, locale: ctx.locale })
-    if (typeof plan === "string") return `Plan not saved: ${plan} Fix it and call propose_plan again.`
-    if (ctx.plan?.backendNeeded || ctx.backendRequested) plan.backendNeeded = true
-    // The saved plan's backend is the site's connection to CloudHike, which a new proposal never drops.
-    if (ctx.plan?.backend) plan.backend = ctx.plan.backend
+/** The registered services' slugs, which a server function may use beside the site's own data. */
+const serviceSlugs = (ctx: WebPlannerContext) => (ctx.services ?? []).map((service) => service.slug)
 
-    if (await publishing(ctx)) return PUBLISHING_NOW
+/** propose_plan, whose plan has the site's server functions when `integrations` is on. */
+function proposePlanTool(integrations: boolean) {
+  const parameters = integrations ? siteServerPlanSchema : sitePlanSchema
+  return tool<typeof parameters, WebPlannerContext>({
+    name: "propose_plan",
+    description: PROPOSE_PLAN_DESCRIPTION,
+    parameters,
+    async execute(input, runContext) {
+      const ctx = runContext!.context
+      if (outOfTime(ctx)) return OUT_OF_TIME
+      if (ctx.status === "building") return "The site is being built right now, so the plan can't change."
+      if (ctx.builtPages > 0) return "The site is already built: use update_app to change it."
+      const refusal = firstPlanGate({
+        hasPlan: Boolean(ctx.plan),
+        declined: declinesInterview(ctx.latestUserMessage),
+        replies: ctx.priorAssistantReplies,
+        blocked: ctx.interviewBlocked,
+        confidence: input.confidence,
+        openDecisions: input.openDecisions,
+      })
+      if (refusal) {
+        ctx.interviewBlocked = true
+        return refusal
+      }
 
-    // A name the owner chose is theirs. Otherwise each plan names the project after its site.
-    const named = ctx.project.titleByOwner ? null : sitePlanTitle(plan)
-    const title = named && named !== ctx.project.title ? named : null
-    await db
-      .update(projects)
-      .set({ plan, status: "planning", ...(title ? { title } : {}) })
-      .where(and(eq(projects.id, ctx.projectId), eq(projects.platform, "web")))
-    if (ctx.status !== "planning") ctx.run.emit({ type: "project-status", status: "planning" })
-    ctx.plan = plan
-    ctx.status = "planning"
-    ctx.proposedPlan = plan
-    ctx.run.emit({ type: "site-plan", plan })
-    if (title) {
-      ctx.project = { ...ctx.project, title }
-      ctx.run.emit({ type: "project-title", title })
-    }
-    return `Plan saved. The person now sees it as a card listing all ${plan.pages.length} pages, with a "Confirm & build" button.`
-  },
-})
+      const { maxScreens } = PLANS[ctx.account.plan]
+      if (input.pages.length > maxScreens) {
+        return `Plan not saved: ${pageLimitReached(ctx)} Call propose_plan again with what matters most within the limit, folding the rest into those pages.`
+      }
+      const plan = normalizeSitePlan(input, { maxPages: maxScreens, locale: ctx.locale })
+      if (typeof plan === "string") return `Plan not saved: ${plan} Fix it and call propose_plan again.`
+      const planned = (input as { serverRoutes?: SiteServerRouteInput[] }).serverRoutes
+      if (integrations && planned) {
+        const routes = normalizePlannedSiteRoutes(planned, serviceSlugs(ctx))
+        if (typeof routes === "string") return `Plan not saved: ${routes} Fix it and call propose_plan again.`
+        plan.serverRoutes = routes
+      }
+      if (ctx.plan?.backendNeeded || ctx.backendRequested) plan.backendNeeded = true
+      // The saved plan's backend is the site's connection to CloudHike, which a new proposal never drops.
+      if (ctx.plan?.backend) plan.backend = ctx.plan.backend
+
+      if (await publishing(ctx)) return PUBLISHING_NOW
+
+      // A name the owner chose is theirs. Otherwise each plan names the project after its site.
+      const named = ctx.project.titleByOwner ? null : sitePlanTitle(plan)
+      const title = named && named !== ctx.project.title ? named : null
+      await db
+        .update(projects)
+        .set({ plan, status: "planning", ...(title ? { title } : {}) })
+        .where(and(eq(projects.id, ctx.projectId), eq(projects.platform, "web")))
+      if (ctx.status !== "planning") ctx.run.emit({ type: "project-status", status: "planning" })
+      ctx.plan = plan
+      ctx.status = "planning"
+      ctx.proposedPlan = plan
+      ctx.run.emit({ type: "site-plan", plan })
+      if (title) {
+        ctx.project = { ...ctx.project, title }
+        ctx.run.emit({ type: "project-title", title })
+      }
+      return `Plan saved. The person now sees it as a card listing all ${plan.pages.length} pages, with a "Confirm & build" button.`
+    },
+  })
+}
 
 const confirmPlan = tool<z.ZodObject<Record<string, never>>, WebPlannerContext>({
   name: "confirm_plan",
@@ -201,37 +244,44 @@ const setTheme = tool<typeof themeSchema, WebPlannerContext>({
   },
 })
 
-const updateApp = tool<typeof siteChangesSchema, WebPlannerContext>({
-  name: "update_app",
-  description:
-    "Change the built site: add, edit, rename, move or remove pages, add or edit the site's own components, and change its header and footer links, its name and its contact details. Put everything the person's latest message asks for in one call, and nothing from earlier messages. For the theme or the design direction, use set_theme instead. The work starts right after your reply.",
-  parameters: siteChangesSchema,
-  async execute(input, runContext) {
-    const ctx = runContext!.context
-    if (outOfTime(ctx)) return OUT_OF_TIME
-    if (ctx.status === "building") return "The site is being built right now, so wait until it finishes."
-    if (!ctx.plan || ctx.builtPages === 0) return "No pages are built yet. Plan the site with propose_plan instead."
-    if (ctx.changes) return "The changes are already queued. Tell the person what's being done."
+const updateAppDescription = (integrations: boolean) =>
+  `Change the built site: add, edit, rename, move or remove pages, add or edit the site's own components, and change its header and footer links, its name and its contact details${integrations ? ", and add, change or remove its server functions" : ""}. Put everything the person's latest message asks for in one call, and nothing from earlier messages. For the theme or the design direction, use set_theme instead. The work starts right after your reply.`
 
-    const { maxScreens } = PLANS[ctx.account.plan]
-    const pageCount = ctx.plan.pages.length + input.addPages.length - input.removePageIds.length
-    if (input.addPages.length > 0 && pageCount > maxScreens) {
-      return `Nothing changed: ${pageLimitReached(ctx)} Offer to fold this into an existing page, or to replace a page.`
-    }
-    const paths = [...ctx.plan.pages.map((page) => pageFilePath(page)), ...ctx.plan.components.map(siteComponentPath)]
-    const files = await readSiteFiles(ctx.projectId, paths)
-    const changes = planSiteChanges(ctx.plan, files, siteChangeRequestOf(input), maxScreens)
-    if (typeof changes === "string") return `Nothing changed: ${changes} Fix it and call update_app again.`
-    // The header, footer and site details are regenerated from the plan, so changing only them is free.
-    const { free } = changes
-    const missing = free ? null : creditsMissing(ctx, changes.plan)
-    if (missing) return `Nothing changed: ${missing}`
-    ctx.changes = changes
-    return free
-      ? "Queued. The header, footer and site details update right after your reply; no page is rebuilt."
-      : "Queued. The changes start right after your reply, so don't say they're finished yet."
-  },
-})
+/** update_app, which also changes the site's server functions when `integrations` is on. */
+function updateAppTool(integrations: boolean) {
+  const parameters = integrations ? siteServerChangesSchema : siteChangesSchema
+  return tool<typeof parameters, WebPlannerContext>({
+    name: "update_app",
+    description: updateAppDescription(integrations),
+    parameters,
+    async execute(input, runContext) {
+      const ctx = runContext!.context
+      if (outOfTime(ctx)) return OUT_OF_TIME
+      if (ctx.status === "building") return "The site is being built right now, so wait until it finishes."
+      if (!ctx.plan || ctx.builtPages === 0) return "No pages are built yet. Plan the site with propose_plan instead."
+      if (ctx.changes) return "The changes are already queued. Tell the person what's being done."
+
+      const { maxScreens } = PLANS[ctx.account.plan]
+      const pageCount = ctx.plan.pages.length + input.addPages.length - input.removePageIds.length
+      if (input.addPages.length > 0 && pageCount > maxScreens) {
+        return `Nothing changed: ${pageLimitReached(ctx)} Offer to fold this into an existing page, or to replace a page.`
+      }
+      const paths = [...ctx.plan.pages.map((page) => pageFilePath(page)), ...ctx.plan.components.map(siteComponentPath)]
+      const files = await readSiteFiles(ctx.projectId, paths)
+      const options = integrations ? { services: serviceSlugs(ctx) } : {}
+      const changes = planSiteChanges(ctx.plan, files, siteChangeRequestOf(input), maxScreens, options)
+      if (typeof changes === "string") return `Nothing changed: ${changes} Fix it and call update_app again.`
+      // The header, footer and site details are regenerated from the plan, so changing only them is free.
+      const { free } = changes
+      const missing = free ? null : creditsMissing(ctx, changes.plan)
+      if (missing) return `Nothing changed: ${missing}`
+      ctx.changes = changes
+      return free
+        ? "Queued. The header, footer and site details update right after your reply; no page is rebuilt."
+        : "Queued. The changes start right after your reply, so don't say they're finished yet."
+    },
+  })
+}
 
 // As the mobile planner's: the agent only gets this tool, never CloudHike's own tools, which reach every project.
 const setupBackend = tool<z.ZodObject<Record<string, never>>, WebPlannerContext>({
@@ -291,25 +341,112 @@ const requestBackend = tool<typeof requestBackendSchema, WebPlannerContext>({
   },
 })
 
-/** The web planner's tools. */
-export function webPlannerTools(): Tool<WebPlannerContext>[] {
-  return [proposePlan, confirmPlan, updateApp, setTheme, setupBackend, requestBackend]
+// ---- Outside services, with the integrations on: the same names, parameters and answers as the mobile planner's ----
+
+/** Why a website can't keep this service, or null: its keys become the site server's environment variables. */
+function siteServiceProblem(definition: ServiceDefinition): string | null {
+  const names = [...definition.fields.map((field) => field.name), ...(definition.authKind === "oauth2" ? [refreshTokenName(definition.slug)] : [])]
+  return siteServiceSlugProblem(definition.slug) ?? names.map(siteEnvNameProblem).find((problem) => problem !== null) ?? null
 }
 
-let webPlannerAgent: Agent<WebPlannerContext> | null = null
+const registerService = tool<typeof serviceDefinitionSchema, WebPlannerContext>({
+  name: "register_service",
+  description:
+    "Add or update an outside service the site needs (a payment provider, a calendar, an AI provider), with the credentials the owner must provide. Opens the dialog where the owner enters them. Never ask for credentials in the chat.",
+  parameters: serviceDefinitionSchema,
+  async execute(input, runContext) {
+    const ctx = runContext!.context
+    if (outOfTime(ctx)) return OUT_OF_TIME
+    // The site's credentials reach its server's environment, which a publish is taking its snapshot of.
+    if (await publishing(ctx)) return PUBLISHING_NOW
+    const definition = normalizeService(input)
+    if (typeof definition === "string") return `Service not saved: ${definition} Fix it and call register_service again.`
+    const problem = siteServiceProblem(definition)
+    if (problem) return `Service not saved: ${problem} Fix it and call register_service again.`
 
-function webPlannerAgentOf() {
-  return (webPlannerAgent ??= new Agent<WebPlannerContext>({
-    name: "AppxPrompt Web Planner",
-    model: PLANNER_MODEL,
-    instructions: (runContext) => webPlannerInstructions(runContext.context),
-    tools: webPlannerTools(),
-  }))
+    const summary = await registerServiceDefinition(ctx.projectId, definition)
+    if (typeof summary === "string") return `Service not saved: ${summary} Fix it and call register_service again.`
+    const summaries = await listServiceSummaries(ctx.projectId)
+    ctx.run.emit({ type: "services", services: summaries })
+    ctx.services = plannerServices(summaries)
+
+    if (summary.status !== "connected") {
+      ctx.run.emit({ type: "service-request", slug: definition.slug })
+      return "The dialog is open. The owner adds the values there, never in the chat. Tell them in one or two sentences what to get and that it's stored encrypted."
+    }
+    return "Already connected."
+  },
+})
+
+const notesSchema = z.object({ slug: z.string().describe("The service's slug, e.g. 'google-calendar'") })
+
+const readServiceNotes = tool<typeof notesSchema, WebPlannerContext>({
+  name: "read_service_notes",
+  description:
+    "Read the research notes saved for a service the site already has. Call it before register_service updates that service, so nothing learned earlier is lost.",
+  parameters: notesSchema,
+  async execute({ slug }, runContext) {
+    const ctx = runContext!.context
+    if (outOfTime(ctx)) return OUT_OF_TIME
+    const notes = await getServiceNotes(ctx.projectId, slug)
+    if (notes === null) return `No service "${slug}" is registered.`
+    return `Notes saved for ${slug}:\n${notes || "(none)"}\n\nWhen you call register_service for it again, keep everything here that's still true and add what you learned.`
+  },
+})
+
+const lessonSchema = z.object({
+  service: z.string().describe("The service's slug, e.g. 'google-calendar'"),
+  lesson: z.string().describe("One short sentence of what was learned, such as which endpoint is too slow to wait for. No credentials. At most 300 characters."),
+})
+
+const addServiceLesson = tool<typeof lessonSchema, WebPlannerContext>({
+  name: "add_service_lesson",
+  description:
+    "Save one lesson about an outside service the site already has, such as an endpoint that's too slow to wait for or a field that's often missing. It only adds a line to that service's notes, so later server functions are written with it in mind. It changes nothing else of the service.",
+  parameters: lessonSchema,
+  async execute({ service, lesson }, runContext) {
+    const ctx = runContext!.context
+    if (outOfTime(ctx)) return OUT_OF_TIME
+    if (await publishing(ctx)) return PUBLISHING_NOW
+    // The store refuses the same lessons; checked first so one with a key never reaches it.
+    const cleaned = cleanLesson(lesson)
+    if (typeof cleaned !== "string") return `Lesson not saved: ${cleaned.refused}`
+    const result = await addLessonToService(ctx.projectId, service.trim(), lesson)
+    if (!result.ok) return `Lesson not saved: ${result.reason}`
+    return result.added ? "Saved. Later server functions for this service will be written with it in mind." : "That lesson was already saved."
+  },
+})
+
+/**
+ * The web planner's tools: Phase 3's, and with `integrations` the outside services' and research tools, as the
+ * mobile planner has them. The instructions get the same flag, so they can't disagree.
+ */
+export function webPlannerTools(integrations = integrationsEnabled()): Tool<WebPlannerContext>[] {
+  const base = [proposePlanTool(integrations), confirmPlan, updateAppTool(integrations), setTheme, setupBackend, requestBackend]
+  return integrations ? [...base, registerService, readServiceNotes, addServiceLesson, ...createResearchTools<WebPlannerContext>()] : base
 }
 
-// As the mobile planner's, which Phase 7's research tools need.
+// One agent per value of the flag, made when a turn first needs it, so a flag change needs no restart here.
+const webPlannerAgents = new Map<boolean, Agent<WebPlannerContext>>()
+
+function webPlannerAgentOf(integrations: boolean) {
+  let agent = webPlannerAgents.get(integrations)
+  if (!agent) {
+    agent = new Agent<WebPlannerContext>({
+      name: "AppxPrompt Web Planner",
+      model: PLANNER_MODEL,
+      instructions: (runContext) => webPlannerInstructions(runContext.context),
+      tools: webPlannerTools(integrations),
+    })
+    webPlannerAgents.set(integrations, agent)
+  }
+  return agent
+}
+
+// As the mobile planner's, which the research tools need.
 const MAX_PLANNER_TURNS = 24
 
+// The status keys are the mobile planner's.
 const TOOL_STATUS: Record<string, StatusKey> = {
   propose_plan: "draftingPlan",
   confirm_plan: "confirmingPlan",
@@ -317,6 +454,11 @@ const TOOL_STATUS: Record<string, StatusKey> = {
   set_theme: "changingTheme",
   setup_backend: "settingUpBackend",
   request_backend: "connectingBackend",
+  register_service: "registeringService",
+  web_search: "searchingWeb",
+  read_page: "readingDocs",
+  read_service_notes: "readingServiceNotes",
+  add_service_lesson: "savingLesson",
 }
 
 /**
@@ -341,9 +483,17 @@ export async function runWebPlannerTurn(
     .where(and(eq(messages.projectId, project.id), eq(messages.handled, false), eq(messages.archived, false)))
     .orderBy(messages.createdAt)
 
-  const [pageRows, serverRows] = await Promise.all([sitePageCostRows(project.id), ifIntegrations(() => listServerRoutes(project.id))])
+  const integrations = integrationsEnabled()
+  const [pageRows, serverRows, summaries] = await Promise.all([
+    sitePageCostRows(project.id),
+    ifIntegrations(() => listServerRoutes(project.id)),
+    ifIntegrations(() => listServiceSummaries(project.id)),
+  ])
   const locale = chatLocale(project)
   const context: WebPlannerContext = {
+    integrations,
+    services: plannerServices(summaries),
+    research: newResearchBudget(),
     project,
     backend: await getBackendStatus(project.id, project.userId),
     backendRequested: false,
@@ -376,7 +526,7 @@ export async function runWebPlannerTurn(
   let failedCall = false
   let stopped = false
   try {
-    const first = await streamAgentRun(webPlannerAgentOf(), projectRun, context, input, "", stop.signal, opts)
+    const first = await streamAgentRun(webPlannerAgentOf(context.integrations), projectRun, context, input, "", stop.signal, opts)
     text = first.text
     stopped = first.stopped
     failedCall = first.leaked !== null && !first.toolRan
@@ -384,7 +534,7 @@ export async function runWebPlannerTurn(
     // The model wrote a tool call out as text, so nothing happened. It gets one more go, if there's time.
     if (failedCall && !stopped && canRetry(context)) {
       const retryInput = [...input, assistant(text || "…"), user(leakedCallNudge(first.leaked))]
-      const retry = await streamAgentRun(webPlannerAgentOf(), projectRun, context, retryInput, text, stop.signal, opts)
+      const retry = await streamAgentRun(webPlannerAgentOf(context.integrations), projectRun, context, retryInput, text, stop.signal, opts)
       text += retry.text
       stopped = retry.stopped
       failedCall = retry.leaked !== null && !retry.toolRan

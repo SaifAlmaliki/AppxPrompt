@@ -2,7 +2,7 @@
 // components, each server route (written, checked and tried in the site's VM), each page (written, opened in the
 // site's VM, design-reviewed), one quality gate command, a gate fix, and the summary. What's done is kept, so a step
 // can run again after an interruption. A round of chat changes runs the same steps for only what it changed, and a
-// page or component it changes keeps its old code until the new code passes. Server only. It never charges: the
+// page, component or server route it changes keeps its old code until the new code passes. Server only. It never charges: the
 // build was paid for when it was confirmed, and only a refund happens here.
 
 import { eq } from "drizzle-orm"
@@ -57,11 +57,13 @@ import { listServerRoutes, setServerRouteStatus } from "@/lib/server-routes/stor
 import { listServiceDefinitions, listServiceSummaries } from "@/lib/services/store"
 import { getSiteRunner, SiteNotRunningError, type SiteRunner } from "@/lib/site-sandbox/runner"
 import { credentialNamesOf, siteServiceHosts } from "@/lib/site-server/credentials"
+import { SITE_API_ROUTE_FILE } from "@/lib/site-server/paths"
 import {
   failSiteServerFiles,
   finishSiteServerRoute,
   saveSiteServerHelper,
   type SiteServerBlame,
+  siteChangeServerBlame,
   siteServerBlame,
 } from "@/lib/site-server/routes-store"
 import { trySiteRoute } from "@/lib/site-server/self-test"
@@ -79,6 +81,7 @@ import {
   type SitePendingChanges,
   type SitePendingComponent,
   type SitePlan,
+  type SiteServerBuilt,
   type SiteServerRoute,
   type SiteWritingFile,
 } from "@/lib/site-protocol"
@@ -703,15 +706,18 @@ async function checkComponentEdit(c: Step, component: SiteComponent, rewrite: Si
  * (siteCredentialNames), and the hosts siteServiceHosts gives. A service the route uses that isn't connected yet
  * still names its own hosts, which the VM allows once it is; until then the route answers not_connected first.
  */
-async function serverRouteContext(c: Step, route: SiteServerRoute): Promise<{ ctx: SiteServerRouteContext; connected: string[] }> {
+async function serverRouteContext(
+  c: Step,
+  route: SiteServerRoute,
+  edit: { current: string | null; request: string | null },
+): Promise<{ ctx: SiteServerRouteContext; connected: string[] }> {
   const [definitions, summaries] = await Promise.all([c.deps.services.definitions(c.project.id), c.deps.services.summaries(c.project.id)])
   const names = new Set(credentialNamesOf(definitions).map((credential) => credential.name))
   const stored = new Map(c.files.map((file) => [file.path, file.content]))
   const ctx: SiteServerRouteContext = {
     plan: c.plan,
     route,
-    current: null,
-    request: null,
+    ...edit,
     services: definitions
       .filter((definition) => route.services.includes(definition.slug))
       .map((definition) => {
@@ -731,21 +737,46 @@ async function serverRouteContext(c: Step, route: SiteServerRoute): Promise<{ ct
   return { ctx, connected: summaries.filter((service) => service.status === "connected").map((service) => service.slug) }
 }
 
+/** A route or helper a round of changes saved, with its code before: the first save of a round keeps its entry. */
+const serverBuilt =
+  (path: string, entry: SiteServerBuilt): SitePendingUpdate =>
+  (pending) =>
+    pending && (own(pending.serverBuilt, path) ? pending : { ...pending, serverBuilt: { ...pending.serverBuilt, [path]: entry } })
+
 /**
  * Writes one server route and the helpers it needs, checks it and tries it once in the VM, as a mobile build's
  * buildServerRouteStep does. A route that passes is saved with the site's files and written to the VM; one that
- * can't be written is failed, and the build carries on to the pages.
+ * can't be written is failed, and the build carries on to the pages. In a round of changes, a route that had code
+ * is changed from it when it has a request (`pendingChanges.serverRoutes`), and one whose change can't be written or
+ * fails its try keeps that code: it stays done, its change still queued, as an edited page keeps its old version.
+ * Each save notes the code it replaced (`pendingChanges.serverBuilt`), so a failed quality gate can put it back.
  */
 async function serverRouteStep(c: Step, path: string) {
   const { deps, log, project } = c
   const route = (c.plan.serverRoutes ?? []).find((candidate) => candidate.path === path)!
+  const changes = c.plan.pendingChanges
+  const storedCode = (file: string) => c.files.find((candidate) => candidate.path === file)?.content ?? null
+  const queued = own(changes?.serverRoutes, path)
+  const previous = changes ? (storedCode(path) ?? c.serverRows.find((row) => row.path === path)?.code ?? null) : null
+  const request = queued?.trim() || null
+  /** The round's note of a save, as the store's last argument, or none outside a round of changes. */
+  const noted = (file: string, before: string | null, text = ""): [SitePendingUpdate] | [] =>
+    changes ? [serverBuilt(file, { request: text, previousCode: before })] : []
+
   const writing = await deps.serverRoutes.setStatus(project.id, path, "generating")
   log.emit({ type: "server-route", route: toProjectServerRoute({ ...writing, code: null }) })
   log.emit(statusEvent("writingServerFunction", { name: route.purpose }))
 
+  /** The code a route whose change didn't work keeps, or null when it had none and fails. */
+  let kept = null as string | null
+  const unchanged = () => {
+    kept = previous
+    return deps.serverRoutes.setStatus(project.id, path, previous !== null ? "done" : "failed")
+  }
   let saved: ServerRoute
   try {
-    const [{ ctx, connected }, backend] = await Promise.all([serverRouteContext(c, route), deps.backend.status(project.id, project.userId)])
+    const edit = { current: request && previous !== null ? previous : null, request }
+    const [{ ctx, connected }, backend] = await Promise.all([serverRouteContext(c, route, edit), deps.backend.status(project.id, project.userId)])
     /** Calls the route once in the VM as a dry run, after the tests of the helpers it imports. Free. */
     const tryRoute = (code: string, testBody: Record<string, unknown>) => {
       log.emit(statusEvent("tryingServerFunction"))
@@ -766,7 +797,7 @@ async function serverRouteStep(c: Step, path: string) {
       saveHelper: async (helperPath, purpose, code) => {
         const file = { path: helperPath, content: code }
         await log.flush()
-        await deps.serverRoutes.saveHelper(project.id, helperPath, purpose, code)
+        await deps.serverRoutes.saveHelper(project.id, helperPath, purpose, code, ...noted(helperPath, storedCode(helperPath)))
         log.emit({ type: "site-files", put: [file], removed: [] })
         await syncQuietly(c, [file])
       },
@@ -775,19 +806,23 @@ async function serverRouteStep(c: Step, path: string) {
     })
     await log.flush()
 
-    if ("code" in result) {
-      saved = await deps.serverRoutes.finish(project.id, path, result.code, result.selfTest ?? null)
+    // A first build keeps a route that failed its try, as mobile does; a change to working code doesn't replace it.
+    if ("code" in result && !(previous !== null && result.selfTest?.status === "failed")) {
+      saved = await deps.serverRoutes.finish(project.id, path, result.code, result.selfTest ?? null, ...noted(path, previous, queued ?? ""))
     } else {
-      console.error(`Writing the site's server route ${path} failed`, result.problems)
-      saved = await deps.serverRoutes.setStatus(project.id, path, "failed")
+      console.error(`Writing the site's server route ${path} failed`, "code" in result ? result.selfTest : result.problems)
+      saved = await unchanged()
     }
   } catch (error) {
     throwIfLost(c, error)
     console.error(`Writing the site's server route ${path} failed`, error)
-    saved = await deps.serverRoutes.setStatus(project.id, path, "failed")
+    saved = await unchanged()
   }
   // After the try, so a sync that throws can't fail a route whose save committed.
-  if (saved.status === "done" && saved.code !== null) {
+  if (kept !== null) {
+    // Its try left the attempt in the VM, so the code it keeps goes back there.
+    await syncQuietly(c, [{ path, content: kept }])
+  } else if (saved.status === "done" && saved.code !== null) {
     const file = { path, content: saved.code }
     log.emit({ type: "site-files", put: [file], removed: [] })
     await syncQuietly(c, [file])
@@ -799,7 +834,7 @@ async function serverRouteStep(c: Step, path: string) {
   return true
 }
 
-/** The purposes of the planned routes that aren't built, after `failed` (rows the gate just failed). */
+/** The purposes of the planned routes that aren't built, after `failed` (rows the gate just failed or put back). */
 function unbuiltRoutes(c: Step, failed: ServerRoute[] = []): string[] {
   const rows = c.serverRows.map((row) => failed.find((other) => other.path === row.path) ?? row)
   return (c.plan.serverRoutes ?? [])
@@ -807,19 +842,65 @@ function unbuiltRoutes(c: Step, failed: ServerRoute[] = []): string[] {
     .map((route) => route.purpose)
 }
 
+/** The purposes of the routes that kept their old code in this round: built, with their change still queued. */
+function keptServerRoutes(c: Step, pending: SitePendingChanges, changed: ServerRoute[]): string[] {
+  const rows = c.serverRows.map((row) => changed.find((other) => other.path === row.path) ?? row)
+  return (c.plan.serverRoutes ?? [])
+    .filter((route) => own(pending.serverRoutes, route.path) !== undefined && rows.some((row) => row.path === route.path && row.status === "done"))
+    .map((route) => route.purpose)
+}
+
+/**
+ * The round's server files that the quality gate blamed leave `serverBuilt`, and each route among them has its change
+ * queued again, so a retry makes it again, as a page handed back does.
+ */
+const serverHandedBack =
+  (paths: string[]): SitePendingUpdate =>
+  (pending) => {
+    if (!pending) return pending
+    let serverBuiltLeft = pending.serverBuilt
+    const serverRoutes = { ...pending.serverRoutes }
+    for (const path of paths) {
+      const entry = own(pending.serverBuilt, path)
+      serverBuiltLeft = without(serverBuiltLeft, path)
+      if (entry && SITE_API_ROUTE_FILE.test(path)) serverRoutes[path] = entry.request
+    }
+    return { ...pending, serverBuilt: serverBuiltLeft, ...(Object.keys(serverRoutes).length > 0 ? { serverRoutes } : {}) }
+  }
+
 /**
  * Fails what the quality gate blamed among the server code: each route waits to be written again, and each helper
- * goes, with their files, from the store and the VM.
+ * goes, with their files, from the store and the VM. In a round of changes, a route or helper that had code before
+ * the round gets that code back instead, in the store and the VM, a route as done with its change queued again; one
+ * the round made goes. What a finish run before has handed back already is left alone. Returns the routes' rows and
+ * what the round of changes now is.
  */
-async function failBlamedServer(c: Step, blamed: SiteServerBlame): Promise<ServerRoute[]> {
+async function failBlamedServer(c: Step, blamed: SiteServerBlame): Promise<{ rows: ServerRoute[]; handBack: SitePendingUpdate }> {
   await c.log.flush()
-  const failed = await c.deps.serverRoutes.fail(c.project.id, blamed)
+  const changes = c.plan.pendingChanges
+  const entry = (path: string) => own(changes?.serverBuilt, path)
+  const handled = changes ? [...blamed.routes, ...blamed.helpers].filter((path) => entry(path) !== undefined) : []
+  const restore: SiteFile[] = handled.flatMap((path) => {
+    const previousCode = entry(path)!.previousCode
+    return previousCode === null ? [] : [{ path, content: previousCode }]
+  })
+  const restored = new Set(restore.map((file) => file.path))
+  const toFail = (paths: string[]) => paths.filter((path) => handled.includes(path) && !restored.has(path))
+  const fail: SiteServerBlame = changes ? { routes: toFail(blamed.routes), helpers: toFail(blamed.helpers) } : blamed
+  if (changes && handled.length === 0) return { rows: [], handBack: (pending) => pending }
+
+  const handBack = serverHandedBack(handled)
+  const rows = changes
+    ? await c.deps.serverRoutes.fail(c.project.id, fail, { files: restore, pending: handBack })
+    : await c.deps.serverRoutes.fail(c.project.id, fail)
   const stored = new Set(c.files.map((file) => file.path))
-  const removed = [...blamed.routes, ...blamed.helpers].filter((path) => stored.has(path))
-  if (removed.length > 0) c.log.emit({ type: "site-files", put: [], removed })
-  await removeInVm(c, [...blamed.routes, ...blamed.helpers])
-  for (const row of failed) c.log.emit({ type: "server-route", route: toProjectServerRoute(row) })
-  return failed
+  const gone = [...fail.routes, ...fail.helpers]
+  const removed = gone.filter((path) => stored.has(path))
+  if (removed.length > 0 || restore.length > 0) c.log.emit({ type: "site-files", put: restore, removed })
+  await removeInVm(c, gone)
+  if (restore.length > 0) await syncQuietly(c, restore)
+  for (const row of rows) c.log.emit({ type: "server-route", route: toProjectServerRoute(row) })
+  return { rows, handBack: changes ? handBack : (pending) => pending }
 }
 
 // ---- Pages ----
@@ -1285,18 +1366,20 @@ async function finishStep(c: Step) {
   let blamedServer: SiteServerBlame = gateFailure?.blamedServer ?? { routes: [], helpers: [] }
   if (gateFailure && !gateFailure.blamedPageIds) {
     const named = filesInOutput(gateFailure.output, agentWrittenPaths(c.files, plan))
-    // In a round of changes only what it built can be to blame: a page it didn't touch passed before.
+    // In a round of changes only what it built can be to blame: a page, route or helper it didn't touch passed before.
     const builtNow = (row: SitePageRow) => !changes || own(changes.built, row.pageId) !== undefined
     blamed = c.pages
       .filter((row) => row.status === "done" && builtNow(row) && pageRelevantFiles(pageFilePath(row), c.files).some((file) => named.includes(file)))
       .map((row) => row.pageId)
-    blamedServer = siteServerBlame(named, c.files)
+    blamedServer = changes ? siteChangeServerBlame(named, c.files, new Set(Object.keys(changes.serverBuilt ?? {}))) : siteServerBlame(named, c.files)
     const anyServer = blamedServer.routes.length + blamedServer.helpers.length > 0
     await c.log.flush()
     await deps.build.update(c.log.buildId, { gateFailure: { ...gateFailure, blamedPageIds: blamed, ...(anyServer ? { blamedServer } : {}) } })
   }
   const serverBlamed = blamedServer.routes.length + blamedServer.helpers.length > 0
-  const gateFailedRoutes = serverBlamed ? await failBlamedServer(c, blamedServer) : []
+  const gateServer = serverBlamed ? await failBlamedServer(c, blamedServer) : null
+  const gateFailedRoutes = gateServer?.rows ?? []
+  if (gateServer) pending = gateServer.handBack(pending)
   // Only server code was to blame, and it's gone now: the gate runs once more, so a page error the output's length
   // cut off is still found and blamed. Its rounds go past the fixes' maximum, so no fix starts and this never repeats.
   if (serverBlamed && blamed.length === 0 && !build.vmUnavailable && build.gateRounds <= MAX_GATE_FIX_ROUNDS) {
@@ -1335,7 +1418,10 @@ async function finishStep(c: Step) {
   // A server function that couldn't be built fails the build as a page does, as on mobile, and its credits go back.
   const failedRoutes = unbuiltRoutes(c, gateFailedRoutes)
   const gateUnblamed = gateFailure !== null && blamed.length === 0 && !serverBlamed
-  if (pending) return finishChanges(c, pending, { done, notDone, failedRoutes, gateUnblamed, gateFailed: gateFailure !== null })
+  if (pending) {
+    const keptRoutes = keptServerRoutes(c, pending, gateFailedRoutes)
+    return finishChanges(c, pending, { done, notDone, failedRoutes, keptRoutes, gateUnblamed, gateFailed: gateFailure !== null })
+  }
   const status: ProjectStatus = notDone.length === 0 && failedRoutes.length === 0 && (build.gatePassed || done.length === 0) ? "ready" : "failed"
   const backend = await finishBackend(c, status === "ready")
   if (backend === "next-step") return true
@@ -1379,9 +1465,10 @@ async function finishChanges(
     done,
     notDone,
     failedRoutes,
+    keptRoutes,
     gateUnblamed,
     gateFailed,
-  }: { done: SitePageRow[]; notDone: SitePageRow[]; failedRoutes: string[]; gateUnblamed: boolean; gateFailed: boolean },
+  }: { done: SitePageRow[]; notDone: SitePageRow[]; failedRoutes: string[]; keptRoutes: string[]; gateUnblamed: boolean; gateFailed: boolean },
 ) {
   const { deps, project, build } = c
   const kept = done.filter((row) => own(pending.edits, row.pageId) !== undefined)
@@ -1391,7 +1478,13 @@ async function finishChanges(
   const leftQueue = (pending.failed ?? []).filter((label) => !failedEdits.includes(label))
   const notAddedComponents = leftQueue.filter((label) => pending.added.includes(label))
   const unchangedComponents = leftQueue.filter((label) => !pending.added.includes(label))
-  const ok = notDone.length === 0 && kept.length === 0 && failedEdits.length === 0 && unchangedComponents.length === 0 && failedRoutes.length === 0
+  const ok =
+    notDone.length === 0 &&
+    kept.length === 0 &&
+    failedEdits.length === 0 &&
+    unchangedComponents.length === 0 &&
+    failedRoutes.length === 0 &&
+    keptRoutes.length === 0
   const status: ProjectStatus = ok && (build.gatePassed || done.length === 0) ? "ready" : "failed"
   const backend = await finishBackend(c, status === "ready")
   if (backend === "next-step") return true
@@ -1407,19 +1500,21 @@ async function finishChanges(
     components: Object.fromEntries(
       Object.entries(pending.components ?? {}).map(([name, { rewrite: _rewrite, failedBuild: _failedBuild, ...entry }]) => [name, entry]),
     ),
+    // The routes that kept their old code, and those that couldn't be written, with what they were asked.
+    ...(Object.keys(pending.serverRoutes ?? {}).length > 0 ? { serverRoutes: pending.serverRoutes } : {}),
     failed: failedEdits,
     added: names(notDone),
-    updated: [...names(kept), ...failedEdits],
+    updated: [...names(kept), ...failedEdits, ...keptRoutes],
     removed: [],
   }
-  const queued = Object.keys(left.edits).length + Object.keys(left.components!).length + left.added.length > 0
-  const failedNames = new Set([...names(notDone), ...names(kept), ...failedEdits, ...leftQueue])
+  const queued = Object.keys(left.edits).length + Object.keys(left.components!).length + Object.keys(left.serverRoutes ?? {}).length + left.added.length > 0
+  const failedNames = new Set([...names(notDone), ...names(kept), ...failedEdits, ...leftQueue, ...keptRoutes, ...failedRoutes])
   const content = siteChangesSummary(
     {
       added: pending.added.filter((name) => !failedNames.has(name)),
       updated: pending.updated.filter((name) => !failedNames.has(name)),
       removed: pending.removed,
-      kept: [...names(kept), ...failedEdits, ...unchangedComponents],
+      kept: [...names(kept), ...failedEdits, ...unchangedComponents, ...keptRoutes],
       notAdded: [...names(notDone), ...notAddedComponents, ...failedRoutes],
       gateFailed: gateFailed && gateUnblamed,
       unavailable: status === "failed" && build.vmUnavailable,

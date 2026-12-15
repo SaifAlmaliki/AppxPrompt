@@ -28,7 +28,7 @@ export type SitePendingUpdate = (pending: SitePendingChanges | undefined) => Sit
  * read and locked first, so one entry changes without losing another written meanwhile. Here rather than beside
  * mergeSitePlan, so the credits ledger, which reads the pages, doesn't load the plan's rules.
  */
-async function updateSitePendingChanges(projectId: string, update: SitePendingUpdate, tx: Transaction, extra: Partial<SitePlan> = {}): Promise<SitePlan> {
+export async function updateSitePendingChanges(projectId: string, update: SitePendingUpdate, tx: Transaction, extra: Partial<SitePlan> = {}): Promise<SitePlan> {
   const [project] = await tx
     .select({ plan: projects.plan })
     .from(projects)

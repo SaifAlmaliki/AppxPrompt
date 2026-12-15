@@ -6,11 +6,21 @@ import { componentLabel, COMPONENT_NAME } from "@/lib/agent-protocol"
 import { slugify } from "@/lib/agent/changes"
 import { normalizePageAccess, ownerPageProblem } from "@/lib/agent/web/page-access"
 import { rewritePreviousCode } from "@/lib/agent/web/pages-store"
-import { mergeSitePlan, normalizeSitePlan, siteComponentProblem, type SitePlanInput, sitePlanTitle } from "@/lib/agent/web/site-plan"
+import {
+  mergeSitePlan,
+  normalizePlannedSiteRoutes,
+  normalizeSitePlan,
+  siteComponentProblem,
+  type SitePlanInput,
+  sitePlanTitle,
+  type SiteServerRouteInput,
+} from "@/lib/agent/web/site-plan"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { changedGeneratedSiteFiles } from "@/lib/generated-site/refresh"
 import { deleteSiteFiles, putSiteFiles, readSiteFiles } from "@/lib/generated-site/store"
 import { getSiteRunner, type SiteRunner } from "@/lib/site-sandbox/runner"
+import { normalizeSiteServerRoutes, siteApiRouteUrl, siteServerRoutePath } from "@/lib/site-server/paths"
+import { dropSiteServerRoutes } from "@/lib/site-server/routes-store"
 import {
   pageFilePath,
   type PlannedPage,
@@ -21,6 +31,7 @@ import {
   type SiteNavigation,
   type SitePendingChanges,
   type SitePlan,
+  type SiteServerRoute,
 } from "@/lib/site-protocol"
 
 /** What the person asked to change about a built site. Its theme and design direction change through set_theme. */
@@ -37,6 +48,11 @@ export type SiteChangeRequest = {
   removePageIds: string[]
   addComponents: { name: string; purpose: string; request: string; feature?: string }[]
   editComponents: { name: string; request: string }[]
+  /**
+   * The site's complete new list of server routes, or absent to keep them. `request` says what to change in an
+   * existing route's code; "" for a new one or one that stays as it is.
+   */
+  serverRoutes?: (SiteServerRouteInput & { request: string })[]
 }
 
 export type PageMove = { id: string; fromPath: string; toPath: string; fromFile: string; toFile: string }
@@ -48,6 +64,10 @@ export type SiteChanges = {
   removedFiles: string[]
   /** Pages whose path or kind changed, so their file moves and links to them follow. */
   moves: PageMove[]
+  /** The server routes the plan dropped, which go with their files. */
+  removedServerRoutes?: string[]
+  /** The server routes whose access or webhook changed: they lose their code and files, so they're written anew. */
+  unbuiltServerRoutes?: string[]
   /**
    * Nothing needs a build: only the site name, navigation or contact details changed, which the generated files
    * carry, so saving costs nothing. Not the same as `pendingChanges` reading as before: after a failed round, a move
@@ -117,15 +137,79 @@ function goneNote(page: PlannedPage) {
 
 const unique = (values: string[]) => [...new Set(values)]
 
+/** What a new list of server routes changes: the routes it leaves, what each queued one is asked, and what goes. */
+type SiteRouteChanges = {
+  next: SiteServerRoute[]
+  /** By path: what to change, or "" to write it from its purpose. */
+  queue: Record<string, string>
+  added: SiteServerRoute[]
+  edited: SiteServerRoute[]
+  removed: SiteServerRoute[]
+  /** Routes whose access or webhook changed, so their old code mustn't be kept or put back. */
+  unbuilt: string[]
+}
+
+const sameServices = (a: string[], b: string[]) => a.length === b.length && a.every((slug) => b.includes(slug))
+
+/** What `listed` changes about the plan's server routes, or why it can't be used. Null when it keeps them. */
+function siteRouteChanges(
+  plan: SitePlan,
+  listed: SiteChangeRequest["serverRoutes"],
+  services: readonly string[] | null,
+): SiteRouteChanges | string | null {
+  if (!listed) return null
+  const current = plan.serverRoutes ?? []
+  const routes = listed.map(({ request: _request, ...route }) => route)
+  const next = services ? normalizePlannedSiteRoutes(routes, services) : normalizeSiteServerRoutes(routes.map((route) => ({ ...route, kind: "function" })))
+  if (typeof next === "string") return next
+  const before = new Map(current.map((route) => [route.path, route]))
+  const requests = new Map(listed.map((route) => [siteServerRoutePath(route.id), route.request.trim()]))
+  const changes: SiteRouteChanges = { next, queue: {}, added: [], edited: [], removed: [], unbuilt: [] }
+  for (const route of next) {
+    const old = before.get(route.path)
+    const text = requests.get(route.path) ?? ""
+    if (!old) {
+      changes.added.push(route)
+      changes.queue[route.path] = ""
+    } else if (old.access !== route.access || (old.webhook === true) !== (route.webhook === true)) {
+      // Its access check is its code's first statement, so the old code is never kept for the new access.
+      changes.unbuilt.push(route.path)
+      changes.edited.push(route)
+      changes.queue[route.path] = text
+    } else if (text || old.purpose !== route.purpose || !sameServices(old.services, route.services)) {
+      changes.edited.push(route)
+      changes.queue[route.path] = text
+    }
+  }
+  const kept = new Set(next.map((route) => route.path))
+  changes.removed = current.filter((route) => !kept.has(route.path))
+  return changes
+}
+
+/** What a page or component calling a removed route is asked to do. */
+function goneRouteNote(route: SiteServerRoute) {
+  return `The server route ${siteApiRouteUrl(route.path)} no longer exists. Remove what calls it, and any control that only did that.`
+}
+
 /**
  * The plan after `request`, or the one sentence saying why it can't be used, ending with what to do instead.
  * `files` are the site's stored files, for the pages and components that have code. Nothing is saved yet.
  * When only the site name, navigation or contact details change, `pendingChanges` stays as it was: the header,
- * footer and layouts are generated from the plan, so no page is rebuilt and nothing is charged.
+ * footer and layouts are generated from the plan, so no page is rebuilt and nothing is charged. `services` holds the
+ * registered services' slugs, which a route may use; without it, a route's services aren't checked against them.
  */
-export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: SiteChangeRequest, maxPages: number): SiteChanges | string {
+export function planSiteChanges(
+  plan: SitePlan,
+  files: SiteFile[],
+  request: SiteChangeRequest,
+  maxPages: number,
+  options: { services?: readonly string[] } = {},
+): SiteChanges | string {
   const { addPages, editPages, removePageIds, addComponents, editComponents } = request
-  const rebuilds = [addPages, editPages, removePageIds, addComponents, editComponents].some((list) => list.length > 0)
+  const routes = siteRouteChanges(plan, request.serverRoutes, options.services ?? null)
+  if (typeof routes === "string") return routes
+  const changesRoutes = routes !== null && (Object.keys(routes.queue).length > 0 || routes.removed.length > 0)
+  const rebuilds = [addPages, editPages, removePageIds, addComponents, editComponents].some((list) => list.length > 0) || changesRoutes
   if (!rebuilds && !request.siteName?.trim() && !request.navigation && !request.contact) {
     return "The request changes nothing. Put in it what the person's latest message asks for."
   }
@@ -315,10 +399,14 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
   // Links to a removed page would lead nowhere, so the pages and components that have them change too. A path a
   // moved page takes over still leads somewhere.
   const gonePages = removed.filter((page) => !nextPaths.has(page.path))
+  // So do the pages and components that call a removed server route.
+  const goneRoutes = routes?.removed ?? []
+  const callsGone = (code: string) => goneRoutes.filter((route) => linksToPath(code, siteApiRouteUrl(route.path)))
   for (const page of kept) {
     const code = pageCode(page.id)
     if (!code) continue
     for (const gone of gonePages.filter((other) => linksToPath(code, other.path))) addNote(page.id, goneNote(gone))
+    for (const route of callsGone(code)) addNote(page.id, goneRouteNote(route))
   }
 
   const components = { ...earlierComponents }
@@ -340,7 +428,19 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
     const code = stored.get(siteComponentPath(component))
     if (!code) continue
     for (const gone of gonePages.filter((page) => linksToPath(code, page.path))) queueComponent(component.name, component.purpose, goneNote(gone))
+    for (const route of callsGone(code)) queueComponent(component.name, component.purpose, goneRouteNote(route))
   }
+
+  // Routes still waiting from an earlier change come first, so this one can build on them.
+  const goneRoutePaths = new Set(goneRoutes.map((route) => route.path))
+  const serverQueue: Record<string, string> = Object.fromEntries(
+    Object.entries(plan.pendingChanges?.serverRoutes ?? {}).filter(([path]) => !goneRoutePaths.has(path)),
+  )
+  for (const [path, text] of Object.entries(routes?.queue ?? {})) {
+    const waiting = Object.hasOwn(serverQueue, path) ? serverQueue[path] : ""
+    serverQueue[path] = waiting && text ? `${waiting}\n${text}` : waiting || text
+  }
+  const purposes = (list: SiteServerRoute[]) => list.map((route) => route.purpose)
 
   // What's still waiting from an earlier change comes first, so this one can build on it.
   const earlier = plan.pendingChanges
@@ -353,14 +453,16 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
     ? {
         edits,
         components,
+        ...(Object.keys(serverQueue).length > 0 ? { serverRoutes: serverQueue } : {}),
         ...(earlier?.failed?.length ? { failed: earlier.failed } : {}),
-        added: unique([...(earlier?.added ?? []), ...names(added), ...newNames.map(componentLabel)]),
+        added: unique([...(earlier?.added ?? []), ...names(added), ...newNames.map(componentLabel), ...purposes(routes?.added ?? [])]),
         updated: unique([
           ...(earlier?.updated ?? []),
           ...names([...edited.keys()].map((id) => nextById.get(id)!)),
           ...editComponents.map((c) => componentLabel(c.name)),
+          ...purposes(routes?.edited ?? []),
         ]),
-        removed: unique([...(earlier?.removed ?? []), ...names(removed)]),
+        removed: unique([...(earlier?.removed ?? []), ...names(removed), ...purposes(goneRoutes)]),
       }
     : earlier
 
@@ -376,11 +478,14 @@ export function planSiteChanges(plan: SitePlan, files: SiteFile[], request: Site
       navigation: checked.navigation,
       ...(checked.contact ? { contact: checked.contact } : {}),
       components: [...library, ...newComponents],
+      ...(routes ? { serverRoutes: routes.next } : {}),
       ...(pendingChanges ? { pendingChanges } : {}),
     },
     removedPageIds: removed.map((page) => page.id),
     removedFiles,
     moves,
+    ...(goneRoutes.length > 0 ? { removedServerRoutes: goneRoutes.map((route) => route.path) } : {}),
+    ...(routes?.unbuilt.length ? { unbuiltServerRoutes: routes.unbuilt } : {}),
     free: !rebuilds,
   }
 }
@@ -430,13 +535,17 @@ function savedPlanValues({ design: _design, buildSteps: _buildSteps, backend: _b
  * the plan, and rewrites each generated file whose stored content isn't what the saved plan gives. The page rows
  * are left to the build, which prepares them, with one exception: the code a page keeps to restore after a failed
  * rebuild (`previous_code`) gets the same link rewrite, so a restored page never links to a moved page's old path.
- * Its links to removed pages aren't touched; the quality gate reports them once it's restored. Then the preview's
- * VM gets the same changes, best effort: a VM that isn't running gets the stored files when it next starts.
+ * Its links to removed pages aren't touched; the quality gate reports them once it's restored. The server routes the
+ * plan dropped go with their files, and those whose access changed lose their code, in the same transaction. Then
+ * the preview's VM gets the same changes, best effort: a VM that isn't running gets the stored files when it next starts.
  */
 export async function applySiteChanges(projectId: string, changes: SiteChanges, deps: ApplySiteChangesDeps = defaultDeps()): Promise<SavedSiteChanges> {
   const { plan, removedFiles, moves } = changes
   const links = siteLinkMoves(plan.pages, moves)
+  const droppedRoutes = { removed: changes.removedServerRoutes ?? [], unbuilt: changes.unbuiltServerRoutes ?? [] }
+  const routeFiles = [...droppedRoutes.removed, ...droppedRoutes.unbuilt]
   const saved = await deps.transaction(async (tx) => {
+    if (routeFiles.length > 0) await dropSiteServerRoutes(projectId, droppedRoutes, tx)
     const codePaths = unique([
       ...removedFiles,
       ...moves.flatMap((move) => [move.fromFile, move.toFile]),
@@ -469,7 +578,7 @@ export async function applySiteChanges(projectId: string, changes: SiteChanges, 
   // Every file the store no longer has, a stale one at a move's target among them, and the removed and moved
   // pages' files even when the store had none, in case the VM does.
   const written = new Set(saved.put.map((file) => file.path))
-  const gone = unique([...removedFiles, ...moves.map((move) => move.fromFile), ...saved.removed]).filter((path) => !written.has(path))
+  const gone = unique([...removedFiles, ...moves.map((move) => move.fromFile), ...saved.removed, ...routeFiles]).filter((path) => !written.has(path))
   if (gone.length > 0) {
     await deps.runner.remove(projectId, gone).catch((cause) => {
       console.error(`Removing a website's files from its preview failed (${cause instanceof Error ? cause.name : "Error"}).`)

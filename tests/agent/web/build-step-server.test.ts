@@ -5,14 +5,14 @@ import type { AgentEvent } from "@/lib/agent-protocol"
 import type { BuildLog } from "@/lib/agent/builds"
 import type { SiteBuildRow } from "@/lib/agent/web/build-state"
 import { createSiteBuildStep, GATE_RERUN_ROUNDS, nextSiteStep, type SiteBuildDeps, type SiteStep } from "@/lib/agent/web/build-step"
-import type { SitePageRow } from "@/lib/agent/web/pages-store"
+import type { SitePageRow, SitePendingUpdate } from "@/lib/agent/web/pages-store"
 import type { SiteServerRouteContext } from "@/lib/agent/web/server-builder"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { buildCostParts } from "@/lib/plans"
 import { SELF_TEST_BUDGET_MS } from "@/lib/server-routes/self-test"
 import type { ServiceDefinition, ServiceSummary } from "@/lib/services/protocol"
 import type { SiteServerBlame } from "@/lib/site-server/routes-store"
-import { pageFilePath, siteComponentPath, type SitePlan, type SiteServerRoute } from "@/lib/site-protocol"
+import { pageFilePath, siteComponentPath, type SitePendingChanges, type SitePlan, type SiteServerRoute } from "@/lib/site-protocol"
 
 import { rowsFrom, sitePlanFixture } from "./fixtures"
 
@@ -95,6 +95,18 @@ function harness(start: { plan?: SitePlan; pages?: SitePageRow[]; files?: SiteFi
     return { ...state.routes[index] }
   }
   const listFiles = () => [...state.files].map(([path, content]) => ({ path, content })).sort((a, b) => (a.path < b.path ? -1 : 1))
+  const applyPending = (update?: SitePendingUpdate) => {
+    if (!update) return
+    const { pendingChanges, ...rest } = state.plan
+    const next = update(pendingChanges)
+    state.plan = { ...rest, ...(next ? { pendingChanges: next } : {}) }
+  }
+  const unqueue = (path: string) => {
+    const pending = state.plan.pendingChanges
+    if (!pending?.serverRoutes) return
+    const { [path]: _gone, ...serverRoutes } = pending.serverRoutes
+    state.plan = { ...state.plan, pendingChanges: { ...pending, serverRoutes } }
+  }
   const setPage = (pageId: string, changes: Partial<SitePageRow>) => {
     const index = state.pages.findIndex((row) => row.pageId === pageId)
     state.pages[index] = { ...state.pages[index], ...changes }
@@ -121,20 +133,33 @@ function harness(start: { plan?: SitePlan; pages?: SitePageRow[]; files?: SiteFi
     serverRoutes: {
       list: vi.fn(async () => state.routes.map((row) => ({ ...row }))),
       setStatus: vi.fn(async (_p: string, path: string, status: ServerRoute["status"]) => setRoute(path, { status })),
-      finish: vi.fn(async (_p: string, path: string, code: string, selfTest: { status: string; detail: string | null } | null) => {
+      finish: vi.fn(async (_p: string, path: string, code: string, selfTest: { status: string; detail: string | null } | null, pending?: SitePendingUpdate) => {
         state.files.set(path, code)
+        // As finishServerRoute: the route's queued change leaves the plan, then the round's note is made.
+        unqueue(path)
+        applyPending(pending)
         return setRoute(path, { status: "done", code, selfTest: selfTest?.status ?? null, selfTestDetail: selfTest?.detail ?? null })
       }),
-      saveHelper: vi.fn(async (_p: string, path: string, purpose: string, code: string) => {
+      saveHelper: vi.fn(async (_p: string, path: string, purpose: string, code: string, pending?: SitePendingUpdate) => {
         state.files.set(path, code)
+        applyPending(pending)
         const row = routeRow(path, { kind: "helper", purpose, code, status: "done" })
-        state.routes.push(row)
+        state.routes = [...state.routes.filter((other) => other.path !== path), row]
         return row
       }),
-      fail: vi.fn(async (_p: string, blamed: SiteServerBlame) => {
+      fail: vi.fn(async (_p: string, blamed: SiteServerBlame, restore?: { files: SiteFile[]; pending?: SitePendingUpdate }) => {
         for (const path of [...blamed.routes, ...blamed.helpers]) state.files.delete(path)
         state.routes = state.routes.filter((row) => !blamed.helpers.includes(row.path))
-        return blamed.routes.filter((path) => state.routes.some((row) => row.path === path)).map((path) => setRoute(path, { status: "failed", code: null }))
+        const rows = blamed.routes.filter((path) => state.routes.some((row) => row.path === path)).map((path) => setRoute(path, { status: "failed", code: null }))
+        for (const file of restore?.files ?? []) {
+          state.files.set(file.path, file.content)
+          if (file.path.startsWith("app/api/")) {
+            unqueue(file.path)
+            rows.push(setRoute(file.path, { status: "done", code: file.content, selfTest: null }))
+          } else setRoute(file.path, { code: file.content })
+        }
+        applyPending(restore?.pending)
+        return rows
       }),
     },
     buildServerRoute: vi.fn(
@@ -462,6 +487,169 @@ describe("a quality gate that fails on server code", () => {
     expect(await h.step()).toBe(false)
     expect(h.state.pages.find((row) => row.pageId === "home")?.status).toBe("failed")
     expect(h.deps.serverRoutes.fail).toHaveBeenCalledWith("p1", { routes: [QUOTE.path], helpers: [] })
+  })
+})
+
+describe("a round of changes to server routes", () => {
+  const OLD_BOOK = `// testBody: {}\nimport { openTimes } from "@/server/availability"\nexport const POST = 1 // the old booking\n`
+  const OLD_HELPER = "export function openTimes(): string[] { return [] }\n"
+  const NEW_BOOK = `// testBody: {}\nimport { openTimes } from "@/server/availability"\nexport const POST = 2 // the new booking\n`
+  const NEW_HELPER = "export function openTimes(day: string): string[] { return [day] }\n"
+  const REQUEST = "re-check the slot"
+
+  /** A built site whose round of changes edits book's route; quote's route is older than the round and untouched. */
+  function round(extra: Partial<SitePendingChanges> = {}, routeStatus: ServerRoute["status"] = "pending") {
+    const base = planWithRoutes()
+    const plan: SitePlan = {
+      ...base,
+      pendingChanges: { edits: {}, components: {}, serverRoutes: { [BOOK.path]: REQUEST }, added: [], updated: [BOOK.purpose], removed: [], ...extra },
+    }
+    const pages = rowsFrom(plan).map((row) => ({ ...row, status: "done" as const, stage: "done" as const }))
+    const files = [
+      ...plan.pages.map((page) => ({ path: pageFilePath(page), content: pageCode })),
+      { path: BOOK.path, content: OLD_BOOK },
+      { path: QUOTE.path, content: `import { openTimes } from "@/server/availability"\n${routeCode("quote")}` },
+      { path: HELPER, content: OLD_HELPER },
+    ]
+    const routes = [
+      // prepareSiteServerRoutes has set book's route waiting again, with its code.
+      routeRow(BOOK.path, { status: routeStatus, code: OLD_BOOK, purpose: BOOK.purpose }),
+      routeRow(QUOTE.path, { status: "done", code: routeCode("quote"), purpose: QUOTE.purpose }),
+      routeRow(HELPER, { kind: "helper", status: "done", code: OLD_HELPER, purpose: "Open times" }),
+    ]
+    return { plan, pages, files, routes }
+  }
+
+  it("changes an edited route from its code, and notes the code it replaced", async () => {
+    const h = harness(round())
+    await h.step()
+    const ctx = (h.deps.buildServerRoute.mock.calls[0] as unknown[])[0] as SiteServerRouteContext
+    expect(ctx.current).toBe(OLD_BOOK)
+    expect(ctx.request).toBe(REQUEST)
+    expect(h.state.files.get(BOOK.path)).toBe(routeCode("book"))
+    expect(h.state.plan.pendingChanges?.serverRoutes).toEqual({})
+    expect(h.state.plan.pendingChanges?.serverBuilt).toEqual({ [BOOK.path]: { request: REQUEST, previousCode: OLD_BOOK } })
+  })
+
+  it("a change round where a route edit fails its self-test keeps the old code", async () => {
+    const h = harness(round())
+    h.deps.buildServerRoute.mockResolvedValueOnce({ code: NEW_BOOK, selfTest: { status: "failed", detail: "It answered 500." } } as never)
+    h.deps.refund.mockResolvedValue(5)
+
+    expect(await h.step()).toBe(true)
+    expect(h.deps.serverRoutes.finish).not.toHaveBeenCalled()
+    // Still done with its old code, in the store, the row and the VM; not deleted.
+    expect(h.state.routes[0]).toMatchObject({ path: BOOK.path, status: "done", code: OLD_BOOK })
+    expect(h.state.files.get(BOOK.path)).toBe(OLD_BOOK)
+    expect(h.deps.runner.sync).toHaveBeenLastCalledWith("p1", [{ path: BOOK.path, content: OLD_BOOK }])
+    expect(h.deps.runner.exec).not.toHaveBeenCalledWith("p1", "rm", ["-f", BOOK.path], expect.any(Number))
+    expect(h.ofType("server-route").at(-1)?.route).toMatchObject({ path: BOOK.path, status: "done" })
+    // Its change stays queued, so a retry makes it again.
+    expect(h.state.plan.pendingChanges?.serverRoutes).toEqual({ [BOOK.path]: REQUEST })
+
+    await h.runAll()
+    expect(h.state.status).toBe("failed")
+    expect(h.deps.refund).toHaveBeenCalledWith("b1")
+    const [, content, , left] = h.deps.saveMessage.mock.calls.at(-1) as unknown as [string, string, boolean, SitePendingChanges]
+    expect(content).toContain(BOOK.purpose)
+    expect(left.serverRoutes).toEqual({ [BOOK.path]: REQUEST })
+  })
+
+  it("keeps the old code when the edit can't be written, and fails a new route that can't", async () => {
+    const h = harness(round({ serverRoutes: { [BOOK.path]: REQUEST, [QUOTE.path]: "" } }))
+    h.state.routes[1] = routeRow(QUOTE.path, { status: "pending", purpose: QUOTE.purpose })
+    h.state.files.delete(QUOTE.path)
+    h.deps.buildServerRoute.mockResolvedValueOnce({ problems: ["it reads process"] } as never)
+    h.deps.buildServerRoute.mockRejectedValueOnce(new Error("the model is down"))
+    await h.step()
+    await h.step()
+    expect(h.state.routes[0]).toMatchObject({ status: "done", code: OLD_BOOK })
+    expect(h.state.routes[1]).toMatchObject({ status: "failed", code: null })
+    expect(h.deps.runner.exec).toHaveBeenCalledWith("p1", "rm", ["-f", QUOTE.path], expect.any(Number))
+  })
+
+  it("a gate failure in an edited route restores it", async () => {
+    const start = round({ serverRoutes: {}, serverBuilt: { [BOOK.path]: { request: REQUEST, previousCode: OLD_BOOK } } }, "done")
+    const files = start.files.map((file) => (file.path === BOOK.path ? { ...file, content: NEW_BOOK } : file))
+    const routes = start.routes.map((row) => (row.path === BOOK.path ? { ...row, code: NEW_BOOK } : row))
+    const output = `${BOOK.path}(3,14): error TS2322: Type 'number' is not assignable to type 'string'.`
+    const h = harness({ ...start, files, routes, build: { gateFailure: { step: "types", output }, gateRounds: 2 } })
+
+    expect(await h.step()).toBe(true)
+    expect(h.deps.serverRoutes.fail).toHaveBeenCalledWith(
+      "p1",
+      { routes: [], helpers: [] },
+      { files: [{ path: BOOK.path, content: OLD_BOOK }], pending: expect.any(Function) },
+    )
+    expect(h.state.files.get(BOOK.path)).toBe(OLD_BOOK)
+    expect(h.state.routes[0]).toMatchObject({ status: "done", code: OLD_BOOK })
+    expect(h.deps.runner.sync).toHaveBeenCalledWith("p1", [{ path: BOOK.path, content: OLD_BOOK }])
+    expect(h.ofType("site-files")).toContainEqual({ type: "site-files", put: [{ path: BOOK.path, content: OLD_BOOK }], removed: [] })
+    // Handed back: its change is queued again and the round no longer counts it as built.
+    expect(h.state.plan.pendingChanges?.serverRoutes).toEqual({ [BOOK.path]: REQUEST })
+    expect(h.state.plan.pendingChanges?.serverBuilt).toEqual({})
+
+    // The gate runs once more and passes; the round fails with the route on its old code, refunded only in part.
+    await h.runAll()
+    expect(h.state.status).toBe("failed")
+    expect(h.deps.serverRoutes.fail).toHaveBeenCalledTimes(1)
+    expect(h.deps.refund).not.toHaveBeenCalledWith("b1", { all: true })
+    expect(h.state.routes[0]).toMatchObject({ status: "done", code: OLD_BOOK })
+  })
+
+  it("an untouched earlier route is never blamed", async () => {
+    const start = round({ serverRoutes: {}, serverBuilt: { [BOOK.path]: { request: REQUEST, previousCode: OLD_BOOK } } }, "done")
+    const output = `${QUOTE.path}(2,1): error TS2304: Cannot find name 'x'.`
+    const h = harness({ ...start, build: { gateFailure: { step: "types", output }, gateRounds: GATE_RERUN_ROUNDS } })
+    await h.runAll()
+    expect(h.deps.serverRoutes.fail).not.toHaveBeenCalled()
+    expect(h.state.routes[1]).toMatchObject({ path: QUOTE.path, status: "done", code: routeCode("quote") })
+    expect(h.state.files.has(QUOTE.path)).toBe(true)
+    expect(h.deps.runner.exec).not.toHaveBeenCalledWith("p1", "rm", expect.arrayContaining([QUOTE.path]), expect.any(Number))
+  })
+
+  it("restores a blamed shared helper's previous code, with the round's routes that import it, and not an older one", async () => {
+    const start = round(
+      {
+        serverRoutes: {},
+        serverBuilt: {
+          [HELPER]: { request: "", previousCode: OLD_HELPER },
+          [BOOK.path]: { request: REQUEST, previousCode: OLD_BOOK },
+        },
+      },
+      "done",
+    )
+    const files = start.files.map((file) => (file.path === HELPER ? { ...file, content: NEW_HELPER } : file.path === BOOK.path ? { ...file, content: NEW_BOOK } : file))
+    // Quote's route is older than the round; the helper changed under it.
+    const output = `${QUOTE.path}(1,10): error TS2554: Expected 1 arguments, but got 0.`
+    const h = harness({ ...start, files, build: { gateFailure: { step: "types", output }, gateRounds: 2 } })
+
+    await h.step()
+    expect(h.deps.serverRoutes.fail).toHaveBeenCalledWith(
+      "p1",
+      { routes: [], helpers: [] },
+      {
+        files: [
+          { path: BOOK.path, content: OLD_BOOK },
+          { path: HELPER, content: OLD_HELPER },
+        ],
+        pending: expect.any(Function),
+      },
+    )
+    expect(h.state.files.get(HELPER)).toBe(OLD_HELPER)
+    expect(h.state.files.get(BOOK.path)).toBe(OLD_BOOK)
+    expect(h.state.files.has(QUOTE.path)).toBe(true)
+    expect(h.state.plan.pendingChanges?.serverRoutes).toEqual({ [BOOK.path]: REQUEST })
+  })
+
+  it("fails a route the round made when the gate blames it, as in a first build", async () => {
+    const start = round({ serverRoutes: {}, serverBuilt: { [BOOK.path]: { request: "", previousCode: null } } }, "done")
+    const output = `${BOOK.path}(3,1): error TS2304`
+    const h = harness({ ...start, build: { gateFailure: { step: "types", output }, gateRounds: 2 } })
+    await h.step()
+    expect(h.deps.serverRoutes.fail).toHaveBeenCalledWith("p1", { routes: [BOOK.path], helpers: [] }, { files: [], pending: expect.any(Function) })
+    expect(h.state.routes[0]).toMatchObject({ status: "failed", code: null })
+    expect(h.state.files.has(BOOK.path)).toBe(false)
   })
 })
 

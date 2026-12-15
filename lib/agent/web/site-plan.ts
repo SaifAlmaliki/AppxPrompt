@@ -5,8 +5,8 @@ import { and, eq, sql } from "drizzle-orm"
 import { z } from "zod"
 
 import { db, projects } from "@/db"
-import { COMPONENT_NAME, type DataCollection } from "@/lib/agent-protocol"
-import { slugify } from "@/lib/agent/changes"
+import { BACKEND_SERVICE, COMPONENT_NAME, type DataCollection } from "@/lib/agent-protocol"
+import { MAX_SERVER_ROUTES, slugify } from "@/lib/agent/changes"
 import { isAdminPath, normalizePageAccess, ownerPageProblem } from "@/lib/agent/web/page-access"
 import { DIRECTION_IDS, DIRECTION_SHELL, normalizeSiteDesign } from "@/lib/generated-site/directions"
 import { isSafeSitePath } from "@/lib/generated-site/files"
@@ -16,6 +16,7 @@ import { GENERATED_SITE_PATHS } from "@/lib/generated-site/site-files"
 import { FOOTER_VARIANTS, HEADER_NAV_LIMITS, HEADER_VARIANTS, type HeaderVariant } from "@/lib/generated-site/generate/shell"
 import { SECTION_LIBRARY, SITE_TEMPLATE_EXPORTS, UI_KIT } from "@/lib/generated-site/sections"
 import { isWebPlatform, MAX_PROJECT_NAME_LENGTH } from "@/lib/projects"
+import { normalizeSiteServerRoutes } from "@/lib/site-server/paths"
 import {
   isReservedPageSegment,
   isSitePlan,
@@ -29,6 +30,7 @@ import {
   type SiteNavLink,
   type SiteNavigation,
   type SitePlan,
+  type SiteServerRoute,
 } from "@/lib/site-protocol"
 
 /**
@@ -137,6 +139,42 @@ export const sitePlanSchema = z.object({
 })
 
 export type SitePlanInput = z.infer<typeof sitePlanSchema>
+
+/** A server function as the planner plans it, with the integrations on. Its file follows from its id. */
+export const siteServerRouteSchema = z.object({
+  id: z.string().describe("Short kebab-case id, e.g. 'book-slot'. The route answers on /api/<id>. Never 'appx' or starting 'appx-'."),
+  purpose: z.string().describe("One plain sentence on what it does and what it returns"),
+  services: z.array(z.string()).describe("Slugs of the registered services it uses, plus 'backend' if it reads or saves the site's data"),
+  access: z.enum(PAGE_ACCESS).describe("Who can call it: public (anyone), signed-in (a signed-in visitor) or owner (the owner, for admin pages). It answers POST only."),
+  webhook: z.boolean().describe("True only for a payment provider's webhook, such as Stripe's events, which must be public. False for every other route."),
+})
+
+export type SiteServerRouteInput = z.infer<typeof siteServerRouteSchema>
+
+/** The plan schema with the site's server functions, which propose_plan takes with the integrations on. */
+export const siteServerPlanSchema = sitePlanSchema.extend({
+  serverRoutes: z
+    .array(siteServerRouteSchema)
+    .describe("Server functions the pages call. Empty unless a feature holds a key, sees other people's records, takes payment or accepts a public form."),
+})
+
+const MAX_ROUTE_PURPOSE = 300
+
+/**
+ * The planned server functions as they'll be saved, or the first reason they can't be. `services` holds the slugs of
+ * the registered services, which a route may use beside the site's own data.
+ */
+export function normalizePlannedSiteRoutes(input: SiteServerRouteInput[], services: readonly string[]): SiteServerRoute[] | string {
+  if (input.length > MAX_SERVER_ROUTES) return `A site has at most ${MAX_SERVER_ROUTES} server functions.`
+  const routes = normalizeSiteServerRoutes(input.map((route) => ({ ...route, kind: "function" })))
+  if (typeof routes === "string") return routes
+  for (const route of routes) {
+    if (route.purpose.length > MAX_ROUTE_PURPOSE) return `The purpose of ${route.id} must be at most ${MAX_ROUTE_PURPOSE} characters.`
+    const unknown = route.services.find((slug) => slug !== BACKEND_SERVICE && !services.includes(slug))
+    if (unknown) return `Register ${unknown} with register_service before planning a server function that uses it.`
+  }
+  return routes
+}
 
 type InputPage = SitePlanInput["pages"][number]
 

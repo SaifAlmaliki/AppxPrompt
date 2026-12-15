@@ -3,7 +3,7 @@
 import { z } from "zod"
 
 import type { SiteChangeRequest } from "@/lib/agent/web/changes"
-import { sitePlanSchema } from "@/lib/agent/web/site-plan"
+import { sitePlanSchema, siteServerRouteSchema } from "@/lib/agent/web/site-plan"
 import type { SiteContact, SiteNavigation } from "@/lib/site-protocol"
 
 const pageSchema = sitePlanSchema.shape.pages.element
@@ -60,6 +60,24 @@ export const siteChangesSchema = z.object({
 
 export type SiteChangesInput = z.infer<typeof siteChangesSchema>
 
+/** update_app's parameters with the integrations on: the site's server functions too. */
+export const siteServerChangesSchema = siteChangesSchema.extend({
+  serverRoutes: z
+    .array(
+      siteServerRouteSchema.extend({
+        request: z
+          .string()
+          .describe("Exactly what to change in this existing function's code, with every detail the person gave. Empty for a new function or one that stays as it is."),
+      }),
+    )
+    .nullable()
+    .describe(
+      "The site's complete new list of server functions, or null to keep them. Keep each one's id; one left out is removed, and the pages calling it are rewritten without the call.",
+    ),
+})
+
+export type SiteServerChangesInput = z.infer<typeof siteServerChangesSchema>
+
 function contactOf(input: NonNullable<SiteChangesInput["contact"]>): SiteContact {
   const contact: SiteContact = {}
   if (input.address !== null) contact.address = input.address
@@ -75,8 +93,9 @@ function navigationOf(input: NonNullable<SiteChangesInput["navigation"]>): SiteN
 }
 
 /** The tool's input as a change request: null fields become absent ones. */
-export function siteChangeRequestOf(input: SiteChangesInput): SiteChangeRequest {
+export function siteChangeRequestOf(input: SiteChangesInput & { serverRoutes?: SiteServerChangesInput["serverRoutes"] }): SiteChangeRequest {
   return {
+    ...(input.serverRoutes ? { serverRoutes: input.serverRoutes } : {}),
     siteName: input.siteName,
     navigation: input.navigation && navigationOf(input.navigation),
     contact: input.contact && contactOf(input.contact),

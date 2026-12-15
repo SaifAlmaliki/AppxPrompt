@@ -26,6 +26,12 @@ vi.mock("@/lib/agent/web/pages-store", async (importOriginal) => {
 })
 
 vi.mock("@/db", async () => ({ ...(await vi.importActual<object>("@/db/schema")), db: {} }))
+vi.mock("@/lib/site-server/routes-store", () => ({
+  dropSiteServerRoutes: vi.fn(async (_projectId: string, routes: { removed: string[]; unbuilt: string[] }, tx?: unknown) => {
+    if (!tx || tx !== state.tx) state.outside.push("dropSiteServerRoutes")
+    for (const path of [...routes.removed, ...routes.unbuilt]) state.files.delete(path)
+  }),
+}))
 vi.mock("@/lib/generated-site/store", async () => {
   const { isStamped } = await vi.importActual<typeof import("@/lib/generated-site/stamp-marks")>("@/lib/generated-site/stamp-marks")
   const inTx = (name: string, tx: unknown) => {
@@ -65,6 +71,7 @@ import type { SiteFile } from "@/lib/generated-site/files"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { isStamped } from "@/lib/generated-site/stamp-marks"
 import { pageFilePath, type PlannedPage } from "@/lib/site-protocol"
+import { dropSiteServerRoutes } from "@/lib/site-server/routes-store"
 
 const P = "11111111-1111-4111-8111-111111111111"
 
@@ -140,11 +147,37 @@ beforeEach(() => {
   state.plan = structuredClone(plan)
   state.outside = []
   state.previousCode = new Map()
+  vi.mocked(dropSiteServerRoutes).mockClear()
   runner = { sync: vi.fn<SiteRunner["sync"]>(async () => true), remove: vi.fn<SiteRunner["remove"]>(async () => true) }
 })
 afterEach(() => vi.restoreAllMocks())
 
 describe("applySiteChanges", () => {
+  it("drops the routes the plan dropped and unbuilds those whose access changed, in its transaction, and in the VM", async () => {
+    const book = { id: "book", path: "app/api/book/route.ts", purpose: "Books", services: ["backend"], access: "public" as const, kind: "function" as const }
+    const slots = { ...book, id: "slots", path: "app/api/slots/route.ts", purpose: "Taken times" }
+    const withRoutes: SitePlan = { ...plan, serverRoutes: [book, slots] }
+    state.files.set(book.path, "route").set(slots.path, "route")
+    const listed = [{ id: "book", purpose: "Books", services: ["backend"], access: "owner" as const, webhook: false, request: "" }]
+    const changes = planSiteChanges(withRoutes, pageFiles(), req({ serverRoutes: listed }), 5) as SiteChanges
+    expect(changes.removedServerRoutes).toEqual([slots.path])
+    expect(changes.unbuiltServerRoutes).toEqual([book.path])
+
+    const saved = await applySiteChanges(P, changes, deps())
+    expect(dropSiteServerRoutes).toHaveBeenCalledWith(P, { removed: [slots.path], unbuilt: [book.path] }, expect.anything())
+    expect(state.files.has(book.path)).toBe(false)
+    expect(state.files.has(slots.path)).toBe(false)
+    expect(runner.remove).toHaveBeenCalledWith(P, expect.arrayContaining([slots.path, book.path]))
+    expect(saved.removed).toEqual(expect.arrayContaining([slots.path, book.path]))
+    expect(saved.plan.serverRoutes.map((route) => [route.id, route.access])).toEqual([["book", "owner"]])
+    expect(state.outside).toEqual([])
+  })
+
+  it("leaves the server routes alone when the plan keeps them", async () => {
+    await applySiteChanges(P, planned({ siteName: "Leith Physio" }), deps())
+    expect(dropSiteServerRoutes).not.toHaveBeenCalled()
+  })
+
   it("moves a page's file, rewrites links to it everywhere and removes the old file from the VM", async () => {
     const moved = planned({ editPages: [{ ...services, path: "/treatments", name: "Treatments", request: "" }] })
     const saved = await applySiteChanges(P, moved, deps())

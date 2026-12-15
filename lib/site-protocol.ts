@@ -73,6 +73,9 @@ export type SiteComponentRewrite = { previousCode: string; checked: string[]; fi
  */
 export type SitePendingComponent = { purpose: string; request: string; rewrite?: SiteComponentRewrite; failedBuild?: string; previousCode?: string }
 
+/** A server route or helper a round of changes saved: the request it was given, and its code before the round. */
+export type SiteServerBuilt = { request: string; previousCode: string | null }
+
 /** A round of chat changes to a built site, until it's done. */
 export type SitePendingChanges = {
   /** What to change about each page that has code, by page id. */
@@ -86,6 +89,14 @@ export type SitePendingChanges = {
    * round ends: a page the quality gate then blames gets its old code back and its edit again.
    */
   built?: Record<string, string>
+  /** The server routes to write or change, by path: what to change, or "" to write one from its purpose. */
+  serverRoutes?: Record<string, string>
+  /**
+   * The server routes and helpers this round's build saved, by path, with the request each was given and the code it
+   * had before (null when the round made it), until the round ends: one the quality gate then blames gets that code
+   * back, or goes when it had none.
+   */
+  serverBuilt?: Record<string, SiteServerBuilt>
   added: string[]
   updated: string[]
   removed: string[]

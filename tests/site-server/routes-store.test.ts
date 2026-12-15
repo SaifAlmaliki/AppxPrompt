@@ -15,17 +15,30 @@ vi.mock("@/lib/server-routes/store", () => ({
   prepareServerRoutes: vi.fn(async () => [{ path: "app/api/book/route.ts" }]),
   unbuildServerRoutes: vi.fn(async (_tx: unknown, _p: string, paths: string[]) => paths.map((path) => ({ path, status: "failed" }))),
   removeServerRoutes: vi.fn(async () => {}),
+  requeueServerRoutes: vi.fn(async () => {}),
 }))
+vi.mock("@/lib/agent/web/pages-store", () => ({ updateSitePendingChanges: vi.fn(async () => ({})) }))
 
 import { db } from "@/db"
+import { updateSitePendingChanges } from "@/lib/agent/web/pages-store"
 import { deleteSiteFiles, putSiteFiles } from "@/lib/generated-site/store"
-import { finishServerRoute, listServerRoutes, prepareServerRoutes, removeServerRoutes, saveServerHelper, unbuildServerRoutes } from "@/lib/server-routes/store"
 import {
+  finishServerRoute,
+  listServerRoutes,
+  prepareServerRoutes,
+  removeServerRoutes,
+  requeueServerRoutes,
+  saveServerHelper,
+  unbuildServerRoutes,
+} from "@/lib/server-routes/store"
+import {
+  dropSiteServerRoutes,
   failSiteServerFiles,
   finishSiteServerRoute,
   isAgentServerFile,
   prepareSiteServerRoutes,
   saveSiteServerHelper,
+  siteChangeServerBlame,
   siteServerBlame,
 } from "@/lib/site-server/routes-store"
 
@@ -65,6 +78,51 @@ describe("the website's route saves", () => {
     expect(deleteSiteFiles).toHaveBeenCalledWith("p1", ["app/api/book/route.ts", "server/a.test.ts", "server/a.ts"], TX)
     expect(rows).toEqual([{ path: "app/api/book/route.ts", status: "failed" }])
   })
+
+  it("puts back the code a round's blamed route and helper had, with the round's change, in the same transaction", async () => {
+    const pending = vi.fn()
+    const files = [
+      { path: "app/api/book/route.ts", content: "old route" },
+      { path: "server/availability.ts", content: "old helper" },
+    ]
+    const rows = await failSiteServerFiles("p1", { routes: [], helpers: [] }, { files, pending })
+    expect(db.transaction).toHaveBeenCalledTimes(1)
+    expect(putSiteFiles).toHaveBeenCalledWith("p1", files, TX)
+    expect(finishServerRoute).toHaveBeenCalledWith("p1", "app/api/book/route.ts", "old route", null, TX)
+    expect(saveServerHelper).toHaveBeenCalledWith("p1", "server/availability.ts", "", "old helper", TX)
+    expect(updateSitePendingChanges).toHaveBeenCalledWith("p1", pending, TX)
+    // The pending update runs last, after finishServerRoute took the route's change out of the queue.
+    expect(vi.mocked(finishServerRoute).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(updateSitePendingChanges).mock.invocationCallOrder[0])
+    expect(rows).toEqual([{ path: "app/api/book/route.ts", status: "done" }])
+  })
+
+  it("notes a round's save in the transaction of the save, after the route's change left the queue", async () => {
+    const pending = vi.fn()
+    await finishSiteServerRoute("p1", "app/api/book/route.ts", "code", null, pending)
+    expect(updateSitePendingChanges).toHaveBeenCalledWith("p1", pending, TX)
+    expect(vi.mocked(finishServerRoute).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(updateSitePendingChanges).mock.invocationCallOrder[0])
+    await saveSiteServerHelper("p1", "server/availability.ts", "Open times", "code", pending)
+    expect(updateSitePendingChanges).toHaveBeenCalledTimes(2)
+    expect(db.transaction).toHaveBeenCalledTimes(2)
+  })
+
+  it("sets a built route with a queued change waiting again, keeping its code", async () => {
+    const plan = {
+      serverRoutes: [{ path: "app/api/book/route.ts", kind: "function" as const, purpose: "Books" }],
+      pendingChanges: { edits: {}, serverRoutes: { "app/api/book/route.ts": "re-check the slot", "app/api/gone/route.ts": "" }, added: [], updated: [], removed: [] },
+    }
+    await prepareSiteServerRoutes("p1", plan as never)
+    expect(requeueServerRoutes).toHaveBeenCalledWith(TX, "p1", ["app/api/book/route.ts"])
+    expect(listServerRoutes).toHaveBeenCalledTimes(2)
+  })
+
+  it("drops the routes a change removed and unbuilds those whose access changed, with their files, in the given transaction", async () => {
+    await dropSiteServerRoutes("p1", { removed: ["app/api/old/route.ts"], unbuilt: ["app/api/book/route.ts"] }, TX as never)
+    expect(db.transaction).not.toHaveBeenCalled()
+    expect(removeServerRoutes).toHaveBeenCalledWith(TX, "p1", ["app/api/old/route.ts"])
+    expect(unbuildServerRoutes).toHaveBeenCalledWith(TX, "p1", ["app/api/book/route.ts"])
+    expect(deleteSiteFiles).toHaveBeenCalledWith("p1", ["app/api/old/route.ts", "app/api/book/route.ts"], TX)
+  })
 })
 
 describe("siteServerBlame", () => {
@@ -89,6 +147,26 @@ describe("siteServerBlame", () => {
       routes: ["app/api/book/route.ts"],
       helpers: ["server/availability.ts", "server/slots.test.ts", "server/slots.ts"],
     })
+  })
+
+  it("in a round of changes, blames only what the round saved", () => {
+    // The round changed availability.ts and book's route; quote's route and pricing.ts passed before it.
+    const touched = new Set(["server/availability.ts", "app/api/book/route.ts"])
+    expect(siteChangeServerBlame(["app/api/quote/route.ts"], files, touched)).toEqual({ routes: [], helpers: [] })
+    // slots.ts and its test are older than the round, so nothing the round saved made that test fail.
+    expect(siteChangeServerBlame(["server/slots.test.ts"], files, touched)).toEqual({ routes: [], helpers: [] })
+    expect(siteChangeServerBlame(["app/api/book/route.ts"], files, touched)).toEqual({ routes: ["app/api/book/route.ts"], helpers: [] })
+    // The round's helper, with the round's route that imports it.
+    expect(siteChangeServerBlame(["server/availability.ts"], files, touched)).toEqual({ routes: ["app/api/book/route.ts"], helpers: ["server/availability.ts"] })
+  })
+
+  it("blames the round's helper an untouched file imports, and the round's routes importing it", () => {
+    const touched = new Set(["server/pricing.ts", "server/pricing.test.ts"])
+    const withTest = [...files, { path: "server/pricing.test.ts", content: "" }]
+    // quote's route didn't change, but pricing.ts did under it.
+    expect(siteChangeServerBlame(["app/api/quote/route.ts"], withTest, touched)).toEqual({ routes: [], helpers: ["server/pricing.test.ts", "server/pricing.ts"] })
+    // A test the round wrote that fails by itself blames only the test.
+    expect(siteChangeServerBlame(["server/slots.test.ts"], files, new Set(["server/slots.test.ts"]))).toEqual({ routes: [], helpers: ["server/slots.test.ts"] })
   })
 
   it("blames nothing for pages, components or generated server files", () => {

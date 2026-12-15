@@ -132,6 +132,15 @@ export function unbuildServerRoutes(tx: Transaction, projectId: string, paths: s
     .returning()
 }
 
+/** Sets routes waiting again with the code they have, so the build rewrites them from it. A website's queued edits do this. */
+export async function requeueServerRoutes(tx: Transaction, projectId: string, paths: string[]): Promise<void> {
+  if (paths.length === 0) return
+  await tx
+    .update(serverRoutes)
+    .set({ status: "pending" })
+    .where(and(eq(serverRoutes.projectId, projectId), inArray(serverRoutes.path, paths), inArray(serverRoutes.kind, ["function", "agent"])))
+}
+
 export async function removeServerRoutes(tx: Transaction, projectId: string, paths: string[]): Promise<void> {
   if (paths.length === 0) return
   await tx.delete(serverRoutes).where(and(eq(serverRoutes.projectId, projectId), inArray(serverRoutes.path, paths)))
