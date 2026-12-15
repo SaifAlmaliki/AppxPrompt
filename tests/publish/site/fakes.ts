@@ -7,6 +7,7 @@ import {
   attemptPatch,
   canBeginAttempt,
   checkIsDue,
+  finishedFiles,
   nameIsHeld,
   outcomeValues,
   releasedNameHolder,
@@ -17,6 +18,8 @@ import { VercelMissingFilesError, type DeploymentState, type SiteDeploymentFile,
 
 type VercelMethod = keyof VercelSites
 
+type FakeEnvVar = { id: string; key: string; value: string; secret: boolean; system: boolean }
+
 type FakeDeployment = { projectId: string; name: string; files: SiteDeploymentFile[]; meta: Record<string, string>; state: DeploymentState; errorMessage: string | null }
 
 /** A Vercel sites team in memory. Every call is recorded; `failNext` makes a method's next calls throw. */
@@ -24,6 +27,8 @@ export function fakeVercel() {
   const calls = {
     ensureProject: [] as string[],
     upsertEnv: [] as { projectId: string; vars: SiteEnvVar[] }[],
+    listEnv: [] as string[],
+    removeEnv: [] as { projectId: string; ids: string[] }[],
     /** The sha of each file sent. */
     uploadFile: [] as string[],
     /** The deployments made: a request refused for missing files is in `missingFiles` instead. */
@@ -47,9 +52,12 @@ export function fakeVercel() {
   const uploads = new Map<string, Buffer>()
   let keepUploads = true
   const failures = new Map<VercelMethod, unknown[]>()
+  /** Each project's variables, by the project id or name they were sent to. */
+  const envs = new Map<string, FakeEnvVar[]>()
   let logTail = ""
   let projectCount = 0
   let deploymentCount = 0
+  let envCount = 0
 
   const maybeFail = (method: VercelMethod) => {
     const queued = failures.get(method)
@@ -71,6 +79,26 @@ export function fakeVercel() {
     async upsertEnv(projectId, vars) {
       calls.upsertEnv.push({ projectId, vars })
       maybeFail("upsertEnv")
+      const list = envs.get(projectId) ?? []
+      for (const v of vars) {
+        const existing = list.find((entry) => entry.key === v.key)
+        if (existing) Object.assign(existing, { value: v.value, secret: v.secret })
+        else list.push({ id: `env_${++envCount}`, key: v.key, value: v.value, secret: v.secret, system: false })
+      }
+      envs.set(projectId, list)
+    },
+    async listEnv(projectId) {
+      calls.listEnv.push(projectId)
+      maybeFail("listEnv")
+      return (envs.get(projectId) ?? []).map(({ id, key, system }) => ({ id, key, system }))
+    },
+    async removeEnv(projectId, ids) {
+      calls.removeEnv.push({ projectId, ids })
+      maybeFail("removeEnv")
+      envs.set(
+        projectId,
+        (envs.get(projectId) ?? []).filter((entry) => !ids.includes(entry.id)),
+      )
     },
     async uploadFile(data) {
       const sha = createHash("sha1").update(data).digest("hex")
@@ -140,6 +168,13 @@ export function fakeVercel() {
     domains,
     deployments,
     uploads,
+    envs,
+    /** A variable already on the project, as an earlier publish or Vercel itself (`system`) left it. */
+    seedEnv(projectId: string, key: string, opts: { value?: string; system?: boolean } = {}) {
+      const list = envs.get(projectId) ?? []
+      list.push({ id: `env_${++envCount}`, key, value: opts.value ?? "", secret: true, system: opts.system ?? false })
+      envs.set(projectId, list)
+    },
     /** Moves a deployment to `state`. */
     state(id: string, state: DeploymentState, errorMessage: string | null = null) {
       const deployment = deployments.get(id)
@@ -284,6 +319,7 @@ export function memorySitePublishStore(): SitePublishStore & {
         attemptId,
         startedAt,
         deploymentId: null,
+        uploadFiles: null,
         error: null,
         errorOutput: null,
       })
@@ -293,10 +329,15 @@ export function memorySitePublishStore(): SitePublishStore & {
       if (!row || !stageIs(row, expect)) return null
       return upsert(projectId, attemptPatch(patch))
     },
+    async recordUploadFiles(projectId, attemptId, files, expect) {
+      const row = attempt(projectId, attemptId)
+      if (!row || !stageIs(row, expect)) return null
+      return upsert(projectId, { uploadFiles: files.map((file) => ({ ...file })) })
+    },
     async finishAttempt(projectId, attemptId, outcome, expect) {
       const row = attempt(projectId, attemptId)
       if (!row || !stageIs(row, expect)) return null
-      return upsert(projectId, outcomeValues(outcome))
+      return upsert(projectId, { ...outcomeValues(outcome), ...finishedFiles(outcome, row.uploadFiles) })
     },
     async markChecked(projectId, at) {
       const row = rows.get(projectId)

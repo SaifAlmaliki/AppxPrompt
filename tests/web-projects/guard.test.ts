@@ -18,7 +18,6 @@ const MOBILE_ONLY_ROUTES = [
   "app/api/projects/[projectId]/theme/route.ts",
   "app/api/projects/[projectId]/duplicate/route.ts",
   "app/api/projects/[projectId]/session/route.ts",
-  "app/api/projects/[projectId]/server-key/route.ts",
   "app/api/projects/[projectId]/sandbox-token/route.ts",
 ]
 
@@ -30,6 +29,7 @@ const PLATFORM_BRANCHED_ROUTES = [
   "app/api/projects/[projectId]/backend/connect/route.ts",
   "app/api/projects/[projectId]/backend/route.ts",
   "app/api/projects/[projectId]/route.ts",
+  "app/api/projects/[projectId]/server-key/route.ts",
 ]
 
 // Routes only a website's owner may use.

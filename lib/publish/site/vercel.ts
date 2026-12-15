@@ -13,6 +13,8 @@ const TIMEOUT_MS = 30_000
 const MESSAGE_MAX = 300
 /** The most domains one list request returns. */
 const DOMAINS_LIMIT = 100
+/** The most pages of a project's variables one listing follows. */
+const ENV_PAGES_MAX = 10
 
 /** A failed Vercel call. The message has the method, the path without its query, the status and Vercel's error only. */
 export class VercelError extends Error {
@@ -60,9 +62,16 @@ export type DeploymentState = "building" | "ready" | "error" | "canceled"
 
 export type SiteDeploymentFile = { file: string; sha: string; size: number }
 
+/** A variable on a project, without its value. `system` is one Vercel itself manages. */
+export type SiteEnvEntry = { id: string; key: string; system: boolean }
+
 export interface VercelSites {
   ensureProject(name: string): Promise<{ id: string }>
   upsertEnv(projectId: string, vars: SiteEnvVar[]): Promise<void>
+  /** Every variable on a site's project, taken only by its `site-<uuid>` name. */
+  listEnv(siteProject: string): Promise<SiteEnvEntry[]>
+  /** Deletes the variables `ids` from a site's project, taken only by its `site-<uuid>` name. One already gone is removed. */
+  removeEnv(siteProject: string, ids: string[]): Promise<void>
   uploadFile(data: Buffer): Promise<{ sha: string; size: number }>
   /** Throws VercelMissingFilesError when the team lacks some of `files`. */
   createDeployment(input: {
@@ -250,6 +259,34 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
       const failed = isRecord(reply.data) && Array.isArray(reply.data.failed) ? reply.data.failed : []
       const first = failed.find(isRecord)
       if (first) throw vercelError("POST", path, reply, redact, isRecord(first.error) ? first.error : {})
+    },
+
+    async listEnv(siteProject) {
+      guardSiteName("GET", "/v10/projects/:project/env", siteProject)
+      const path = `/v10/projects/${segment(siteProject)}/env`
+      const found = new Map<string, SiteEnvEntry>()
+      let until: string | null = null
+      // Vercel answers a plain array, or { envs } with a pagination object whose `next` is passed back as `until`.
+      for (let page = 0; page < ENV_PAGES_MAX; page++) {
+        const reply = await call("GET", path, until === null ? {} : { query: { until } })
+        const data = reply.data
+        const envs = Array.isArray(data) ? data : isRecord(data) && Array.isArray(data.envs) ? data.envs : []
+        const before = found.size
+        for (const env of envs) {
+          if (!isRecord(env) || typeof env.id !== "string" || !env.id || typeof env.key !== "string") continue
+          found.set(env.id, { id: env.id, key: env.key, system: env.system === true || env.type === "system" })
+        }
+        const pagination = isRecord(data) && isRecord(data.pagination) ? data.pagination : null
+        const next = pagination && typeof pagination.next === "number" ? String(pagination.next) : null
+        if (next === null || found.size === before) break
+        until = next
+      }
+      return [...found.values()]
+    },
+
+    async removeEnv(siteProject, ids) {
+      guardSiteName("DELETE", "/v9/projects/:project/env/:id", siteProject)
+      for (const id of ids) await call("DELETE", `/v9/projects/${segment(siteProject)}/env/${segment(id)}`, {}, [404])
     },
 
     async uploadFile(data) {

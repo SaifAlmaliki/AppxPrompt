@@ -82,7 +82,7 @@ function setup(over: Partial<SitePublishDeps> = {}) {
     openVm: vi.fn(async () => openResults.shift() ?? "running"),
     gate: vi.fn(async () => gateResults.shift() ?? { ok: true as const }),
     runtimeSecrets: async () => ({ APPX_OWNER_SECRET: OWNER_SECRET, [SERVER_KEY_NAME]: SERVER_KEY }),
-    credentials: async () => ({}),
+    services: async () => ({ credentials: {}, allowedHosts: [], secretNames: [] }),
     ownerPlan: async () => "free",
     agentBusy: async () => false,
     enqueue: jobs.enqueue,
@@ -147,7 +147,8 @@ describe("start and advance", () => {
       name: `site-${ID}`,
       meta: { appxAttempt: row.attemptId, appxProject: ID },
     })
-    expect(c.vercel.calls.upsertEnv[0].projectId).toBe("prj_1")
+    // By the site project's name, which the env calls take only when it's a site's.
+    expect(c.vercel.calls.upsertEnv[0].projectId).toBe(`site-${ID}`)
     expect(c.vercel.calls.upsertEnv[0].vars).toContainEqual({ key: SERVER_KEY_NAME, value: SERVER_KEY, secret: true })
     expect(c.vercel.calls.upsertEnv[0].vars).toContainEqual({ key: "SITE_URL", value: `https://${HOST}`, secret: false })
     expect(await c.store.get(ID)).toMatchObject({ status: "deploying", step: "building", deploymentId: "dpl_1", vercelProjectId: "prj_1" })
@@ -438,7 +439,7 @@ describe("start and advance", () => {
     const stripe = "stripe_value_9876"
     const runtimeOnly = "runtime_only_secret_42"
     const c = setup({
-      credentials: async () => ({ STRIPE_SECRET_KEY: stripe }),
+      services: async () => ({ credentials: { STRIPE_SECRET_KEY: stripe }, allowedHosts: [], secretNames: ["STRIPE_SECRET_KEY"] }),
       runtimeSecrets: async () => ({ APPX_OWNER_SECRET: OWNER_SECRET, [SERVER_KEY_NAME]: SERVER_KEY, OTHER_RUNTIME: runtimeOnly }),
     })
     const output = [SERVER_KEY, OWNER_SECRET, stripe, runtimeOnly, `https://${HOST}`, ID].join(" | ")
@@ -510,7 +511,7 @@ describe("start and advance", () => {
   })
 
   it("still fails to start on any other error while bundling", async () => {
-    const c = setup({ credentials: async () => ({ "bad name": "value_123456" }) })
+    const c = setup({ services: async () => ({ credentials: { "bad name": "value_123456" }, allowedHosts: [], secretNames: [] }) })
     await c.publisher.start(SITE_PROJECT, FREE_USER)
     await c.settle()
     const row = (await c.store.get(ID))!

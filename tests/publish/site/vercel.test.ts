@@ -133,6 +133,79 @@ describe("upsertEnv", () => {
   })
 })
 
+describe("listEnv", () => {
+  const ENV_PATH = `GET /v10/projects/${SITE}/env`
+
+  it("lists the site project's variables by name, from a plain array", async () => {
+    const { impl, calls } = fakeFetch({
+      [ENV_PATH]: {
+        status: 200,
+        json: [
+          { id: "env_1", key: "OPENAI_API_KEY", type: "sensitive", value: "", target: ["production"] },
+          { id: "env_2", key: "VERCEL_URL", type: "system", system: true, value: "" },
+        ],
+      },
+    })
+    await expect(createVercelSites(CONFIG, impl).listEnv(SITE)).resolves.toEqual([
+      { id: "env_1", key: "OPENAI_API_KEY", system: false },
+      { id: "env_2", key: "VERCEL_URL", system: true },
+    ])
+    expect(calls[0].url).toContain(`/v10/projects/${SITE}/env?teamId=team_s`)
+  })
+
+  it("reads the { envs } answer and follows its pages with until", async () => {
+    const pages = [
+      { status: 200, json: { envs: [{ id: "env_1", key: "A" }], pagination: { count: 1, next: 1700, prev: null } } },
+      { status: 200, json: { envs: [{ id: "env_2", key: "B" }], pagination: { count: 1, next: null, prev: 1700 } } },
+    ]
+    const { impl, calls } = fakeFetch({ [ENV_PATH]: pages })
+    await expect(createVercelSites(CONFIG, impl).listEnv(SITE)).resolves.toEqual([
+      { id: "env_1", key: "A", system: false },
+      { id: "env_2", key: "B", system: false },
+    ])
+    expect(calls).toHaveLength(2)
+    expect(new URL(calls[0].url).searchParams.get("until")).toBeNull()
+    expect(new URL(calls[1].url).searchParams.get("until")).toBe("1700")
+  })
+
+  it("stops following pages that bring nothing new", async () => {
+    const same = { status: 200, json: { envs: [{ id: "env_1", key: "A" }], pagination: { count: 1, next: 1700, prev: null } } }
+    const { impl, calls } = fakeFetch({ [ENV_PATH]: same })
+    await expect(createVercelSites(CONFIG, impl).listEnv(SITE)).resolves.toEqual([{ id: "env_1", key: "A", system: false }])
+    expect(calls).toHaveLength(2)
+  })
+
+  it("skips entries without an id or key, and keeps no value", async () => {
+    const { impl } = fakeFetch({ [ENV_PATH]: { status: 200, json: { envs: [{ key: "A" }, { id: "env_2" }, { id: "env_3", key: "C", value: "s3cret-value" }], hiddenProductionEnvCount: 0 } } })
+    const listed = await createVercelSites(CONFIG, impl).listEnv(SITE)
+    expect(listed).toEqual([{ id: "env_3", key: "C", system: false }])
+    expect(JSON.stringify(listed)).not.toContain("s3cret-value")
+  })
+})
+
+describe("removeEnv", () => {
+  it("deletes each variable by id, treating 404 as removed", async () => {
+    const { impl, calls } = fakeFetch({
+      [`DELETE /v9/projects/${SITE}/env/env_1`]: { status: 200, json: { id: "env_1", key: "OLD_KEY" } },
+      [`DELETE /v9/projects/${SITE}/env/env_2`]: notFound,
+    })
+    await expect(createVercelSites(CONFIG, impl).removeEnv(SITE, ["env_1", "env_2"])).resolves.toBeUndefined()
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE /v9/projects/${SITE}/env/env_1`, `DELETE /v9/projects/${SITE}/env/env_2`])
+    expect(calls[0].url).toContain("teamId=team_s")
+  })
+
+  it("throws any other failure", async () => {
+    const { impl } = fakeFetch({ [`DELETE /v9/projects/${SITE}/env/env_1`]: { status: 500 } })
+    await expect(createVercelSites(CONFIG, impl).removeEnv(SITE, ["env_1"])).rejects.toMatchObject({ status: 500 })
+  })
+
+  it("makes no request for no ids", async () => {
+    const { impl, calls } = fakeFetch({})
+    await createVercelSites(CONFIG, impl).removeEnv(SITE, [])
+    expect(calls).toHaveLength(0)
+  })
+})
+
 describe("uploadFile", () => {
   it("uploads with the sha1 digest", async () => {
     const { impl, calls } = fakeFetch({ "POST /v2/files": { status: 200 } })
@@ -508,6 +581,22 @@ describe("AppxPrompt's own projects and addresses", () => {
     expect(error.code).toBe("protected_project")
     expect([0, 403]).toContain(error.status)
     for (const value of ["prj_preview", "prj_prod", "appxprompt", "PRJ_Prod", "sites_tok", "team_s"]) expect(error.message).not.toContain(value)
+  })
+
+  it.each(["prj_preview", "prj_prod", "appxprompt", "prj_1", "my-site", `${SITE}/x`, ""])(
+    "lists and removes env only on a site-<uuid> project (%j), refusing before any request",
+    async (target) => {
+      expect((await refused((s) => s.listEnv(target))).code).toBe("protected_project")
+      expect((await refused((s) => s.removeEnv(target, ["env_1"]))).code).toBe("protected_project")
+    },
+  )
+
+  it("refuses the main project and APPXPROMPT_VERCEL_PROJECTS even when named like a site", async () => {
+    const config = sitesConfig({ VERCEL_TOKEN: "t", VERCEL_TEAM_ID: "team", VERCEL_PROJECT_ID: SITE, SITES_HOLDING_PROJECT: "prj_h", APPXPROMPT_VERCEL_PROJECTS: "site-22222222-2222-4222-8222-222222222222" })!
+    for (const target of [SITE, "site-22222222-2222-4222-8222-222222222222"]) {
+      expect((await refused((s) => s.listEnv(target), config)).code).toBe("protected_project")
+      expect((await refused((s) => s.removeEnv(target, ["env_1"]), config)).code).toBe("protected_project")
+    }
   })
 
   it("refuses a protected holding project too", async () => {

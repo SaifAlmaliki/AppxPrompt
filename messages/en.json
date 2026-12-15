@@ -2140,6 +2140,7 @@
     "sitePublishNeedsBackend": "Your site saves data or has sign-in pages, so it needs a backend. Connect one, then publish.",
     "sitePublishLimit": "You've reached today's limit for publishing websites. Try again tomorrow.",
     "sitePublishMissingEnv": "Your site needs settings that aren't connected yet: {names}. Connect them, then publish.",
+    "sitePublishEnvTooLarge": "Your site's service settings are too large to publish. Remove a service you don't use, then publish.",
     "sitePublishBuildFailed": "Your site has a problem that stops it from building, so it wasn't published. The version that was online stays online.",
     "sitePublishCheckUnavailable": "We couldn't check your site before publishing. Try again in a few minutes.",
     "sitePublishStartFailed": "Publishing couldn't start. Try again.",

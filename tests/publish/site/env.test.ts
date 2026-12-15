@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import {
@@ -201,7 +201,9 @@ describe("scrubSecrets", () => {
 })
 
 describe("publishedSiteCredentials", () => {
-  it("is empty until Phase 7", async () => {
+  it("is empty with the integrations off, before loading anything", async () => {
+    vi.stubEnv("APP_INTEGRATIONS", "")
     expect(await publishedSiteCredentials("p")).toEqual({})
+    vi.unstubAllEnvs()
   })
 })

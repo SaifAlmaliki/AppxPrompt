@@ -385,6 +385,23 @@ describe("isPublishedPath", () => {
   })
 })
 
+describe("a site with server functions", () => {
+  it("ships its stored routes and helpers, the generated server plumbing and the runtime, never root appx/", () => {
+    const stored = [
+      layout,
+      { path: "app/api/contact/route.ts", content: 'import { route, ok } from "@/server/http"\nexport const POST = route(async () => ok({ sent: true }))\n' },
+      { path: "server/contact.ts", content: "export const subject = (name: string) => `Hello ${name}`\n" },
+    ]
+    const shell: SitePlan = { ...SITE_PLAN, buildSteps: { foundation: true, shell: true } }
+    const paths = publishFiles(shell, stored, { badge: false }).map((f) => f.path)
+    for (const path of ["app/api/contact/route.ts", "server/contact.ts", "server/http.ts", "server/data.ts", "lib/appx-server/runtime.ts"]) {
+      expect(paths, path).toContain(path)
+    }
+    expect(paths.filter((path) => path.startsWith("appx/"))).toEqual([])
+    expect(siteTemplateFiles().some((file) => file.path === "appx/launcher.mjs")).toBe(true)
+  })
+})
+
 describe("siteTemplateFiles", () => {
   it("reads the template once, sorted, without leftovers", () => {
     const files = siteTemplateFiles()

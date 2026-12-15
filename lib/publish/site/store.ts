@@ -4,6 +4,7 @@ import { and, eq, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm"
 
 import { db, releasedSiteNames, sitePublishUsage, sitePublishes, type ReleasedSiteName, type SitePublish } from "@/db"
 import { CHECK_EVERY_MS } from "@/lib/publish/builds"
+import type { SiteDeploymentFile } from "@/lib/publish/site/vercel"
 import type { SitePublishStatus } from "@/lib/site-publish-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -48,7 +49,12 @@ export interface SitePublishStore {
    * check alone.
    */
   updateAttempt(projectId: string, attemptId: string, patch: SitePublishAttemptPatch, expect?: StageExpectation): Promise<SitePublish | null>
-  /** Ends the running publish `attemptId`, with the same guards. A failure leaves the live address as it was. */
+  /** Saves the files the running publish `attemptId` is deploying as `upload_files`, with the same guards. */
+  recordUploadFiles(projectId: string, attemptId: string, files: SiteDeploymentFile[], expect?: StageExpectation): Promise<SitePublish | null>
+  /**
+   * Ends the running publish `attemptId`, with the same guards, and clears `upload_files`. Ready, in the same write,
+   * makes them `live_files`. A failure leaves the live address and `live_files` as they were.
+   */
   finishAttempt(projectId: string, attemptId: string, outcome: SitePublishOutcome, expect?: StageExpectation): Promise<SitePublish | null>
   /**
    * Sets `checked_at` to `at` only when it's null or at least CHECK_EVERY_MS before `at`. True when it wrote: only
@@ -132,6 +138,11 @@ export function attemptPatch(patch: SitePublishAttemptPatch): SitePublishAttempt
 
 export function clipErrorOutput(output: string | null): string | null {
   return output !== null && output.length > ERROR_OUTPUT_MAX ? output.slice(-ERROR_OUTPUT_MAX) : output
+}
+
+/** The file manifests a finished publish sets: ready makes `uploaded` (the row's upload_files) the live ones. */
+export function finishedFiles<T>(outcome: SitePublishOutcome, uploaded: T): { liveFiles: T; uploadFiles: null } | { uploadFiles: null } {
+  return outcome.status === "ready" ? { liveFiles: uploaded, uploadFiles: null } : { uploadFiles: null }
 }
 
 /** The columns a finished publish sets. */
@@ -218,6 +229,7 @@ export const dbSitePublishStore: SitePublishStore = {
       attemptId,
       startedAt,
       deploymentId: null,
+      uploadFiles: null,
       error: null,
       errorOutput: null,
       updatedAt: new Date(),
@@ -243,10 +255,20 @@ export const dbSitePublishStore: SitePublishStore = {
     return row ?? null
   },
 
-  async finishAttempt(projectId, attemptId, outcome, expect) {
+  async recordUploadFiles(projectId, attemptId, files, expect) {
     const [row] = await db
       .update(sitePublishes)
-      .set({ ...outcomeValues(outcome), updatedAt: new Date() })
+      .set({ uploadFiles: files, updatedAt: new Date() })
+      .where(attemptIs(projectId, attemptId, expect))
+      .returning()
+    return row ?? null
+  },
+
+  async finishAttempt(projectId, attemptId, outcome, expect) {
+    // Postgres reads the row as it was for every column set, so upload_files is the attempt's, before it's cleared.
+    const [row] = await db
+      .update(sitePublishes)
+      .set({ ...outcomeValues(outcome), ...finishedFiles(outcome, sql<SiteDeploymentFile[]>`${sitePublishes.uploadFiles}`), updatedAt: new Date() })
       .where(attemptIs(projectId, attemptId, expect))
       .returning()
     return row ?? null

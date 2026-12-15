@@ -1,6 +1,7 @@
-// A website's service credentials and the hosts its routes may call, as its preview VM gets them. Server only.
-// The names come from the project's service definitions and the values from its saved environment; neither the
-// names' list nor any value is written into a file: the values reach the VM on stdin (vercel-site-runner.ts).
+// A website's service credentials and the hosts its routes may call, as its preview VM and its live site get them.
+// Server only. The names come from the project's service definitions and the values from its saved environment;
+// neither the names' list nor any value is written into a file: the values reach the VM on stdin
+// (vercel-site-runner.ts) and the live site as sensitive Vercel variables (lib/publish/site/env.ts).
 
 import { siteAuthHost } from "@/lib/generated-site/server-files"
 import { integrationsEnabled } from "@/lib/services/flags"
@@ -88,27 +89,59 @@ async function projectServiceHosts(projectId: string, store: ServicesStore): Pro
 }
 
 /**
+ * A website's services, as its server is given them: the credential values, the hosts its routes may call, and the
+ * names of the secret ones among those same values, so the kit hides every secret it was sent.
+ */
+export type SiteServiceSet = { credentials: Record<string, string>; allowedHosts: string[]; secretNames: string[] }
+
+/** The credentials `names` gives values for in `env`, `hosts`, and the names of the secret ones among them. */
+export function siteServiceSetFrom(env: Record<string, string>, names: readonly SiteCredentialName[], hosts: readonly string[]): SiteServiceSet {
+  const credentials: Record<string, string> = {}
+  const secretNames: string[] = []
+  for (const { name, secret } of names) {
+    const value = Object.hasOwn(env, name) ? env[name] : undefined
+    if (typeof value !== "string") continue
+    credentials[name] = value
+    if (secret) secretNames.push(name)
+  }
+  return { credentials, allowedHosts: [...hosts], secretNames }
+}
+
+/**
  * The credentials `names` gives values for in `env`, the server key, APPX_ALLOWED_HOSTS (`hosts`, comma-joined) and
- * APPX_SECRET_NAMES: the names of the secret ones among those same values, so the kit hides every one it was sent.
+ * APPX_SECRET_NAMES (siteServiceSetFrom's), as the preview VM takes them.
  */
 export function serviceCredentialsFrom(
   env: Record<string, string>,
   names: readonly SiteCredentialName[],
   hosts: readonly string[],
 ): Record<string, string> {
-  const values: Record<string, string> = {}
-  const secretNames: string[] = []
-  for (const { name, secret } of names) {
-    const value = Object.hasOwn(env, name) ? env[name] : undefined
-    if (typeof value !== "string") continue
-    values[name] = value
-    if (secret) secretNames.push(name)
-  }
+  const { credentials, allowedHosts, secretNames } = siteServiceSetFrom(env, names, hosts)
+  const values: Record<string, string> = { ...credentials }
   const serverKey = Object.hasOwn(env, SERVER_KEY_NAME) ? env[SERVER_KEY_NAME] : undefined
   if (typeof serverKey === "string" && serverKey !== "") values[SERVER_KEY_NAME] = serverKey
-  values.APPX_ALLOWED_HOSTS = hosts.join(",")
+  values.APPX_ALLOWED_HOSTS = allowedHosts.join(",")
   values.APPX_SECRET_NAMES = secretNames.join(",")
   return values
+}
+
+const NO_SERVICES = (): SiteServiceSet => ({ credentials: {}, allowedHosts: [], secretNames: [] })
+
+/**
+ * What a published website gets for its services, from one read of the project: its credentials
+ * (loadProjectEnvironment's values for siteCredentialNames), siteServiceHosts, and the secret names among those
+ * credentials. Not the server key or the system names, which the publisher's own sources send. None with the
+ * integrations off.
+ */
+export async function siteLiveServices(projectId: string): Promise<SiteServiceSet> {
+  if (!integrationsEnabled()) return NO_SERVICES()
+  const store = await import("@/lib/services/store")
+  const [{ env }, definitions, hosts] = await Promise.all([
+    store.loadProjectEnvironment(projectId),
+    store.listServiceDefinitions(projectId),
+    projectServiceHosts(projectId, store),
+  ])
+  return siteServiceSetFrom(env, credentialNamesOf(definitions), hosts)
 }
 
 /**

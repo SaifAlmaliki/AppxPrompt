@@ -9,6 +9,7 @@ const fake = await vi.hoisted(async () => {
     log: [] as string[],
     wheres: [] as string[],
     values: [] as unknown[],
+    sets: [] as Record<string, unknown>[],
     respond: (_label: string): unknown => [],
   }
   const defaultRespond = (label: string): unknown => (label === "insert site_publishes" || label === "delete site_publishes" ? [{ projectId: "p1" }] : [])
@@ -31,6 +32,10 @@ const fake = await vi.hoisted(async () => {
           return (...args: unknown[]) => {
             if (key === "from" && is(args[0], PgTable)) name = getTableName(args[0])
             if (key === "values") state.values.push(args[0])
+            if (key === "set") {
+              const set = args[0] as Record<string, unknown>
+              state.sets.push(Object.fromEntries(Object.entries(set).map(([field, value]) => [field, is(value, SQL) ? `sql:${dialect.sqlToQuery(value).sql}` : value])))
+            }
             if (key === "where" && is(args[0], SQL)) {
               const { sql, params } = dialect.sqlToQuery(args[0])
               state.wheres.push(`${sql} ${JSON.stringify(params)}`)
@@ -92,6 +97,7 @@ beforeEach(() => {
   fake.state.log = []
   fake.state.wheres = []
   fake.state.values = []
+  fake.state.sets = []
   fake.state.respond = fake.defaultRespond
 })
 
@@ -270,6 +276,32 @@ describe("dbSitePublishStore stage guards", () => {
     expect(casNull).toContain('"site_publishes"."gate_step" is null')
     expect(finish).toContain('"build:0:0@1"')
     expect(plain).not.toContain("gate_step")
+  })
+
+  it("records an upload's files only for the running attempt and its claimed stage", async () => {
+    const files = [{ file: "app/page.tsx", sha: "abc", size: 3 }]
+    expect(await dbSitePublishStore.recordUploadFiles("p1", "att-1", files, { gateStep: "upload:0:0@1" })).toBeNull()
+    expect(fake.state.sets[0]).toMatchObject({ uploadFiles: files })
+    expect(Object.keys(fake.state.sets[0]).sort()).toEqual(["updatedAt", "uploadFiles"])
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."attempt_id" = $')
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."status" = $')
+    expect(fake.state.wheres[0]).toContain('"upload:0:0@1"')
+  })
+
+  it("promotes the upload's files to the live ones in the same guarded write that finishes READY, and only then", async () => {
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0 })
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "failed", error: "e", errorOutput: null }, { gateStep: "build:0:0@1" })
+    const [ready, failed] = fake.state.sets
+    expect(ready).toMatchObject({ status: "ready", liveFiles: 'sql:"site_publishes"."upload_files"', uploadFiles: null })
+    expect(failed).toMatchObject({ status: "failed", uploadFiles: null })
+    expect(failed).not.toHaveProperty("liveFiles")
+    expect(fake.state.wheres).toHaveLength(2)
+    for (const where of fake.state.wheres) expect(where).toContain('"site_publishes"."attempt_id" = $')
+  })
+
+  it("starts each attempt without an upload's files", async () => {
+    await dbSitePublishStore.beginAttempt("p1", { attemptId: "att-2", startedAt: T0 })
+    expect(fake.state.values[0]).toMatchObject({ uploadFiles: null })
   })
 
   it("marks a row checked only when it's due, and says whether it did", async () => {

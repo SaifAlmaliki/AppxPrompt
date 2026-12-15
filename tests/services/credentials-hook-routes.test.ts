@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   removeServiceValues: vi.fn(async () => {}),
   saveRefreshToken: vi.fn(async () => {}),
   exchangeCode: vi.fn(async (): Promise<unknown> => ({ refreshToken: "rt" })),
+  rotateServerKey: vi.fn(async () => {}),
 }))
 
 vi.mock("@/lib/site-server/credentials-changed", () => ({ afterSiteCredentialsChanged: mocks.hook }))
@@ -34,9 +35,12 @@ vi.mock("@/lib/services/oauth", () => ({
 }))
 vi.mock("@/lib/services/check", () => ({ exchangeCode: mocks.exchangeCode }))
 vi.mock("@/lib/services/rules", () => ({ unapprovedHosts: () => [] }))
+vi.mock("@/lib/services/server-key", () => ({ rotateServerKey: mocks.rotateServerKey }))
 
 import { GET as oauthCallback } from "@/app/api/oauth/callback/route"
+import { POST as serverKey } from "@/app/api/projects/[projectId]/server-key/route"
 import { DELETE, PUT } from "@/app/api/projects/[projectId]/services/[slug]/route"
+import { getProjectAccess } from "@/lib/project-access"
 
 const P = "11111111-1111-4111-8111-111111111111"
 const context = { params: Promise.resolve({ projectId: P, slug: "openai" }) }
@@ -80,6 +84,43 @@ describe("the routes that change a project's credentials", () => {
     expect(response.headers.get("location")).toContain("serviceResult=connected")
     expect(mocks.saveRefreshToken).toHaveBeenCalled()
     expect(mocks.hook).toHaveBeenCalledWith(P)
+  })
+
+  it("restart a website's preview, and update its live site, after its server key is reset", async () => {
+    vi.stubEnv("APP_INTEGRATIONS", "1")
+    vi.mocked(getProjectAccess).mockResolvedValueOnce({ role: "owner", project: { id: P, platform: "web" } } as never)
+    const response = await serverKey(new Request("https://appxprompt.test/x", { method: "POST", body: JSON.stringify({ action: "rotate" }) }), {
+      params: Promise.resolve({ projectId: P }),
+    })
+    expect(response.status).toBe(200)
+    expect(mocks.rotateServerKey).toHaveBeenCalledWith(P)
+    expect(mocks.hook).toHaveBeenCalledWith(P)
+    vi.unstubAllEnvs()
+  })
+
+  it("reset a mobile app's server key as before, with no website hook", async () => {
+    vi.stubEnv("APP_INTEGRATIONS", "1")
+    const response = await serverKey(new Request("https://appxprompt.test/x", { method: "POST", body: JSON.stringify({ action: "rotate" }) }), {
+      params: Promise.resolve({ projectId: P }),
+    })
+    expect(response.status).toBe(200)
+    expect(mocks.rotateServerKey).toHaveBeenCalledWith(P)
+    expect(mocks.hook).not.toHaveBeenCalled()
+    vi.unstubAllEnvs()
+  })
+
+  it("don't after a failed server key reset", async () => {
+    vi.stubEnv("APP_INTEGRATIONS", "1")
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    mocks.rotateServerKey.mockRejectedValueOnce(new Error("db down"))
+    vi.mocked(getProjectAccess).mockResolvedValueOnce({ role: "owner", project: { id: P, platform: "web" } } as never)
+    const response = await serverKey(new Request("https://appxprompt.test/x", { method: "POST", body: JSON.stringify({ action: "rotate" }) }), {
+      params: Promise.resolve({ projectId: P }),
+    })
+    errors.mockRestore()
+    expect(response.status).toBe(500)
+    expect(mocks.hook).not.toHaveBeenCalled()
+    vi.unstubAllEnvs()
   })
 
   it("don't when nothing changed", async () => {

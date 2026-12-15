@@ -44,7 +44,7 @@ export function publisherHarness(over: Partial<SitePublishDeps> = {}) {
     openVm: vi.fn(async () => "running" as const),
     gate: vi.fn(async () => ({ ok: true as const })),
     runtimeSecrets: async () => ({}),
-    credentials: async () => ({}),
+    services: async () => ({ credentials: {}, allowedHosts: [], secretNames: [] }),
     ownerPlan: async () => "free",
     agentBusy: async () => false,
     enqueue: jobs.enqueue,

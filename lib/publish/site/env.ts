@@ -1,12 +1,13 @@
-// A published site's production environment: what its lib/env.ts declares, where each value comes from, and how a
-// build's output is cleaned of those values before anyone sees it. Server only.
+// A published site's production environment: what its lib/env.ts declares, where each value comes from, how it's
+// synced to the site's Vercel project, and how a build's output is cleaned of those values before anyone sees it.
+// Server only.
 //
 // The AppxPrompt origin isn't an env var here: the generated files bake it in (lib/backend/config.ts,
 // lib/site-hosts.json), and publishing regenerates them, so nothing on the site reads NEXT_PUBLIC_APP_URL.
 
 import { parse } from "@babel/parser"
 
-import type { SiteEnvVar } from "@/lib/publish/site/vercel"
+import { isSiteProjectName, VercelError, type SiteEnvVar, type VercelSites } from "@/lib/publish/site/vercel"
 import { SERVER_KEY_NAME } from "@/lib/services/protocol"
 import { siteEnvNameProblem } from "@/lib/site-server/env-names"
 
@@ -193,11 +194,51 @@ export function siteEnvVars(required: EnvRequirement[], ctx: SiteEnvContext): { 
   return { vars, missing }
 }
 
+/** A published site's services: the context's credentials, allowedHosts and secretNames, from one list. */
+export type PublishedSiteServices = Pick<SiteEnvContext, "credentials" | "allowedHosts" | "secretNames">
+
 /**
- * The service credentials a published site gets, as sensitive Vercel env vars. Phase 7's hook: until then, none.
+ * What a published site gets for its services (siteLiveServices): the credentials, each sent as a sensitive
+ * production variable, and the hosts and secret names built from that same list, for APPX_ALLOWED_HOSTS and
+ * APPX_SECRET_NAMES. Nothing with the integrations off.
  */
-export async function publishedSiteCredentials(_projectId: string): Promise<Record<string, string>> {
-  return {}
+export async function publishedSiteServices(projectId: string): Promise<PublishedSiteServices> {
+  const { siteLiveServices } = await import("@/lib/site-server/credentials")
+  return siteLiveServices(projectId)
+}
+
+/** The service credentials a published site gets: publishedSiteServices' values alone. */
+export async function publishedSiteCredentials(projectId: string): Promise<Record<string, string>> {
+  return (await publishedSiteServices(projectId)).credentials
+}
+
+/**
+ * The most a published site's variables may add up to, names and values in UTF-8: under Vercel's 64 KB for all of a
+ * deployment's variables, which leaves room for the system ones Vercel adds.
+ */
+export const SITE_ENV_MAX_BYTES = 60_000
+
+export function siteEnvBytes(vars: readonly SiteEnvVar[]): number {
+  return vars.reduce((sum, v) => sum + Buffer.byteLength(v.key) + Buffer.byteLength(v.value), 0)
+}
+
+/**
+ * Makes a site's production variables `desired`: upserts them, then removes every other variable the project lists,
+ * except Vercel's own (VERCEL_*, or marked system). Each site has its own project, so every other variable is one
+ * AppxPrompt sent before. `siteProject` is the project's `site-<uuid>` name, refused before any call otherwise.
+ */
+export async function syncSiteEnv(
+  vercel: Pick<VercelSites, "upsertEnv" | "listEnv" | "removeEnv">,
+  siteProject: string,
+  desired: SiteEnvVar[],
+): Promise<void> {
+  if (!isSiteProjectName(siteProject)) {
+    throw new VercelError("POST", "/v10/projects/:project/env", 0, "protected_project", "refused before sending: not a site project's name")
+  }
+  await vercel.upsertEnv(siteProject, desired)
+  const keep = new Set(desired.map((v) => v.key))
+  const stale = (await vercel.listEnv(siteProject)).filter((entry) => !keep.has(entry.key) && !entry.system && !entry.key.startsWith("VERCEL_"))
+  if (stale.length > 0) await vercel.removeEnv(siteProject, stale.map((entry) => entry.id))
 }
 
 /** The most of a build's output (or its error) that's kept. */

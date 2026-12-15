@@ -22,11 +22,15 @@ import { siteHost, siteProjectName, sitePublishOpen, sitesConfig, type SitesConf
 import {
   EnvFileError,
   envRequirements,
-  publishedSiteCredentials,
+  publishedSiteServices,
   scrubSecrets,
+  SITE_ENV_MAX_BYTES,
   SITE_ENV_SOURCES,
+  siteEnvBytes,
   siteEnvVars,
+  syncSiteEnv,
   type EnvRequirement,
+  type PublishedSiteServices,
   type SiteEnvContext,
 } from "@/lib/publish/site/env"
 import { normalizeSiteName, randomSuffix, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
@@ -94,8 +98,8 @@ export type SitePublishDeps = {
   gate(projectId: string, plan: SitePlan): Promise<SiteGateResult>
   /** `siteRuntimeSecrets(projectId, "live")`. */
   runtimeSecrets(projectId: string): Promise<Record<string, string>>
-  /** `publishedSiteCredentials`. */
-  credentials(projectId: string): Promise<Record<string, string>>
+  /** `publishedSiteServices`: the credentials, and the hosts and secret names from that same list. */
+  services(projectId: string): Promise<PublishedSiteServices>
   ownerPlan(projectId: string): Promise<PlanId | null>
   /** A build is active, or a planner turn is pending or running. */
   agentBusy(projectId: string): Promise<boolean>
@@ -247,9 +251,9 @@ export function createSitePublisher(deps: SitePublishDeps) {
     fail(run.projectId, run.attemptId, key, { ...opts, expect: { gateStep: run.claimed } })
 
   async function envContext(projectId: string, name: string, config: SitesConfig): Promise<SiteEnvContext> {
-    const [runtimeSecrets, credentials] = await Promise.all([deps.runtimeSecrets(projectId), deps.credentials(projectId)])
-    // No services reach the live site yet, so no hosts and no secret names.
-    return { projectId, siteUrl: siteUrl(name, config), runtimeSecrets, credentials, allowedHosts: [], secretNames: [] }
+    const [runtimeSecrets, services] = await Promise.all([deps.runtimeSecrets(projectId), deps.services(projectId)])
+    const { credentials, allowedHosts, secretNames } = services
+    return { projectId, siteUrl: siteUrl(name, config), runtimeSecrets, credentials, allowedHosts, secretNames }
   }
 
   /**
@@ -338,13 +342,15 @@ export function createSitePublisher(deps: SitePublishDeps) {
     }
     const { vars, missing } = siteEnvVars(required, await envContext(projectId, row.name, config))
     if (missing.length > 0) return stopAfter(failRun(run, "sitePublishMissingEnv", { values: { names: missing.join(", ") } }))
+    if (siteEnvBytes(vars) > SITE_ENV_MAX_BYTES) return stopAfter(failRun(run, "sitePublishEnvTooLarge"))
 
     // A publish that was stopped or taken over makes no Vercel call at all.
     if (!(await move(run, {}))) return null
     const name = siteProjectName(projectId)
     const { id: vercelProjectId } = await vercel.ensureProject(name)
     if (!(await move(run, { vercelProjectId }))) return null
-    await vercel.upsertEnv(vercelProjectId, vars)
+    // By name, which the env calls take only when it's a site's: a variable the site no longer has goes.
+    await syncSiteEnv(vercel, name, vars)
 
     // A delivery that died after creating the deployment left it behind: it's adopted, never made twice.
     let deploymentId = await vercel.findDeploymentByMeta(vercelProjectId, "appxAttempt", attemptId)
@@ -377,7 +383,9 @@ export function createSitePublisher(deps: SitePublishDeps) {
     const meta = { appxAttempt: run.attemptId, appxProject: run.projectId }
     const create = async () => (await vercel.createDeployment({ projectId: vercelProjectId, name, files, meta })).id
 
-    if (!(await move(run, {}))) return null
+    // Saved before any deployment of this attempt exists, so the one that goes live, adopted or not, has its files
+    // recorded: going live makes them `live_files`.
+    if (!(await deps.store.recordUploadFiles(run.projectId, run.attemptId, files, { gateStep: run.claimed }))) return null
     try {
       return await create()
     } catch (error) {
@@ -802,7 +810,7 @@ export function productionSiteDeps(): SitePublishDeps {
       const { siteRuntimeSecrets } = await import("@/lib/site-sandbox/secrets")
       return siteRuntimeSecrets(projectId, "live")
     },
-    credentials: publishedSiteCredentials,
+    services: publishedSiteServices,
     async ownerPlan(projectId) {
       const [row] = await db.select({ plan: users.plan }).from(projects).innerJoin(users, eq(users.id, projects.userId)).where(eq(projects.id, projectId))
       return row?.plan ?? null
