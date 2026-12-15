@@ -161,13 +161,14 @@ import { fail, ok, readText, requireCredential, route, serverFetch } from "@/ser
 export const POST = route(async (request: Request) => {
   const payload = await readText(request);
   const signature = request.headers.get("stripe-signature");
-  if (!signature) return fail("bad_request", "That isn't a signed Stripe event.");
+  if (!signature) return fail("bad_request", "That isn't a signed event.");
   const stripe = new Stripe(requireCredential("STRIPE_SECRET_KEY", "stripe"), {
     httpClient: Stripe.createFetchHttpClient(serverFetch),
     timeout: 10000,
     maxNetworkRetries: 1,
     telemetry: false,
   });
+  // A wrong signature throws here, and the kit answers that 400 by itself without reporting it.
   const event = await stripe.webhooks.constructEventAsync(payload, signature, requireCredential("STRIPE_WEBHOOK_SECRET", "stripe"));
   if (event.type === "checkout.session.completed") {
     await data.asApp().collection("paymentEvents").insertOnce({ type: event.type, sessionId: event.data.object.id }, event.id);
@@ -346,7 +347,7 @@ ${SITE_BOOKING_SUBMIT_EXAMPLE}\`\`\`
 # Payments
 - Build Stripe only as \`new Stripe(requireCredential("STRIPE_SECRET_KEY", "stripe"), { httpClient: Stripe.createFetchHttpClient(serverFetch), timeout: 10000, maxNetworkRetries: 1, telemetry: false })\`, with \`import Stripe from "stripe"\`. Set no httpAgent, host, port or protocol.
 - Checkout returns \`ok({ url: session.url })\`, never a redirect. The page sends the visitor with \`window.location.assign(url)\` after callApi, because the site's \`form-action 'self'\` blocks a form post that redirects to checkout.stripe.com. A route never redirects: no Response.redirect, no redirect(), no location header, no 3xx status.
-- A webhook exists only when the prompt marks the route as one ("Webhook: yes"), and it's always public. It reads the raw body with \`readText(request)\`, verifies the signature before anything else (Stripe: \`await stripe.webhooks.constructEventAsync(payload, signature, requireCredential("STRIPE_WEBHOOK_SECRET", "stripe"))\`; another service: \`if (!(await verifyHmacSignature({ payload, signature, secret, hash, encoding }))) return fail("forbidden", "...")\`), then saves with \`insertOnce(values, event.id)\` into the payment events collection, so an event sent twice is kept once. A route the prompt doesn't mark is never a webhook.
+- A webhook exists only when the prompt marks the route as one ("Webhook: yes"), and it's always public. It reads the raw body with \`readText(request)\`, verifies the signature before anything else (Stripe: \`await stripe.webhooks.constructEventAsync(payload, signature, requireCredential("STRIPE_WEBHOOK_SECRET", "stripe"))\`; another service: \`if (!(await verifyHmacSignature({ payload, signature, secret, hash, encoding }))) return fail("forbidden", "...")\`). A missing Stripe signature header answers \`fail("bad_request", "That isn't a signed event.")\`; a wrong signature makes \`constructEventAsync\` throw, which the kit answers 400 by itself and never reports, so don't catch it. Then it saves with \`insertOnce(values, event.id)\` into the payment events collection, so an event sent twice is kept once. A route the prompt doesn't mark is never a webhook.
 
 # The site's data
 - \`import { data } from "@/server/data"\`. \`data.asCaller(request).collection<T>("name")\` sees only the signed-in visitor's records; \`data.asApp().collection<T>("name")\` sees every record, for checks such as a taken time, and for public forms. Each has \`list()\`, \`get(id)\`, \`insert(values)\`, \`update(id, changes)\`, \`remove(id)\` and \`insertOnce(values, key)\`. Import a collection's type with \`import type { Booking } from "@/lib/schemas"\`.

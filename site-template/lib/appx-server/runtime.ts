@@ -219,6 +219,19 @@ function isNamed(error: unknown, name: string): error is Error & { field?: unkno
   return error instanceof Error && error.name === name
 }
 
+const STRIPE_SIGNATURE_ERROR = "StripeSignatureVerificationError"
+/** The answer to a webhook post that isn't signed by the provider. Its caller is the provider, not a visitor. */
+export const UNSIGNED_EVENT = "That isn't a signed event."
+
+// Stripe's errors leave `name` as "Error" and carry their class in `type`, so both are matched; the kit imports
+// nothing from stripe.
+function isStripeSignatureError(error: unknown): boolean {
+  return (
+    isNamed(error, STRIPE_SIGNATURE_ERROR) ||
+    (error instanceof Error && (error as { type?: unknown }).type === STRIPE_SIGNATURE_ERROR)
+  )
+}
+
 type Issue = { path?: readonly PropertyKey[]; message?: unknown }
 
 function isZodError(error: unknown): error is Error & { issues: Issue[] } {
@@ -314,6 +327,13 @@ export function createServerKit(config: ServerKitConfig) {
     return { response: json({ dryRun: true }, 200), errorCode: null, service: null, report: false }
   }
 
+  // A webhook post whose Stripe signature doesn't verify: anyone can send one, so it's refused plainly and never
+  // reported, on the preview or live. Nothing from the error reaches the answer.
+  function signatureAnswer(error: unknown): Answer | null {
+    if (!isStripeSignatureError(error)) return null
+    return { ...coded("bad_request", UNSIGNED_EVENT), report: false }
+  }
+
   function allowedHosts() {
     return config
       .allowedHosts()
@@ -382,7 +402,7 @@ export function createServerKit(config: ServerKitConfig) {
 
   /** The answer for anything a route throws. Unexpected errors are never sent to the visitor. */
   function jsonError(error: unknown): Response {
-    const known = knownAnswer(error) ?? dryRunAnswer(error)
+    const known = knownAnswer(error) ?? dryRunAnswer(error) ?? signatureAnswer(error)
     if (known) return known.response
     if (isNamed(error, "RecordConflictError")) {
       return fail("conflict", error.message, { field: typeof error.field === "string" ? error.field : undefined })
@@ -684,6 +704,8 @@ export function createServerKit(config: ServerKitConfig) {
         state.thrown = DRY_RUN_DIAGNOSTIC
         return intercepted
       }
+      const unsigned = signatureAnswer(error)
+      if (unsigned) return unsigned
       const known =
         error instanceof AnswerRefused || carriesSecret(error, state.scrubber) ? null : (knownAnswer(error) ?? dataAnswer(error))
       if (known) return known

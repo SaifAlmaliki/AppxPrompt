@@ -15,7 +15,7 @@ import {
   SignInRequired,
   SiteError,
 } from "@/site-template/lib/appx-server/errors"
-import { createServerKit, DRY_RUN_HEADER, type ServerKitConfig } from "@/site-template/lib/appx-server/runtime"
+import { createServerKit, DRY_RUN_HEADER, type ServerKitConfig, UNSIGNED_EVENT } from "@/site-template/lib/appx-server/runtime"
 import { createScrubber } from "@/site-template/lib/appx-server/scrub"
 
 import { SITE_PLAN_FIXTURE } from "../generated-site/site-plan-fixture"
@@ -785,6 +785,57 @@ describe("createScrubber", () => {
     expect(scrubber.safeHost(`${SECRET.toLowerCase()}.evil.com`, [])).toBe("redacted")
     expect(scrubber.safeHost("bad host", [])).toBe("invalid")
     expect(scrubber.describeThrown(new Error("at https://user:pw@api.x.com/p?q=1\nline two"))).toEqual({ name: "Error", message: "at api.x.com" })
+  })
+})
+
+describe("route: webhook signatures", () => {
+  /** What stripe-node's constructEventAsync throws for a post whose signature doesn't verify. */
+  async function stripeSignatureError(): Promise<unknown> {
+    const { default: Stripe } = await import("stripe")
+    const stripe = new Stripe("sk_test_0000000000000000", { telemetry: false })
+    return stripe.webhooks.constructEventAsync('{"id":"evt_1"}', "t=1,v1=forged", "whsec_test_secret").then(
+      () => null,
+      (error: unknown) => error,
+    )
+  }
+
+  it("answers Stripe's own signature error 400 bad_request, and never reports it, on preview or live", async () => {
+    const thrown = await stripeSignatureError()
+    expect(thrown).toBeInstanceOf(Error)
+    for (const source of ["preview", "live"] as const) {
+      const { kit, flush, to } = setup({ source })
+      const res = await kit.route(async () => {
+        throw thrown
+      })(req("/api/stripe-webhook", { headers: { "stripe-signature": "t=1,v1=forged" }, body: "{}" }), {})
+      expect(res.status).toBe(400)
+      expect(await res.json()).toEqual({ error: { code: "bad_request", message: UNSIGNED_EVENT } })
+      await flush()
+      expect(to("/site-report"), source).toEqual([])
+    }
+  })
+
+  it("matches the error by name or Stripe's type only, and gives none of its text", async () => {
+    const named = Object.assign(new Error(`bad ${SECRET}`), { name: "StripeSignatureVerificationError" })
+    const typed = Object.assign(new Error("No signatures found"), { type: "StripeSignatureVerificationError" })
+    for (const error of [named, typed]) {
+      const { kit, flush, to } = setup({ source: "live", secrets: [SECRET] })
+      const res = await kit.route(async () => {
+        throw error
+      })(req("/api/stripe-webhook"), {})
+      expect(res.status).toBe(400)
+      expect(JSON.stringify(await res.json())).not.toMatch(/SENTINEL|signatures found/)
+      await flush()
+      expect(to("/site-report")).toEqual([])
+      expect(kit.jsonError(error).status).toBe(400)
+    }
+    // Another Stripe error is still a failure the owner hears about.
+    const { kit, flush, to } = setup({ source: "live" })
+    const res = await kit.route(async () => {
+      throw Object.assign(new Error("card declined"), { type: "StripeCardError" })
+    })(req("/api/stripe-webhook"), {})
+    expect(res.status).toBe(500)
+    await flush()
+    expect(to("/site-report")).toHaveLength(1)
   })
 })
 
