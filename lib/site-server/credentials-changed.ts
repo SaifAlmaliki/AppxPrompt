@@ -1,8 +1,8 @@
 // What a change to a project's service credentials does to its website preview: the VM holds the old values and
-// network policy until it starts again, so it's stopped, and the next open starts one with the new ones. A VM a build
-// or a publish snapshot is using is left running, and stopped when that ends if what it holds is stale (its saved
-// fingerprint no longer matches). The live site is redeployed with them too. Server only. A mobile project returns
-// before any site or publish module loads.
+// network policy until it starts again, so it's stopped when they differ (its saved fingerprint no longer matches),
+// and the next open starts one with the new ones. A VM a build or a publish snapshot is using is left running, and
+// stopped when that ends if what it holds is stale. The live site is redeployed with them too, when its variables
+// would change. Server only. A mobile project returns before any site or publish module loads.
 
 import { eq } from "drizzle-orm"
 import { after } from "next/server"
@@ -29,9 +29,29 @@ async function vmInUse(project: { id: string; platform: unknown }): Promise<bool
 }
 
 /**
- * After a website's service credentials changed: stops its preview VM, unless a build or a publish snapshot is using
- * it (then stopSitePreviewIfStale stops it when that ends), and, apart from that, redeploys its live site with them
- * (queueSiteRedeploy). Nothing for a mobile project. Never throws: failures are logged by name only.
+ * Whether the project's preview VM holds credentials other than the project's now: its saved fingerprint differs
+ * from siteRuntimeSecrets' for the preview, or it has none. A start in flight counts, since what it read can't be
+ * told; no VM doesn't.
+ */
+async function previewStale(projectId: string): Promise<boolean> {
+  const [{ dbSiteSandboxStore }, { siteCredentialsFingerprint, siteRuntimeSecrets }] = await Promise.all([
+    import("@/lib/site-sandbox/state"),
+    import("@/lib/site-sandbox/secrets"),
+  ])
+  const state = await dbSiteSandboxStore.get(projectId)
+  if (!state) return false
+  if (state.startingUntil && !state.sandboxId) return true
+  if (!state.sandboxId) return false
+  if (!state.credentialsFingerprint) return true
+  return state.credentialsFingerprint !== siteCredentialsFingerprint(await siteRuntimeSecrets(projectId, "preview"))
+}
+
+/**
+ * After a website's service credentials may have changed: stops its preview VM when what it holds is stale, unless
+ * a build or a publish snapshot is using it (then stopSitePreviewIfStale stops it when that ends), and, apart from
+ * that, redeploys its live site when its variables would change (liveSiteEnvChanged, then queueSiteRedeploy). So a
+ * change that changes nothing restarts and redeploys nothing. Nothing for a mobile project. Never throws: failures
+ * are logged by name only.
  */
 export async function onSiteCredentialsChanged(projectId: string): Promise<void> {
   let project: Awaited<ReturnType<typeof webProject>>
@@ -43,7 +63,8 @@ export async function onSiteCredentialsChanged(projectId: string): Promise<void>
   }
   if (!project) return
   try {
-    if (!(await vmInUse(project))) {
+    // When that can't be told, it's stopped, as any change once was.
+    if (!(await vmInUse(project)) && (await previewStale(projectId).catch(() => true))) {
       const { getSiteRunner } = await import("@/lib/site-sandbox/runner")
       await getSiteRunner().stop(projectId)
     }
@@ -51,8 +72,8 @@ export async function onSiteCredentialsChanged(projectId: string): Promise<void>
     console.error(`Restarting a website's preview after its credentials changed failed (${errorName(cause)}).`)
   }
   try {
-    const { queueSiteRedeploy } = await import("@/lib/publish/site/publish")
-    await queueSiteRedeploy(projectId)
+    const { liveSiteEnvChanged, queueSiteRedeploy } = await import("@/lib/publish/site/publish")
+    if (await liveSiteEnvChanged(projectId)) await queueSiteRedeploy(projectId)
   } catch (cause) {
     console.error(`Redeploying a website after its credentials changed failed (${errorName(cause)}).`)
   }

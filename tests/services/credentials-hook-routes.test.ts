@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   saveRefreshToken: vi.fn(async () => {}),
   exchangeCode: vi.fn(async (): Promise<unknown> => ({ refreshToken: "rt" })),
   rotateServerKey: vi.fn(async () => {}),
+  listServiceSummaries: vi.fn(async (): Promise<unknown[]> => []),
 }))
 
 vi.mock("@/lib/site-server/credentials-changed", () => ({ afterSiteCredentialsChanged: mocks.hook }))
@@ -21,6 +22,7 @@ vi.mock("@/lib/project-access", () => ({
 vi.mock("@/lib/i18n/server", () => ({ errorResponse: vi.fn(async (_key: string, status: number) => new Response(null, { status })) }))
 vi.mock("@/lib/services/definition", () => ({ validateValues: vi.fn((_definition: unknown, values: unknown) => values) }))
 vi.mock("@/lib/services/store", () => ({
+  listServiceSummaries: mocks.listServiceSummaries,
   loadServiceSecrets: mocks.loadServiceSecrets,
   removeService: mocks.removeService,
   removeServiceValues: mocks.removeServiceValues,
@@ -61,6 +63,28 @@ describe("the routes that change a project's credentials", () => {
 
   it("restart it after a retest, which can connect or disconnect the service", async () => {
     expect((await put({ action: "retest" })).status).toBe(200)
+    expect(mocks.hook).toHaveBeenCalledWith(P)
+  })
+
+  it("on a website, restart it after a retest only when the service's status changed", async () => {
+    const web = () => vi.mocked(getProjectAccess).mockResolvedValueOnce({ role: "owner", project: { id: P, platform: "web" } } as never)
+    web()
+    mocks.listServiceSummaries.mockResolvedValueOnce([{ slug: "openai", status: "connected" }])
+    mocks.retestService.mockResolvedValueOnce({ slug: "openai", status: "connected" })
+    expect((await put({ action: "retest" })).status).toBe(200)
+    expect(mocks.hook).not.toHaveBeenCalled()
+
+    web()
+    mocks.listServiceSummaries.mockResolvedValueOnce([{ slug: "openai", status: "connected" }])
+    mocks.retestService.mockResolvedValueOnce({ slug: "openai", status: "rejected" })
+    expect((await put({ action: "retest" })).status).toBe(200)
+    expect(mocks.hook).toHaveBeenCalledWith(P)
+  })
+
+  it("leave a mobile app's retest as it was", async () => {
+    mocks.retestService.mockResolvedValueOnce({ slug: "openai", status: "connected" })
+    expect((await put({ action: "retest" })).status).toBe(200)
+    expect(mocks.listServiceSummaries).not.toHaveBeenCalled()
     expect(mocks.hook).toHaveBeenCalledWith(P)
   })
 

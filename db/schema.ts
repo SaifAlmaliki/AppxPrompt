@@ -705,6 +705,12 @@ export const sitePublishes = pgTable(
     uploadFiles: jsonb("upload_files").$type<SiteDeploymentFile[]>(),
     /** The site's environment changed while a publish was running, so it's applied when that publish finishes. */
     envStale: boolean("env_stale").default(false).notNull(),
+    /**
+     * `siteEnvFingerprint` of the services' env the last env sync sent, so a credential change that changes none of it
+     * redeploys nothing. Cleared when that publish fails, is stopped or the site is suspended: unknown, so the next
+     * change redeploys.
+     */
+    envFingerprint: text("env_fingerprint"),
     /** The UTC day (YYYY-MM-DD) `redeployCount` counts. */
     redeployDay: date("redeploy_day"),
     redeployCount: integer("redeploy_count").default(0).notNull(),

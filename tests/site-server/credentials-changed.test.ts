@@ -6,7 +6,8 @@ const mocks = vi.hoisted(() => ({
   stop: vi.fn(async (_projectId: string) => {}),
   activeBuild: vi.fn(async (_projectId: string): Promise<unknown> => null),
   publishSnapshotRunning: vi.fn(async (_project: unknown) => false),
-  state: null as { sandboxId: string | null; credentialsFingerprint?: string | null } | null,
+  state: null as { sandboxId: string | null; startingUntil?: Date | null; credentialsFingerprint?: string | null } | null,
+  liveSiteEnvChanged: vi.fn(async (_projectId: string) => true),
   secrets: { APPX_OWNER_SECRET: "owner", OPENAI_API_KEY: "new-value" } as Record<string, string>,
   after: vi.fn((work: () => unknown) => {
     void work()
@@ -43,7 +44,7 @@ vi.mock("@/lib/publish/site/snapshot", () => {
 })
 vi.mock("@/lib/publish/site/publish", () => {
   mocks.loaded.push("publish")
-  return { queueSiteRedeploy: mocks.queueSiteRedeploy }
+  return { queueSiteRedeploy: mocks.queueSiteRedeploy, liveSiteEnvChanged: mocks.liveSiteEnvChanged }
 })
 vi.mock("@/lib/site-sandbox/state", () => {
   mocks.loaded.push("state")
@@ -111,6 +112,48 @@ describe("onSiteCredentialsChanged", () => {
     const logged = errors.mock.calls.flat().map(String).join(" ")
     expect(logged).toContain("(RangeError)")
     expect(logged).not.toContain("sk-secret-in-a-message")
+  })
+
+  it("restarts nothing and redeploys nothing when nothing changed", async () => {
+    mocks.state = { sandboxId: "site-1", credentialsFingerprint: siteCredentialsFingerprint(mocks.secrets) }
+    mocks.liveSiteEnvChanged.mockResolvedValueOnce(false)
+    await onSiteCredentialsChanged(P)
+    expect(mocks.stop).not.toHaveBeenCalled()
+    expect(mocks.liveSiteEnvChanged).toHaveBeenCalledWith(P)
+    expect(mocks.queueSiteRedeploy).not.toHaveBeenCalled()
+  })
+
+  it("stops the VM and redeploys when the values changed", async () => {
+    await onSiteCredentialsChanged(P)
+    expect(mocks.stop).toHaveBeenCalledWith(P)
+    expect(mocks.queueSiteRedeploy).toHaveBeenCalledWith(P)
+  })
+
+  it("decides the VM and the live site apart: each changes only when what it holds would", async () => {
+    // The preview's values changed, the live site's didn't (a value only the preview gets).
+    mocks.liveSiteEnvChanged.mockResolvedValueOnce(false)
+    await onSiteCredentialsChanged(P)
+    expect(mocks.stop).toHaveBeenCalledTimes(1)
+    expect(mocks.queueSiteRedeploy).not.toHaveBeenCalled()
+    // And the other way round.
+    mocks.state = { sandboxId: "site-1", credentialsFingerprint: siteCredentialsFingerprint(mocks.secrets) }
+    await onSiteCredentialsChanged(P)
+    expect(mocks.stop).toHaveBeenCalledTimes(1)
+    expect(mocks.queueSiteRedeploy).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops a VM with no fingerprint saved, and a start in flight, but has nothing to stop without a VM", async () => {
+    mocks.state = { sandboxId: "site-1", credentialsFingerprint: null }
+    await onSiteCredentialsChanged(P)
+    expect(mocks.stop).toHaveBeenCalledTimes(1)
+    mocks.state = { sandboxId: null, startingUntil: new Date(), credentialsFingerprint: null }
+    await onSiteCredentialsChanged(P)
+    expect(mocks.stop).toHaveBeenCalledTimes(2)
+    mocks.state = { sandboxId: null, startingUntil: null }
+    await onSiteCredentialsChanged(P)
+    mocks.state = null
+    await onSiteCredentialsChanged(P)
+    expect(mocks.stop).toHaveBeenCalledTimes(2)
   })
 
   it("leaves the VM running while a build uses it", async () => {

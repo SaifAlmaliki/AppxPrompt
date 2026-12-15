@@ -51,6 +51,7 @@ import {
   listServiceSummaries,
   registerService as registerServiceDefinition,
 } from "@/lib/services/store"
+import { afterSiteCredentialsChanged } from "@/lib/site-server/credentials-changed"
 import { siteEnvNameProblem, siteServiceSlugProblem } from "@/lib/site-server/env-names"
 import { isSitePlan, pageFilePath, siteComponentPath, type SitePlan } from "@/lib/site-protocol"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
@@ -364,8 +365,12 @@ const registerService = tool<typeof serviceDefinitionSchema, WebPlannerContext>(
     const problem = siteServiceProblem(definition)
     if (problem) return `Service not saved: ${problem} Fix it and call register_service again.`
 
+    const wasConnected = ctx.services.some((service) => service.slug === definition.slug && service.status === "connected")
     const summary = await registerServiceDefinition(ctx.projectId, definition)
     if (typeof summary === "string") return `Service not saved: ${summary} Fix it and call register_service again.`
+    // A connected service's new fields or hosts change what the site's server holds, in the preview and live; when
+    // nothing it holds changed, that does nothing.
+    if (wasConnected || summary.status === "connected") afterSiteCredentialsChanged(ctx.projectId)
     const summaries = await listServiceSummaries(ctx.projectId)
     ctx.run.emit({ type: "services", services: summaries })
     ctx.services = plannerServices(summaries)

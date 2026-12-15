@@ -5,6 +5,8 @@
 // The AppxPrompt origin isn't an env var here: the generated files bake it in (lib/backend/config.ts,
 // lib/site-hosts.json), and publishing regenerates them, so nothing on the site reads NEXT_PUBLIC_APP_URL.
 
+import { createHash } from "node:crypto"
+
 import { parse } from "@babel/parser"
 
 import { isSiteProjectName, VercelError, type SiteEnvVar, type VercelSites } from "@/lib/publish/site/vercel"
@@ -220,6 +222,16 @@ export const SITE_ENV_MAX_BYTES = 60_000
 
 export function siteEnvBytes(vars: readonly SiteEnvVar[]): number {
   return vars.reduce((sum, v) => sum + Buffer.byteLength(v.key) + Buffer.byteLength(v.value), 0)
+}
+
+/**
+ * A digest of a live site's variables, names and values, saved after they're synced (`env_fingerprint`), so a
+ * credential change that leaves them as they are redeploys nothing. It holds no value: sha256 of the sorted
+ * [name, value] pairs.
+ */
+export function siteEnvFingerprint(vars: readonly SiteEnvVar[]): string {
+  const pairs = vars.map((v) => [v.key, v.value] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return createHash("sha256").update(JSON.stringify(pairs)).digest("hex")
 }
 
 /**

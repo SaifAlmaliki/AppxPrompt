@@ -2,8 +2,10 @@ import { NextResponse } from "next/server"
 
 import { errorResponse } from "@/lib/i18n/server"
 import { getProjectAccess } from "@/lib/project-access"
+import { isWebPlatform } from "@/lib/projects"
 import { validateValues } from "@/lib/services/definition"
 import {
+  listServiceSummaries,
   loadServiceSecrets,
   removeService,
   removeServiceValues,
@@ -54,10 +56,13 @@ export async function PUT(request: Request, context: Context) {
 
   try {
     if (action === "retest") {
+      const web = isWebPlatform(project.platform)
+      const before = web ? (await listServiceSummaries(project.id)).find((summary) => summary.slug === slug)?.status : undefined
       const service = await retestService(project.id, slug)
       if (!service) return errorResponse("serviceNotFound", 404)
-      // A new check result can connect or disconnect the service, which changes what a website's preview gets.
-      afterSiteCredentialsChanged(project.id)
+      // A new check result can connect or disconnect the service, which changes what a website's preview gets. One
+      // that leaves its status as it was changes nothing there.
+      if (!web || service.status !== before) afterSiteCredentialsChanged(project.id)
       return NextResponse.json({ service })
     }
 

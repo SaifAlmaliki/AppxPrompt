@@ -53,9 +53,12 @@ export interface SitePublishStore {
   recordUploadFiles(projectId: string, attemptId: string, files: SiteDeploymentFile[], expect?: StageExpectation): Promise<SitePublish | null>
   /**
    * Ends the running publish `attemptId`, with the same guards, and clears `upload_files`. Ready, in the same write,
-   * makes them `live_files`. A failure leaves the live address and `live_files` as they were.
+   * makes them `live_files`. A failure leaves the live address and `live_files` as they were, and clears
+   * `env_fingerprint`: what it synced may not be what the live deployment runs with.
    */
   finishAttempt(projectId: string, attemptId: string, outcome: SitePublishOutcome, expect?: StageExpectation): Promise<SitePublish | null>
+  /** Saves `env_fingerprint`, what the running publish `attemptId` has just synced, with the same guards. */
+  recordEnvFingerprint(projectId: string, attemptId: string, fingerprint: string, expect?: StageExpectation): Promise<SitePublish | null>
   /** Clears `env_stale` for the running publish `attemptId`, with the same guards, before it reads the env it syncs. */
   clearEnvStale(projectId: string, attemptId: string, expect?: StageExpectation): Promise<SitePublish | null>
   /**
@@ -157,9 +160,15 @@ export function clipErrorOutput(output: string | null): string | null {
   return output !== null && output.length > ERROR_OUTPUT_MAX ? output.slice(-ERROR_OUTPUT_MAX) : output
 }
 
-/** The file manifests a finished publish sets: ready makes `uploaded` (the row's upload_files) the live ones. */
-export function finishedFiles<T>(outcome: SitePublishOutcome, uploaded: T): { liveFiles: T; uploadFiles: null } | { uploadFiles: null } {
-  return outcome.status === "ready" ? { liveFiles: uploaded, uploadFiles: null } : { uploadFiles: null }
+/**
+ * The file manifests a finished publish sets: ready makes `uploaded` (the row's upload_files) the live ones. A
+ * failure also forgets the env fingerprint, so the next credential change redeploys.
+ */
+export function finishedFiles<T>(
+  outcome: SitePublishOutcome,
+  uploaded: T,
+): { liveFiles: T; uploadFiles: null } | { uploadFiles: null; envFingerprint: null } {
+  return outcome.status === "ready" ? { liveFiles: uploaded, uploadFiles: null } : { uploadFiles: null, envFingerprint: null }
 }
 
 /** The columns a finished publish sets. */
@@ -291,6 +300,15 @@ export const dbSitePublishStore: SitePublishStore = {
     return row ?? null
   },
 
+  async recordEnvFingerprint(projectId, attemptId, fingerprint, expect) {
+    const [row] = await db
+      .update(sitePublishes)
+      .set({ envFingerprint: fingerprint, updatedAt: new Date() })
+      .where(attemptIs(projectId, attemptId, expect))
+      .returning()
+    return row ?? null
+  },
+
   async clearEnvStale(projectId, attemptId, expect) {
     const [row] = await db
       .update(sitePublishes)
@@ -358,6 +376,8 @@ export const dbSitePublishStore: SitePublishStore = {
         step: null,
         gateStep: null,
         deploymentId: null,
+        // It may have synced an env the live deployment doesn't run with.
+        envFingerprint: null,
         updatedAt: new Date(),
       })
       .where(and(eq(sitePublishes.projectId, projectId), eq(sitePublishes.status, "deploying")))
@@ -432,6 +452,7 @@ export const dbSitePublishStore: SitePublishStore = {
       suspendedAt: at,
       suspendedBy: by,
       suspendedReason: reason,
+      envFingerprint: null,
       updatedAt: new Date(),
     }
     const [row] = await db

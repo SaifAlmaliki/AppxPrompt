@@ -1,5 +1,5 @@
 {
-  "id": "f9c2de9d-ef05-44e5-8a9a-e4d2efc2a4f8",
+  "id": "2c7062e9-3ce7-42cb-87d8-b6bc871cac33",
   "prevId": "7063ad53-2452-46e0-a28a-874f3c807161",
   "version": "7",
   "dialect": "postgresql",
@@ -2447,6 +2447,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "env_fingerprint": {
+          "name": "env_fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "redeploy_day": {
           "name": "redeploy_day",

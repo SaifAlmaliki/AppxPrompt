@@ -27,6 +27,7 @@ import {
   SITE_ENV_MAX_BYTES,
   SITE_ENV_SOURCES,
   siteEnvBytes,
+  siteEnvFingerprint,
   siteEnvVars,
   syncSiteEnv,
   type EnvRequirement,
@@ -429,6 +430,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
     const { name, vercelProjectId } = site
     // By name, which the env calls take only when it's a site's: a variable the site no longer has goes.
     await syncSiteEnv(vercel, name, vars)
+    if (!(await deps.store.recordEnvFingerprint(projectId, attemptId, siteEnvFingerprint(vars), { gateStep: run.claimed }))) return null
 
     // A delivery that died after creating the deployment left it behind: it's adopted, never made twice.
     let deploymentId = await vercel.findDeploymentByMeta(vercelProjectId, "appxAttempt", attemptId)
@@ -504,6 +506,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
     if (!(await move(run, {}))) return null
     const name = siteProjectName(projectId)
     await syncSiteEnv(vercel, name, vars)
+    if (!(await deps.store.recordEnvFingerprint(projectId, attemptId, siteEnvFingerprint(vars), { gateStep: run.claimed }))) return null
 
     if (!(await deps.store.recordUploadFiles(projectId, attemptId, files, { gateStep: run.claimed }))) return null
     // A delivery that died after creating the deployment left it behind: it's adopted, never made twice.
@@ -522,8 +525,17 @@ export function createSitePublisher(deps: SitePublishDeps) {
     return null
   }
 
-  /** The redeploy goes on, in the same attempt, as a full publish from the check: the stored files, built again. */
+  /**
+   * The redeploy goes on, in the same attempt, as a full publish from the check: the stored files, built again. Not
+   * while the agent is building, whose half-done files would go live: the redeploy fails, the change is kept
+   * (`env_stale`), and the owner's next publish carries it.
+   */
   async function publishInstead(run: Run, why: string): Promise<Next> {
+    if (await deps.agentBusy(run.projectId)) {
+      console.error(`The website of project ${run.projectId} wasn't redeployed with its new credentials: ${why}, and the agent is working on it.`)
+      await deps.store.markEnvStale(run.projectId, { whileDeploying: false })
+      return stopAfter(fail(run.projectId, run.attemptId, "sitePublishRedeployFailed", { expect: { gateStep: run.claimed }, followUp: false }))
+    }
     console.error(`Redeploying the website of project ${run.projectId} publishes it in full, since ${why}.`)
     if (siteNeedsBackend(run.plan)) return stopAfter(failRun(run, "sitePublishNeedsBackend"))
     return (await move(run, { step: "checking", gateStep: queued("open", deps.now()) })) ? 0 : null
@@ -829,6 +841,24 @@ export function createSitePublisher(deps: SitePublishDeps) {
     return redeployNow(projectId)
   }
 
+  /**
+   * Whether the live site's variables, as the project has them now, differ from what its last env sync sent
+   * (`env_fingerprint`): only then does a credential change need a redeploy. True whenever that can't be told: no
+   * sync recorded, the publish that made it failed or stopped, no sites team, or the values can't be read.
+   */
+  async function envChanged(projectId: string): Promise<boolean> {
+    const row = await deps.store.get(projectId)
+    const sites = deps.sites()
+    if (!row?.envFingerprint || !row.name || !sites) return true
+    try {
+      const { vars } = siteEnvVars([], await envContext(projectId, row.name, sites.config))
+      return siteEnvFingerprint(vars) !== row.envFingerprint
+    } catch (error) {
+      logFailure(projectId, "comparing its variables with the live ones", error)
+      return true
+    }
+  }
+
   async function redeployNow(projectId: string): Promise<SitePublish | null> {
     for (let tries = 0; tries < REDEPLOY_TRIES; tries++) {
       const row = await deps.store.get(projectId)
@@ -921,7 +951,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
     await sites.vercel.deleteProject(siteProjectName(projectId))
   }
 
-  return { start, startSystemPublish, redeploy, advance, refresh, rename, setBadge, teardown }
+  return { start, startSystemPublish, redeploy, envChanged, advance, refresh, rename, setBadge, teardown }
 }
 
 export type SitePublisher = ReturnType<typeof createSitePublisher>
@@ -1066,6 +1096,19 @@ export async function queueSiteRedeploy(projectId: string): Promise<void> {
     await productionSitePublisher().redeploy(projectId)
   } catch (error) {
     logFailure(projectId, "redeploying it with its new credentials", error)
+  }
+}
+
+/**
+ * Whether a credential change changed the live website's variables (`envChanged`), so it needs a redeploy. True when
+ * that can't be told. Never throws.
+ */
+export async function liveSiteEnvChanged(projectId: string): Promise<boolean> {
+  try {
+    return await productionSitePublisher().envChanged(projectId)
+  } catch (error) {
+    logFailure(projectId, "comparing its variables with the live ones", error)
+    return true
   }
 }
 

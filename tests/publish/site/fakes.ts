@@ -265,6 +265,7 @@ export function blankSitePublish(projectId: string, now = new Date()): SitePubli
     liveFiles: null,
     uploadFiles: null,
     envStale: false,
+    envFingerprint: null,
     redeployDay: null,
     redeployCount: 0,
     createdAt: now,
@@ -339,6 +340,11 @@ export function memorySitePublishStore(): SitePublishStore & {
       if (!row || !stageIs(row, expect)) return null
       return upsert(projectId, { ...outcomeValues(outcome), ...finishedFiles(outcome, row.uploadFiles) })
     },
+    async recordEnvFingerprint(projectId, attemptId, fingerprint, expect) {
+      const row = attempt(projectId, attemptId)
+      if (!row || !stageIs(row, expect)) return null
+      return upsert(projectId, { envFingerprint: fingerprint })
+    },
     async clearEnvStale(projectId, attemptId, expect) {
       const row = attempt(projectId, attemptId)
       if (!row || !stageIs(row, expect)) return null
@@ -371,7 +377,7 @@ export function memorySitePublishStore(): SitePublishStore & {
     async stopAttempt(projectId) {
       const row = rows.get(projectId)
       if (row?.status !== "deploying") return
-      upsert(projectId, { status: row.liveUrl ? "ready" : "idle", attemptId: null, step: null, gateStep: null, deploymentId: null })
+      upsert(projectId, { status: row.liveUrl ? "ready" : "idle", attemptId: null, step: null, gateStep: null, deploymentId: null, envFingerprint: null })
     },
     async claimName(projectId, name, userId, at) {
       const current = rows.get(projectId)?.name ?? null
@@ -405,6 +411,7 @@ export function memorySitePublishStore(): SitePublishStore & {
         suspendedAt: at,
         suspendedBy: by,
         suspendedReason: reason,
+        envFingerprint: null,
       })
     },
     async unsuspend(projectId) {

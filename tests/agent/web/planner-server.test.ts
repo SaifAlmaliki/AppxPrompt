@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   register: vi.fn(async () => ({ status: "missing" })),
   summaries: vi.fn(async () => [] as unknown[]),
   stored: null as unknown,
+  credentialsChanged: vi.fn((_projectId: string) => {}),
 }))
 
 vi.mock("@openai/agents", () => ({
@@ -37,6 +38,7 @@ vi.mock("@/lib/services/store", () => ({
   listServiceSummaries: mocks.summaries,
   registerService: mocks.register,
 }))
+vi.mock("@/lib/site-server/credentials-changed", () => ({ afterSiteCredentialsChanged: mocks.credentialsChanged }))
 vi.mock("@/lib/agent/web/site-plan", async (importActual) => ({
   ...(await importActual<object>()),
   mergeSitePlan: vi.fn(async (_projectId: string, changes: object) => (mocks.stored = { ...(mocks.stored as object), ...changes })),
@@ -370,6 +372,22 @@ describe("the service tools", () => {
     expect(mocks.register).toHaveBeenCalledWith(P, expect.objectContaining({ slug: "stripe" }))
     expect(emit).toHaveBeenCalledWith({ type: "service-request", slug: "stripe" })
     expect(ctx.services.map((service) => service.slug)).toEqual(["stripe"])
+  })
+
+  it("tells the site's preview and live site when it updates a connected service, and only then", async () => {
+    // A new service has no values yet, so nothing the site holds changes.
+    await toolOf("register_service").execute(STRIPE, { context: context().ctx })
+    expect(mocks.credentialsChanged).not.toHaveBeenCalled()
+
+    const connected = [{ slug: "stripe", name: "Stripe", status: "connected", fields: [{ name: "STRIPE_SECRET_KEY", set: true }] }]
+    mocks.register.mockResolvedValueOnce({ status: "connected" })
+    expect(await toolOf("register_service").execute(STRIPE, { context: context({ services: connected } as never).ctx })).toBe("Already connected.")
+    expect(mocks.credentialsChanged).toHaveBeenCalledWith(P)
+
+    // An update that drops the connected service's values disconnects it, which changes what the site holds too.
+    mocks.credentialsChanged.mockClear()
+    await toolOf("register_service").execute(STRIPE, { context: context({ services: connected } as never).ctx })
+    expect(mocks.credentialsChanged).toHaveBeenCalledWith(P)
   })
 
   it("refuses a slug or a name the website's server keeps, without saving", async () => {

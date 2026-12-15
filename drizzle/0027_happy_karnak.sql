@@ -11,6 +11,7 @@ ALTER TABLE "server_route_calls" ADD COLUMN "source" text;--> statement-breakpoi
 ALTER TABLE "site_publishes" ADD COLUMN "live_files" jsonb;--> statement-breakpoint
 ALTER TABLE "site_publishes" ADD COLUMN "upload_files" jsonb;--> statement-breakpoint
 ALTER TABLE "site_publishes" ADD COLUMN "env_stale" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "site_publishes" ADD COLUMN "env_fingerprint" text;--> statement-breakpoint
 ALTER TABLE "site_publishes" ADD COLUMN "redeploy_day" date;--> statement-breakpoint
 ALTER TABLE "site_publishes" ADD COLUMN "redeploy_count" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE "site_sandboxes" ADD COLUMN "credentials_fingerprint" text;--> statement-breakpoint

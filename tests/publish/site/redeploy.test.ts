@@ -307,6 +307,35 @@ describe("falling back to a full publish", () => {
     expect(c.vercel.calls.createDeployment.at(-1)!.meta.appxAttempt).toBe(begun.attemptId)
     expect(c.lastEnv()).toBe(NEW_KEY)
   })
+
+  it("never publishes in full while the agent is building: it fails, keeps the change, and starts no check", async () => {
+    const c = await liveSite()
+    await c.store.rows.set(ID, { ...(await c.store.get(ID))!, liveFiles: null })
+    c.deps.agentBusy = async () => true
+    const begun = (await c.publisher.redeploy(ID))!
+    await c.settle()
+    expect(c.deps.gate).not.toHaveBeenCalled()
+    expect(c.deps.openVm).not.toHaveBeenCalled()
+    expect(c.deps.refreshGenerated).not.toHaveBeenCalled()
+    expect(c.vercel.calls.createDeployment.at(-1)!.meta.appxAttempt).not.toBe(begun.attemptId)
+    const failed = (await c.store.get(ID))!
+    expect(failed).toMatchObject({ status: "failed", attemptId: begun.attemptId, liveUrl: c.live.liveUrl, envStale: true })
+    expect(failureText(failed.error, t)).toBe(text("sitePublishRedeployFailed"))
+    // No redeploy follows the failure: the owner's next publish carries the change.
+    expect(c.jobs.queue).toEqual([])
+  })
+
+  it("never publishes in full while the agent is building, when Vercel no longer has the live files", async () => {
+    const c = await liveSite()
+    c.vercel.uploads.clear()
+    c.deps.agentBusy = async () => true
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.deps.gate).not.toHaveBeenCalled()
+    const failed = (await c.store.get(ID))!
+    expect(failed).toMatchObject({ status: "failed", liveUrl: c.live.liveUrl, envStale: true })
+    expect(c.jobs.queue).toEqual([])
+  })
 })
 
 describe("a running publish", () => {
@@ -354,6 +383,59 @@ describe("a running publish", () => {
     expect(c.redeploys()).toHaveLength(1)
     expect(c.redeploys()[0].files).toEqual(c.live.liveFiles)
     expect(c.lastEnv()).toBe(NEW_KEY)
+  })
+})
+
+describe("whether the live env would change (env_fingerprint)", () => {
+  it("records what each publish synced, so the same values change nothing and new ones do", async () => {
+    const c = await liveSite()
+    c.setServices(services(OLD_KEY))
+    expect((await c.store.get(ID))!.envFingerprint).toMatch(/^[0-9a-f]{64}$/)
+    expect(await c.publisher.envChanged(ID)).toBe(false)
+    expect(JSON.stringify(await c.store.get(ID))).not.toContain(OLD_KEY)
+
+    c.setServices(services(NEW_KEY))
+    expect(await c.publisher.envChanged(ID)).toBe(true)
+    // A host or a secret's name the site's code reads changes it too.
+    c.setServices({ ...services(OLD_KEY), allowedHosts: ["api.openai.com", "api.stripe.com"] })
+    expect(await c.publisher.envChanged(ID)).toBe(true)
+    c.setServices({ ...services(OLD_KEY), secretNames: [] })
+    expect(await c.publisher.envChanged(ID)).toBe(true)
+  })
+
+  it("records what a redeploy synced", async () => {
+    const c = await liveSite()
+    expect(await c.publisher.envChanged(ID)).toBe(true)
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    await c.ready()
+    expect(await c.publisher.envChanged(ID)).toBe(false)
+  })
+
+  it("counts as changed when unknown: never synced, a failed publish, a stopped one, or no sites team", async () => {
+    const fresh = publisherHarness()
+    expect(await fresh.publisher.envChanged(ID)).toBe(true)
+
+    const c = await liveSite()
+    c.setServices(services(OLD_KEY))
+    vi.mocked(c.deps.gate).mockResolvedValue({ ok: false, step: "build", output: "Type error" } as never)
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    expect((await c.store.get(ID))!).toMatchObject({ status: "failed", envFingerprint: null })
+    expect(await c.publisher.envChanged(ID)).toBe(true)
+
+    const stopped = await liveSite()
+    stopped.setServices(services(OLD_KEY))
+    await stopped.store.stopAttempt(ID)
+    expect(await stopped.publisher.envChanged(ID)).toBe(false)
+    await stopped.publisher.start(SITE_PROJECT, FREE_USER)
+    await stopped.store.stopAttempt(ID)
+    expect(await stopped.publisher.envChanged(ID)).toBe(true)
+
+    const unconfigured = await liveSite()
+    unconfigured.setServices(services(OLD_KEY))
+    unconfigured.deps.sites = () => null
+    expect(await unconfigured.publisher.envChanged(ID)).toBe(true)
   })
 })
 

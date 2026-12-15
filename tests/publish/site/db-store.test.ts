@@ -359,5 +359,27 @@ describe("dbSitePublishStore env_stale and the redeploy count", () => {
     expect(fake.state.log).toEqual(["update site_publishes"])
     expect(fake.state.wheres[0]).toContain('"site_publishes"."status" = $')
     expect(fake.state.wheres[0]).toContain('"deploying"')
+    expect(fake.state.sets[0]).toMatchObject({ envFingerprint: null })
+  })
+})
+
+describe("dbSitePublishStore env_fingerprint", () => {
+  it("records what the running attempt synced, only while it holds its claimed stage", async () => {
+    expect(await dbSitePublishStore.recordEnvFingerprint("p1", "att-1", "f".repeat(64), { gateStep: "upload:0:0@1" })).toBeNull()
+    expect(fake.state.sets[0]).toMatchObject({ envFingerprint: "f".repeat(64) })
+    expect(Object.keys(fake.state.sets[0]).sort()).toEqual(["envFingerprint", "updatedAt"])
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."attempt_id" = $')
+    expect(fake.state.wheres[0]).toContain('"upload:0:0@1"')
+  })
+
+  it("forgets it when a publish fails or the site is suspended, and keeps it when one goes live", async () => {
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0 })
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "failed", error: "e", errorOutput: null })
+    const [ready, failed] = fake.state.sets
+    expect(ready).not.toHaveProperty("envFingerprint")
+    expect(failed).toMatchObject({ envFingerprint: null })
+    fake.state.respond = (label) => (label === "insert site_publishes" ? [{ projectId: "p1" }] : [])
+    await dbSitePublishStore.suspend("p1", { by: 1, reason: null, at: T0 })
+    expect(fake.state.values.at(-1)).toMatchObject({ envFingerprint: null })
   })
 })
