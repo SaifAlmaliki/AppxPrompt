@@ -8,6 +8,7 @@ import { translatorFor } from "@/lib/i18n/server"
 import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
 import type { PublishedSiteServices } from "@/lib/publish/site/env"
 import { parseStageToken, REDEPLOY_DAILY_LIMIT, STAGE_LEASE_MS, takesSnapshot, toSiteSummary } from "@/lib/publish/site/publish"
+import { PUBLISH_STALE_MS } from "@/lib/publish/site/store"
 import type { VercelSites } from "@/lib/publish/site/vercel"
 
 import { FREE_USER, SITE_PROJECT } from "./fixtures"
@@ -215,6 +216,42 @@ describe("a redeploy", () => {
     expect((await c.store.get(ID))!).toMatchObject({ status: "suspended", liveUrl: c.live.liveUrl })
   })
 
+  it("never makes the site's Vercel project, so a teardown after its claim leaves none behind", async () => {
+    const c = await liveSite()
+    const ensured = c.vercel.calls.ensureProject.length
+    c.deps.services = async () => {
+      // Between the claim and the first Vercel call.
+      await c.publisher.teardown(ID)
+      return services(NEW_KEY)
+    }
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.vercel.calls.ensureProject.length).toBe(ensured)
+    expect(c.vercel.calls.deleteProject).toEqual([`site-${ID}`])
+    expect(c.vercel.projects.has(`site-${ID}`)).toBe(false)
+    expect(c.vercel.calls.upsertEnv).toHaveLength(1)
+    expect(c.redeploys()).toHaveLength(0)
+  })
+
+  it("makes no Vercel project call even when it runs to the end", async () => {
+    const c = await liveSite()
+    const ensured = c.vercel.calls.ensureProject.length
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.vercel.calls.ensureProject.length).toBe(ensured)
+    expect(c.redeploys()[0].projectId).toBe(c.live.vercelProjectId)
+  })
+
+  it("fails as a redeploy when the watchdog gives up on it before a deployment", async () => {
+    const c = await liveSite()
+    await c.publisher.redeploy(ID)
+    c.jobs.queue.length = 0
+    c.clock.advance(PUBLISH_STALE_MS + 1)
+    const failed = (await c.publisher.refresh(ID))!
+    expect(failed).toMatchObject({ status: "failed", liveUrl: c.live.liveUrl })
+    expect(failureText(failed.error, t)).toBe(text("sitePublishRedeployFailed"))
+  })
+
   it("makes no deployment when the site is torn down mid-redeploy", async () => {
     const c = await liveSite()
     const vercel = c.vercel.vercel as VercelSites
@@ -245,6 +282,19 @@ describe("falling back to a full publish", () => {
     expect(c.lastEnv()).toBe(NEW_KEY)
     const live = await c.ready()
     expect(live.status).toBe("ready")
+  })
+
+  it("publishes in full when the row has no Vercel project, rather than make one itself", async () => {
+    const c = await liveSite()
+    c.store.rows.set(ID, { ...(await c.store.get(ID))!, vercelProjectId: null })
+    const ensured = c.vercel.calls.ensureProject.length
+    const begun = (await c.publisher.redeploy(ID))!
+    await c.settle()
+    expect(c.redeploys()).toHaveLength(0)
+    expect(c.deps.gate).toHaveBeenCalledTimes(1)
+    // The full publish's upload stage makes it, under the guards a publish has.
+    expect(c.vercel.calls.ensureProject.length).toBe(ensured + 1)
+    expect(c.vercel.calls.createDeployment.at(-1)!.meta.appxAttempt).toBe(begun.attemptId)
   })
 
   it("publishes in full when there's no record of the live files", async () => {
@@ -318,6 +368,30 @@ describe("coalescing and the daily cap", () => {
     expect(c.jobs.queue).toEqual([])
     expect(c.redeploys()).toHaveLength(1)
     expect((await c.store.get(ID))!).toMatchObject({ envStale: false, redeployCount: 1 })
+  })
+
+  it("makes one redeploy of two changes at once: the loser takes its count back and marks the env", async () => {
+    const c = await liveSite()
+    const uncount = vi.spyOn(c.store, "uncountRedeploy")
+    const results = await Promise.all([c.publisher.redeploy(ID), c.publisher.redeploy(ID)])
+    expect(results.filter((row) => row !== null)).toHaveLength(1)
+    expect(uncount).toHaveBeenCalledTimes(1)
+    expect(await c.store.get(ID)).toMatchObject({ status: "deploying", envStale: true, redeployCount: 1 })
+    expect(c.jobs.queue).toHaveLength(1)
+    await c.settle()
+    await c.ready()
+    expect(c.redeploys()).toHaveLength(1)
+    expect(c.jobs.queue).toEqual([])
+  })
+
+  it("refuses the owner's publish while a redeploy runs, and doesn't count it", async () => {
+    const c = await liveSite()
+    await c.publisher.redeploy(ID)
+    const usage = new Map(c.store.usage)
+    const error = await c.publisher.start(SITE_PROJECT, FREE_USER).catch((cause: unknown) => cause)
+    expect(error).toMatchObject({ key: "sitePublishRunning", status: 409 })
+    expect(c.store.usage).toEqual(usage)
+    expect(parseStageToken((await c.store.get(ID))!.gateStep)).toMatchObject({ stage: "redeploy" })
   })
 
   it(`redeploys at most ${REDEPLOY_DAILY_LIMIT} times a UTC day, then leaves the change for the next publish`, async () => {

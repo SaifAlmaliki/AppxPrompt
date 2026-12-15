@@ -200,6 +200,18 @@ export function takesSnapshot(row: Pick<SitePublish, "status" | "step" | "gateSt
   return row.step === "checking" || (row.step === "uploading" && !isRedeploy(row))
 }
 
+/**
+ * Whether the row's publish may still call `ensureProject`, so deleting the site now could leave a Vercel project
+ * behind: its upload stage, and the checking stages before it. A redeploy's stage never makes the project (it deploys
+ * to the saved one); one that falls back goes through checking first, so it counts from then on. While building or
+ * going live, teardown stops it before any project call. The same rows as `takesSnapshot` today, kept apart since the
+ * two guard different things.
+ */
+export function mayCreateSiteProject(row: Pick<SitePublish, "status" | "step" | "gateStep">): boolean {
+  if (row.status !== "deploying") return false
+  return row.step === "checking" || (row.step === "uploading" && !isRedeploy(row))
+}
+
 /** A site that saves data, or has pages only a signed-in visitor or the owner may see, can't go live without a backend. */
 export function siteNeedsBackend(plan: SitePlan): boolean {
   if (plan.backend) return false
@@ -481,20 +493,26 @@ export function createSitePublisher(deps: SitePublishDeps) {
     const { vercel } = run.sites
     const files = run.row.liveFiles
     if (!files || files.length === 0) return publishInstead(run, "there's no record of its live files")
+    // The live site's project, never `ensureProject`: a redeploy makes no project, so a teardown that lands between
+    // its claim and a Vercel call can't leave one behind. A live site always has it saved.
+    const vercelProjectId = run.row.vercelProjectId
+    if (!vercelProjectId) return publishInstead(run, "it has no Vercel project saved")
     // The live files' lib/env.ts required nothing the publisher doesn't send when they went live.
     const vars = await deployEnv(run, [])
     if (!vars) return null
-    const site = await claimSiteProject(run)
-    if (!site) return null
-    await syncSiteEnv(vercel, site.name, vars)
+    // A redeploy that was stopped or taken over makes no Vercel call at all.
+    if (!(await move(run, {}))) return null
+    const name = siteProjectName(projectId)
+    await syncSiteEnv(vercel, name, vars)
 
     if (!(await deps.store.recordUploadFiles(projectId, attemptId, files, { gateStep: run.claimed }))) return null
     // A delivery that died after creating the deployment left it behind: it's adopted, never made twice.
-    let deploymentId = await vercel.findDeploymentByMeta(site.vercelProjectId, "appxAttempt", attemptId)
+    let deploymentId = await vercel.findDeploymentByMeta(vercelProjectId, "appxAttempt", attemptId)
     if (!deploymentId) {
       const meta = { appxAttempt: attemptId, appxProject: projectId, appxReason: "credentials" }
       try {
-        deploymentId = (await vercel.createDeployment({ projectId: site.vercelProjectId, name: site.name, files, meta })).id
+        // To the saved project, by id, as the upload's deployment goes.
+        deploymentId = (await vercel.createDeployment({ projectId: vercelProjectId, name, files, meta })).id
       } catch (error) {
         if (!(error instanceof VercelMissingFilesError)) throw error
         return publishInstead(run, "Vercel no longer has its live files")
@@ -589,7 +607,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
           { deploymentId: found, step: "building", gateStep: token.stage === "redeploy" ? queued("redeploy", now) : null },
           expect,
         )
-      : await fail(row.projectId, attemptId, "sitePublishNeverReached", { expect })
+      : await fail(row.projectId, attemptId, token.stage === "redeploy" ? "sitePublishRedeployFailed" : "sitePublishNeverReached", { expect })
     return next ?? deps.store.get(row.projectId)
   }
 

@@ -108,8 +108,23 @@ describe("DELETE /api/projects/[projectId] for a website", () => {
     expect(mocks.deleted).toEqual([])
   })
 
-  it.each(["building", "going-live"])("deletes while a publish is %s, which teardown stops", async (step) => {
-    mocks.refresh.mockResolvedValue({ status: "deploying", step })
+  it.each([
+    ["checking", "open:0:0~1"],
+    ["checking", "build:0:0@1"],
+    ["uploading", "upload:0:0@1"],
+  ])("refuses while a publish may still make the site's Vercel project (%s, %s)", async (step, gateStep) => {
+    mocks.refresh.mockResolvedValue({ status: "deploying", step, gateStep })
+    expect(await remove()).toEqual({ status: 409, body: { key: "sitePublishRunning" } })
+    expect(mocks.deleteSiteHosting).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["building", null],
+    ["going-live", null],
+    ["uploading", "redeploy:0:0@1"],
+    ["building", "redeploy:0:0~1"],
+  ])("deletes while a publish is %s (%s), which teardown stops and which makes no project", async (step, gateStep) => {
+    mocks.refresh.mockResolvedValue({ status: "deploying", step, gateStep })
     expect(await remove()).toEqual({ status: 200, body: { ok: true } })
     expect(mocks.order).toEqual(["hosting", "db.delete"])
   })

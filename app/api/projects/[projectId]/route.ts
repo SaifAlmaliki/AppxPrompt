@@ -94,9 +94,11 @@ export async function DELETE(_request: Request, context: Context) {
 
   if (isWebPlatform(project.platform)) {
     // Loaded here, so deleting a mobile project never loads the publisher.
-    const { publishSnapshotRunning } = await import("@/lib/publish/site/snapshot")
-    if (await publishSnapshotRunning(project)) return error("sitePublishRunning", 409)
-    const { deleteSiteHosting } = await import("@/lib/publish/site/publish")
+    const { deleteSiteHosting, mayCreateSiteProject, refreshSitePublish } = await import("@/lib/publish/site/publish")
+    // A publish that may still make the site's Vercel project would make it again after the teardown deleted it.
+    // Refreshed first, so a publish that died doesn't block the delete.
+    const site = await refreshSitePublish(project.id)
+    if (site && mayCreateSiteProject(site)) return error("sitePublishRunning", 409)
     try {
       await deleteSiteHosting(project.id, user.id)
     } catch (cause) {
