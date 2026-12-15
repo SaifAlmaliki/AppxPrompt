@@ -30,6 +30,13 @@ describe("staleSitePaths", () => {
       expect(staleSitePaths(stored, plan)).not.toContain(kept)
   })
 
+  it("keeps the planned server routes' files and the helpers, and drops a route the plan no longer has", () => {
+    const book = { id: "book", path: "app/api/book/route.ts", purpose: "Books", services: [], access: "public" as const, kind: "function" as const }
+    const withRoute = { ...plan, serverRoutes: [book] }
+    const files = ["app/api/book/route.ts", "app/api/old/route.ts", "server/availability.ts", "server/availability.test.ts"].map((path) => ({ path, content: "" }))
+    expect(staleSitePaths(files, withRoute)).toEqual(["app/api/old/route.ts"])
+  })
+
   it("never returns a file under public/", () => {
     expect(staleSitePaths([{ path: "public/logo.svg", content: "<svg/>" }], plan)).toEqual([])
     expect(staleSitePaths([{ path: "public/images/hero.svg", content: "<svg/>" }], plan)).toEqual([])

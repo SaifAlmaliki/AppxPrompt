@@ -154,7 +154,7 @@ describe("trying a failed website build again", () => {
     ])
 
     const filePaths = new Set((s.rows.site_files as { path: string }[]).map((file) => file.path))
-    expect(nextSiteStep({ plan, pages, filePaths, build: freshBuild })).toEqual({ kind: "page", pageId: "services", stage: "write" })
+    expect(nextSiteStep({ plan, pages, filePaths, serverRows: [], build: freshBuild })).toEqual({ kind: "page", pageId: "services", stage: "write" })
   })
 
   it("runs the gate again, for nothing, when every page is built and only the gate failed", async () => {
@@ -171,6 +171,6 @@ describe("trying a failed website build again", () => {
     await startBuild(project, plan, [], charge)
     const pages = s.rows.site_pages as unknown as SitePageRow[]
     const filePaths = new Set(plan.pages.map((page) => pageFilePath(page)))
-    expect(nextSiteStep({ plan, pages, filePaths, build: freshBuild })).toEqual({ kind: "gate" })
+    expect(nextSiteStep({ plan, pages, filePaths, serverRows: [], build: freshBuild })).toEqual({ kind: "gate" })
   })
 })

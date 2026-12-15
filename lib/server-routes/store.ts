@@ -8,8 +8,12 @@ import type { ScreenStatus } from "@/lib/agent-protocol"
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-export function listServerRoutes(projectId: string): Promise<ServerRoute[]> {
-  return db.select().from(serverRoutes).where(eq(serverRoutes.projectId, projectId)).orderBy(asc(serverRoutes.path))
+/** Runs `work` in `tx` when one is given, and in a transaction of its own otherwise. */
+const inTransaction = <T>(tx: Transaction | undefined, work: (tx: Transaction) => Promise<T>): Promise<T> =>
+  tx ? work(tx) : db.transaction(work)
+
+export function listServerRoutes(projectId: string, tx?: Transaction): Promise<ServerRoute[]> {
+  return (tx ?? db).select().from(serverRoutes).where(eq(serverRoutes.projectId, projectId)).orderBy(asc(serverRoutes.path))
 }
 
 /**
@@ -19,10 +23,11 @@ export function listServerRoutes(projectId: string): Promise<ServerRoute[]> {
 export async function prepareServerRoutes(
   projectId: string,
   plan: { serverRoutes?: { path: string; kind: "function" | "agent"; purpose: string }[] },
+  tx?: Transaction,
 ): Promise<ServerRoute[]> {
   const planned = plan.serverRoutes ?? []
   const paths = planned.map((route) => route.path)
-  await db.transaction(async (tx) => {
+  await inTransaction(tx, async (tx) => {
     const existing = await tx.select().from(serverRoutes).where(eq(serverRoutes.projectId, projectId))
     const byPath = new Map(existing.map((row) => [row.path, row]))
 
@@ -46,7 +51,7 @@ export async function prepareServerRoutes(
     const routeRows = and(eq(serverRoutes.projectId, projectId), inArray(serverRoutes.kind, ["function", "agent"]))
     await tx.delete(serverRoutes).where(paths.length > 0 ? and(routeRows, notInArray(serverRoutes.path, paths)) : routeRows)
   })
-  return listServerRoutes(projectId)
+  return listServerRoutes(projectId, tx)
 }
 
 export async function setServerRouteStatus(
@@ -68,8 +73,14 @@ export async function setServerRouteStatus(
 export type SelfTestRecord = { status: "passed" | "failed" | "skipped"; detail: string | null }
 
 /** Saves a finished route, and in the same transaction drops its queued change, if it had one, from the plan. */
-export async function finishServerRoute(projectId: string, path: string, code: string, selfTest: SelfTestRecord | null = null): Promise<ServerRoute> {
-  return db.transaction(async (tx) => {
+export async function finishServerRoute(
+  projectId: string,
+  path: string,
+  code: string,
+  selfTest: SelfTestRecord | null = null,
+  tx?: Transaction,
+): Promise<ServerRoute> {
+  return inTransaction(tx, async (tx) => {
     await tx
       .update(projects)
       .set({ plan: sql`${projects.plan} #- ${`{pendingChanges,serverRoutes,"${path}"}`}::text[]` })
@@ -84,8 +95,8 @@ export async function finishServerRoute(projectId: string, path: string, code: s
   })
 }
 
-export async function saveServerHelper(projectId: string, path: string, purpose: string, code: string): Promise<ServerRoute> {
-  const [row] = await db
+export async function saveServerHelper(projectId: string, path: string, purpose: string, code: string, tx?: Transaction): Promise<ServerRoute> {
+  const [row] = await (tx ?? db)
     .insert(serverRoutes)
     .values({ projectId, path, kind: "helper", purpose, code, status: "done" })
     .onConflictDoUpdate({
@@ -105,6 +116,19 @@ export function failWaitingServerRoutes(projectId: string): Promise<ServerRoute[
     .update(serverRoutes)
     .set({ status: "failed" })
     .where(and(eq(serverRoutes.projectId, projectId), inArray(serverRoutes.status, ["pending", "generating"])))
+    .returning()
+}
+
+/**
+ * Fails built routes again, without their code, so they're priced as not built and the next build writes them anew.
+ * A website's quality gate does this to the routes it blames.
+ */
+export function unbuildServerRoutes(tx: Transaction, projectId: string, paths: string[]): Promise<ServerRoute[]> {
+  if (paths.length === 0) return Promise.resolve([])
+  return tx
+    .update(serverRoutes)
+    .set({ status: "failed", code: null, selfTest: null, selfTestDetail: null })
+    .where(and(eq(serverRoutes.projectId, projectId), inArray(serverRoutes.path, paths), inArray(serverRoutes.kind, ["function", "agent"])))
     .returning()
 }
 

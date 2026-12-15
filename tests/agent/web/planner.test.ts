@@ -554,6 +554,15 @@ describe("confirm_plan", () => {
     expect(ctx.confirmed).toBe(true)
   })
 
+  it("prices the plan's server routes like pages, counting the built ones as paid for", async () => {
+    const route = (id: string) => ({ id, path: `app/api/${id}/route.ts`, purpose: id, services: [], access: "public" as const, kind: "function" as const })
+    const plan = { ...proposed({ pages: proposed().pages.slice(0, 1) }), serverRoutes: [route("book"), route("quote")] }
+    const unbuilt = context({ plan, account: { plan: "free", credits: 20 }, serverRows: [] })
+    expect(await callTool("confirm_plan", {}, unbuilt.ctx)).toContain("This costs 30 credits and the person has 20.")
+    const oneBuilt = context({ plan, account: { plan: "free", credits: 20 }, serverRows: [{ path: "app/api/book/route.ts", code: "built" }] })
+    expect(await callTool("confirm_plan", {}, oneBuilt.ctx)).toMatch(/^Confirmed\./)
+  })
+
   it("needs a plan, and not one already building", async () => {
     expect(await callTool("confirm_plan", {}, context().ctx)).toContain("no plan")
     expect(await callTool("confirm_plan", {}, context({ plan: proposed(), status: "building" }).ctx)).toContain("already built or being built")

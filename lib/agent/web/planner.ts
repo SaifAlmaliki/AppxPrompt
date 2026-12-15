@@ -6,7 +6,7 @@ import { Agent, assistant, tool, user, type Tool } from "@openai/agents"
 import { and, eq } from "drizzle-orm"
 import { z } from "zod"
 
-import { db, messages, projects, type Project } from "@/db"
+import { db, messages, projects, type Project, type ServerRoute } from "@/db"
 import { statusEvent, type StatusKey } from "@/lib/agent-protocol"
 import { configureAgents, PLANNER_MODEL } from "@/lib/agent/config"
 import { firstPlanGate, MAX_INTERVIEW_REPLIES, MIN_INTERVIEW_REPLIES } from "@/lib/agent/first-plan-gate"
@@ -28,6 +28,8 @@ import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { buildCost, PLANS } from "@/lib/plans"
 import { isWebPlatform } from "@/lib/projects"
 import { publishSnapshotRunning } from "@/lib/publish/site/snapshot"
+import { ifIntegrations } from "@/lib/server-routes/gate"
+import { listServerRoutes } from "@/lib/server-routes/store"
 import { isSitePlan, pageFilePath, siteComponentPath, type SitePlan } from "@/lib/site-protocol"
 import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
@@ -40,6 +42,8 @@ export type WebPlannerContext = WebPlannerState & {
   backendRequested: boolean
   /** Each planned page with its code once it's built, for the credits check. */
   pageRows: { slug: string; code: string | null }[]
+  /** The site's server routes with their code once built, for the credits check. None with the integrations off. */
+  serverRows: Pick<ServerRoute, "path" | "code">[]
   /** The plan proposed during this turn, saved with the reply. */
   proposedPlan: SitePlan | null
   confirmed: boolean
@@ -76,7 +80,7 @@ function pageLimitReached(ctx: WebPlannerContext) {
 
 /** Checks there's enough for the build, so the reply can say so. The build itself is what charges for it. */
 function creditsMissing(ctx: WebPlannerContext, plan: SitePlan) {
-  const cost = buildCost(plan, ctx.pageRows)
+  const cost = buildCost(plan, ctx.pageRows, ctx.serverRows)
   if (cost <= ctx.account.credits) return null
   ctx.run.emit({ type: "upgrade", reason: "credits" })
   return `This costs ${cost} credits and the person has ${ctx.account.credits}. ${UPGRADE_NOTE}`
@@ -337,7 +341,7 @@ export async function runWebPlannerTurn(
     .where(and(eq(messages.projectId, project.id), eq(messages.handled, false), eq(messages.archived, false)))
     .orderBy(messages.createdAt)
 
-  const pageRows = await sitePageCostRows(project.id)
+  const [pageRows, serverRows] = await Promise.all([sitePageCostRows(project.id), ifIntegrations(() => listServerRoutes(project.id))])
   const locale = chatLocale(project)
   const context: WebPlannerContext = {
     project,
@@ -346,6 +350,7 @@ export async function runWebPlannerTurn(
     projectId: project.id,
     run: projectRun,
     pageRows,
+    serverRows,
     status: project.status,
     plan: isSitePlan(project.plan) ? project.plan : null,
     builtPages: pageRows.filter((row) => row.code).length,

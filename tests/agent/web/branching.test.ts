@@ -82,7 +82,8 @@ vi.mock("@/lib/agent/web/build-step", () => ({ runSiteBuildStep: vi.fn(async () 
 vi.mock("@/lib/agent/changes", () => ({ applyAppChanges: vi.fn() }))
 vi.mock("@/lib/agent/services-event", () => ({ emitServices: vi.fn() }))
 vi.mock("@/lib/services/store", () => ({ listServiceSummaries: vi.fn(async () => []) }))
-vi.mock("@/lib/server-routes/gate", () => ({ ifIntegrations: async () => [] }))
+vi.mock("@/lib/server-routes/gate", () => ({ ifIntegrations: vi.fn(async () => []) }))
+vi.mock("@/lib/site-server/routes-store", () => ({ prepareSiteServerRoutes: vi.fn(async () => ({ rows: [], removed: [] })) }))
 vi.mock("@/lib/server-routes/store", () => ({
   failWaitingServerRoutes: vi.fn(async () => []),
   listServerRoutes: vi.fn(async () => []),
@@ -127,8 +128,10 @@ import { runSiteBuildStep } from "@/lib/agent/web/build-step"
 import { failWaitingSitePages, prepareSitePages, sitePageCostRows } from "@/lib/agent/web/pages-store"
 import { runWebPlannerTurn } from "@/lib/agent/web/planner"
 import { listSiteFiles } from "@/lib/generated-site/store"
+import { ifIntegrations } from "@/lib/server-routes/gate"
 import { failWaitingServerRoutes, prepareServerRoutes } from "@/lib/server-routes/store"
-import type { Project } from "@/db"
+import { prepareSiteServerRoutes } from "@/lib/site-server/routes-store"
+import type { Project, ServerRoute } from "@/db"
 
 import { rowsFrom, sitePlanFixture } from "./fixtures"
 
@@ -644,7 +647,41 @@ describe("startBuild and failBuild", () => {
       ["services", "app/(marketing)/services/page.tsx", null],
       ["admin", "app/(admin)/admin/page.tsx", null],
     ])
-    expect(s.events.some((event) => event.type === "screens" || event.type === "server-routes")).toBe(false)
+    expect(s.events.some((event) => event.type === "screens")).toBe(false)
+    // With the integrations off, no routes are prepared, and the list is empty, as on mobile.
+    expect(prepareSiteServerRoutes).not.toHaveBeenCalled()
+    expect(s.events.filter((event) => event.type === "server-routes")).toEqual([{ type: "server-routes", routes: [] }])
+  })
+
+  it("startBuild prepares a site's server routes with the integrations on, and drops the files of removed ones", async () => {
+    const plan = sitePlanFixture()
+    s.insertReturning.builds = [BUILD]
+    vi.mocked(prepareSitePages).mockResolvedValueOnce(rowsFrom(plan, PROJECT_ID))
+    vi.mocked(ifIntegrations).mockImplementationOnce(async (read) => read())
+    const row = { projectId: PROJECT_ID, path: "app/api/book/route.ts", kind: "function", purpose: "Books", code: null, status: "pending", selfTest: null, selfTestDetail: null } as ServerRoute
+    vi.mocked(prepareSiteServerRoutes).mockResolvedValueOnce({ rows: [row], removed: ["app/api/old/route.ts"] })
+
+    await startBuild(webProject(), plan)
+
+    expect(prepareSiteServerRoutes).toHaveBeenCalledWith(PROJECT_ID, plan)
+    expect(prepareServerRoutes).not.toHaveBeenCalled()
+    expect(s.events).toContainEqual({
+      type: "server-routes",
+      routes: [{ path: "app/api/book/route.ts", kind: "function", purpose: "Books", status: "pending", code: null, selfTest: null, selfTestDetail: null }],
+    })
+    expect(s.events).toContainEqual({ type: "site-files", put: [], removed: ["app/api/old/route.ts"] })
+  })
+
+  it("failBuild fails a web build's waiting routes, as on mobile", async () => {
+    s.rows.projects = [{ chatLanguage: "en", platform: "web" }]
+    vi.mocked(ifIntegrations).mockImplementationOnce(async (read) => read())
+    const stuck = { projectId: PROJECT_ID, path: "app/api/book/route.ts", kind: "function", purpose: "Books", code: null, status: "failed", selfTest: null, selfTestDetail: null } as ServerRoute
+    vi.mocked(failWaitingServerRoutes).mockResolvedValueOnce([stuck])
+
+    await failBuild("b1")
+
+    expect(failWaitingServerRoutes).toHaveBeenCalledWith(PROJECT_ID)
+    expect(s.events).toContainEqual({ type: "server-route", route: expect.objectContaining({ path: "app/api/book/route.ts", status: "failed" }) })
   })
 
   it("failBuild fails waiting pages of a web build and emits page events", async () => {

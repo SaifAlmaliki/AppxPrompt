@@ -1,6 +1,6 @@
 // What a website project's workspace knows of its agent, kept from the streamed events. Client-safe.
 
-import { activityOf, type Activity, type AgentEvent, type ChatMessage } from "@/lib/agent-protocol"
+import { activityOf, type Activity, type AgentEvent, type ChatMessage, type ProjectServerRoute } from "@/lib/agent-protocol"
 import type { BackendStatus } from "@/lib/backend-protocol"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
@@ -11,6 +11,8 @@ export type SiteAgentState = {
   status: ProjectStatus
   plan: SitePlan | null
   pages: ProjectPage[]
+  /** The site's server functions and helpers, as a build reports them. */
+  serverRoutes: ProjectServerRoute[]
   /** The project's name, which the planner may give it. */
   title: string
   backend: BackendStatus
@@ -210,6 +212,16 @@ function applyEvent(state: SiteAgentState, event: AgentEvent): SiteAgentState {
       return { ...state, pages: event.pages }
     case "page":
       return { ...state, pages: state.pages.map((p) => (p.id === event.page.id ? event.page : p)) }
+    // As useProjectAgent's: the build's routes, then each as it changes. Their code is in the site's files.
+    case "server-routes":
+      return { ...state, serverRoutes: event.routes }
+    case "server-route":
+      return {
+        ...state,
+        serverRoutes: state.serverRoutes.some((r) => r.path === event.route.path)
+          ? state.serverRoutes.map((r) => (r.path === event.route.path ? event.route : r))
+          : [...state.serverRoutes, event.route],
+      }
     case "site-writing":
       if (!event.file) {
         if (!state.writing) return state

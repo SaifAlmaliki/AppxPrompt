@@ -29,6 +29,8 @@ export type SiteBuildOutcome = {
   done: string[]
   /** The names of the pages that aren't. */
   failed: string[]
+  /** The purposes of the server functions that couldn't be built, named with the pages that failed, as on mobile. */
+  failedRoutes?: string[]
   /** The quality gate still failed after its fixes. */
   gateFailed: boolean
   /** The site's VM never came up to check the pages. */
@@ -40,23 +42,27 @@ export type SiteBuildOutcome = {
 }
 
 /** What the build did, in the project's chat language. Page names are agent-authored, so in Arabic each keeps its own direction. */
-export function siteBuildSummary({ siteName, done, failed, gateFailed, unavailable, refunded, backend }: SiteBuildOutcome, locale: Locale): string {
+export function siteBuildSummary(
+  { siteName, done, failed, failedRoutes = [], gateFailed, unavailable, refunded, backend }: SiteBuildOutcome,
+  locale: Locale,
+): string {
   const t = translatorFor(locale, "agentMessages")
   const names = (list: string[]) => listNames(locale === "ar" ? list.map(isolate) : list, locale)
   const refundNote = refunded > 0 ? ` ${t("refund", { credits: refunded })}` : ""
+  const notBuilt = [...failed, ...failedRoutes]
 
-  if (failed.length === 0 && !gateFailed && !unavailable) {
+  if (notBuilt.length === 0 && !gateFailed && !unavailable) {
     return `${t("siteReady", { siteName, count: done.length, names: names(done) })}${backendNote(backend, t, locale)}`
   }
   if (unavailable) return t("siteBuildUnavailable", { refundNote })
-  // When pages failed too, naming them says more than the gate does.
-  if (gateFailed && failed.length === 0) return t("siteGateFailed", { refundNote })
+  // When pages or functions failed too, naming them says more than the gate does.
+  if (gateFailed && notBuilt.length === 0) return t("siteGateFailed", { refundNote })
   if (done.length === 0) return t("siteFailedNone", { refundNote })
   return t("siteFailedSome", {
     built: done.length,
     total: done.length + failed.length,
-    names: names(failed),
-    count: failed.length,
+    names: names(notBuilt),
+    count: notBuilt.length,
     refundNote,
   })
 }

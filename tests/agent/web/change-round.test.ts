@@ -165,7 +165,7 @@ function harness(start: { plan: SitePlan; pages?: Row[]; files?: SiteFile[]; bui
   const log = { buildId: "b1", signal: new AbortController().signal, emit: (event: AgentEvent) => events.push(event), flush: vi.fn(async () => {}) }
   const project = () => ({ id: "p1", userId: 7, platform: "web", status: "building", chatLanguage: "en", plan: state.plan }) as unknown as Project
   const step = () => createSiteBuildStep(deps as unknown as SiteBuildDeps)(log as unknown as BuildLog, project())
-  const next = (): SiteStep => nextSiteStep({ plan: state.plan, pages: state.pages, filePaths: new Set(state.files.keys()), build: state.build })
+  const next = (): SiteStep => nextSiteStep({ plan: state.plan, pages: state.pages, filePaths: new Set(state.files.keys()), serverRows: [], build: state.build })
   /** Runs steps until the build is finished, returning each step it ran. */
   const runAll = async (max = 40) => {
     const steps: SiteStep[] = []

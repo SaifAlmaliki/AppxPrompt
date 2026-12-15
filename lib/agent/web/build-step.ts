@@ -1,16 +1,19 @@
 // One step of a website's build per CloudHike Jobs delivery: the foundation, the shell, each of the site's own
-// components, each page (written, opened in the site's VM, design-reviewed), one quality gate command, a gate fix, and
-// the summary. What's done is kept, so a step can run again after an interruption. A round of chat changes runs the
-// same steps for only what it changed, and a page or component it changes keeps its old code until the new code
-// passes. Server only. It never charges: the build was paid for when it was confirmed, and only a refund happens here.
+// components, each server route (written, checked and tried in the site's VM), each page (written, opened in the
+// site's VM, design-reviewed), one quality gate command, a gate fix, and the summary. What's done is kept, so a step
+// can run again after an interruption. A round of chat changes runs the same steps for only what it changed, and a
+// page or component it changes keeps its old code until the new code passes. Server only. It never charges: the
+// build was paid for when it was confirmed, and only a refund happens here.
 
 import { eq } from "drizzle-orm"
 
-import { db, messages, projects, type Project } from "@/db"
-import { componentLabel, statusEvent } from "@/lib/agent-protocol"
+import { db, messages, projects, type Project, type ServerRoute } from "@/db"
+import { componentLabel, statusEvent, toProjectServerRoute } from "@/lib/agent-protocol"
 import { stepTime } from "@/lib/agent/builder"
 import { BuildLostError, type BuildLog } from "@/lib/agent/builds"
 import { configureAgents } from "@/lib/agent/config"
+import { nextServerRoute, serviceContext } from "@/lib/agent/server-builder"
+import { buildSiteServerRoute, type SiteServerRouteContext } from "@/lib/agent/web/server-builder"
 import { getSiteBuild, updateSiteBuild } from "@/lib/agent/web/build-state"
 import { type SiteFileEdit, siteComponentPrompt, sitePagePrompt } from "@/lib/agent/web/instructions"
 import { checkPage, pageRelevantFiles } from "@/lib/agent/web/page-check"
@@ -40,7 +43,7 @@ import {
   writeSiteFile,
 } from "@/lib/agent/web/writers"
 import { refundUnfinishedBuild } from "@/lib/billing/credits"
-import { isBackendLinked, setUpBackend } from "@/lib/cloudhike/backend"
+import { getBackendStatus, isBackendLinked, setUpBackend } from "@/lib/cloudhike/backend"
 import type { SiteFile } from "@/lib/generated-site/files"
 import { generatedSiteFiles } from "@/lib/generated-site/site-files"
 import { staleSitePaths, unbuiltPagePaths } from "@/lib/generated-site/stale"
@@ -48,7 +51,20 @@ import { deleteSiteFiles, listSiteFiles, putSiteFiles } from "@/lib/generated-si
 import { chatLocale, translatorFor } from "@/lib/i18n/server"
 import { fillGeneratedImages, hasGeneratedImages } from "@/lib/imagekit"
 import type { ProjectStatus } from "@/lib/projects"
+import { ifIntegrations } from "@/lib/server-routes/gate"
+import { SELF_TEST_BUDGET_MS } from "@/lib/server-routes/self-test"
+import { listServerRoutes, setServerRouteStatus } from "@/lib/server-routes/store"
+import { listServiceDefinitions, listServiceSummaries } from "@/lib/services/store"
 import { getSiteRunner, SiteNotRunningError, type SiteRunner } from "@/lib/site-sandbox/runner"
+import { credentialNamesOf, siteServiceHosts } from "@/lib/site-server/credentials"
+import {
+  failSiteServerFiles,
+  finishSiteServerRoute,
+  saveSiteServerHelper,
+  type SiteServerBlame,
+  siteServerBlame,
+} from "@/lib/site-server/routes-store"
+import { trySiteRoute } from "@/lib/site-server/self-test"
 import {
   type GateFailure,
   type GateStep,
@@ -63,6 +79,7 @@ import {
   type SitePendingChanges,
   type SitePendingComponent,
   type SitePlan,
+  type SiteServerRoute,
   type SiteWritingFile,
 } from "@/lib/site-protocol"
 
@@ -87,6 +104,8 @@ export type SiteBuildSnapshot = {
   plan: SitePlan
   pages: Pick<SitePageRow, "pageId" | "position" | "status" | "stage" | "fixRounds">[]
   filePaths: ReadonlySet<string>
+  /** The site's server routes and helpers. None with the integrations off. */
+  serverRows: Pick<ServerRoute, "path" | "status">[]
   build: {
     /** The build this is, so a component change that failed in it isn't tried again until the next. */
     buildId?: string
@@ -103,6 +122,7 @@ export type SiteStep =
   | { kind: "shell" }
   | { kind: "component"; name: string }
   | { kind: "component-edit"; name: string; stage: "write" | "check" }
+  | { kind: "server-route"; path: string }
   | { kind: "page"; pageId: string; stage: "write" | "check" | "review" }
   | { kind: "gate" }
   | { kind: "gate-fix" }
@@ -112,10 +132,10 @@ const isWaiting = (page: Pick<SitePageRow, "status">) => page.status === "pendin
 
 /**
  * What the build does next, from what's stored. A round of changes goes the same way: its new components, then each
- * component it changes (written, then checked against the built pages that import it), then its edited and new pages,
- * which are pending, then the gate.
+ * component it changes (written, then checked against the built pages that import it), then its waiting server
+ * routes, then its edited and new pages, which are pending, then the gate.
  */
-export function nextSiteStep({ plan, pages, filePaths, build }: SiteBuildSnapshot): SiteStep {
+export function nextSiteStep({ plan, pages, filePaths, serverRows, build }: SiteBuildSnapshot): SiteStep {
   if (!plan.buildSteps?.foundation) return { kind: "foundation" }
   if (!plan.buildSteps.shell) return { kind: "shell" }
   const component = plan.components.find((candidate) => !filePaths.has(siteComponentPath(candidate)))
@@ -124,6 +144,9 @@ export function nextSiteStep({ plan, pages, filePaths, build }: SiteBuildSnapsho
     ([, entry]) => entry.failedBuild === undefined || entry.failedBuild !== build.buildId,
   )
   if (change) return { kind: "component-edit", name: change[0], stage: change[1].rewrite ? "check" : "write" }
+  // Before the pages, which call them. Writing one doesn't need the VM: without it, its try is skipped.
+  const route = nextServerRoute(plan.serverRoutes ?? [], serverRows)
+  if (route) return { kind: "server-route", path: route.path }
   // Checking a page and the gate both need the VM, so without one the build ends. A page already checked still
   // finishes first, without the polish that would need the VM to try it.
   const ordered = [...pages].sort((a, b) => a.position - b.position)
@@ -153,6 +176,18 @@ export type SiteBuildDeps = {
   files: { list: typeof listSiteFiles; put: typeof putSiteFiles; remove: typeof deleteSiteFiles }
   /** A component's file with the plan's components and round of changes, in one transaction. */
   saveComponent: typeof saveSiteComponent
+  /** The site's server routes and helpers. Each save of code also saves it in the site's files, in one transaction. */
+  serverRoutes: {
+    list(projectId: string): Promise<ServerRoute[]>
+    setStatus: typeof setServerRouteStatus
+    finish: typeof finishSiteServerRoute
+    saveHelper: typeof saveSiteServerHelper
+    /** What the quality gate blamed: see failSiteServerFiles. */
+    fail: typeof failSiteServerFiles
+  }
+  buildServerRoute: typeof buildSiteServerRoute
+  trySiteRoute: typeof trySiteRoute
+  services: { definitions: typeof listServiceDefinitions; summaries: typeof listServiceSummaries }
   build: { get: typeof getSiteBuild; update: typeof updateSiteBuild }
   mergePlan: typeof mergeSitePlan
   setProjectStatus(projectId: string, status: ProjectStatus): Promise<void>
@@ -164,7 +199,7 @@ export type SiteBuildDeps = {
   writers: { foundation: typeof generateSiteFoundation; write: typeof writeSiteFile; fix: typeof fixSiteFile; review: typeof reviewSitePage }
   fillImages: typeof fillGeneratedImages
   refund: typeof refundUnfinishedBuild
-  backend: { isLinked: typeof isBackendLinked; setUp: typeof setUpBackend }
+  backend: { isLinked: typeof isBackendLinked; setUp: typeof setUpBackend; status: typeof getBackendStatus }
   sleep(ms: number): Promise<void>
   now(): number
 }
@@ -174,6 +209,16 @@ export function productionSiteBuildDeps(): SiteBuildDeps {
     pages: { list: listSitePages, set: setSitePage, failWaiting: failWaitingSitePages, save: saveSitePage },
     files: { list: listSiteFiles, put: putSiteFiles, remove: deleteSiteFiles },
     saveComponent: saveSiteComponent,
+    serverRoutes: {
+      list: (projectId) => listServerRoutes(projectId),
+      setStatus: setServerRouteStatus,
+      finish: finishSiteServerRoute,
+      saveHelper: saveSiteServerHelper,
+      fail: failSiteServerFiles,
+    },
+    buildServerRoute: buildSiteServerRoute,
+    trySiteRoute,
+    services: { definitions: listServiceDefinitions, summaries: listServiceSummaries },
     build: { get: getSiteBuild, update: updateSiteBuild },
     mergePlan: mergeSitePlan,
     async setProjectStatus(projectId, status) {
@@ -197,7 +242,7 @@ export function productionSiteBuildDeps(): SiteBuildDeps {
     writers: { foundation: generateSiteFoundation, write: writeSiteFile, fix: fixSiteFile, review: reviewSitePage },
     fillImages: fillGeneratedImages,
     refund: refundUnfinishedBuild,
-    backend: { isLinked: isBackendLinked, setUp: setUpBackend },
+    backend: { isLinked: isBackendLinked, setUp: setUpBackend, status: getBackendStatus },
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
   }
@@ -214,6 +259,7 @@ type Step = {
   build: BuildState
   pages: SitePageRow[]
   files: SiteFile[]
+  serverRows: ServerRoute[]
   time: ReturnType<typeof stepTime>
 }
 
@@ -646,6 +692,128 @@ async function checkComponentEdit(c: Step, component: SiteComponent, rewrite: Si
   c.log.emit({ type: "site-plan", plan })
   await c.deps.runner.sync(c.project.id, [file])
   return true
+}
+
+// ---- Server routes ----
+
+/**
+ * The context a route is written and checked with, as the VM runs it: the credential names credentialNamesOf gives
+ * (siteCredentialNames), and the hosts siteServiceHosts gives. A service the route uses that isn't connected yet
+ * still names its own hosts, which the VM allows once it is; until then the route answers not_connected first.
+ */
+async function serverRouteContext(c: Step, route: SiteServerRoute): Promise<{ ctx: SiteServerRouteContext; connected: string[] }> {
+  const [definitions, summaries] = await Promise.all([c.deps.services.definitions(c.project.id), c.deps.services.summaries(c.project.id)])
+  const names = new Set(credentialNamesOf(definitions).map((credential) => credential.name))
+  const stored = new Map(c.files.map((file) => [file.path, file.content]))
+  const ctx: SiteServerRouteContext = {
+    plan: c.plan,
+    route,
+    current: null,
+    request: null,
+    services: definitions
+      .filter((definition) => route.services.includes(definition.slug))
+      .map((definition) => {
+        const service = serviceContext(definition)
+        return {
+          ...service,
+          credentialNames: service.credentialNames.filter((name) => names.has(name)),
+          allowedHosts: siteServiceHosts([{ status: "connected", allowedHosts: definition.allowedHosts }], null),
+        }
+      }),
+    // As stored with the site's files, which the gate's formatter may have changed since the helper was saved.
+    helpers: c.serverRows
+      .filter((row) => row.kind === "helper" && (stored.has(row.path) || row.code !== null))
+      .map((row) => ({ path: row.path, code: stored.get(row.path) ?? row.code! })),
+    allowedHosts: siteServiceHosts(summaries, c.plan),
+  }
+  return { ctx, connected: summaries.filter((service) => service.status === "connected").map((service) => service.slug) }
+}
+
+/**
+ * Writes one server route and the helpers it needs, checks it and tries it once in the VM, as a mobile build's
+ * buildServerRouteStep does. A route that passes is saved with the site's files and written to the VM; one that
+ * can't be written is failed, and the build carries on to the pages.
+ */
+async function serverRouteStep(c: Step, path: string) {
+  const { deps, log, project } = c
+  const route = (c.plan.serverRoutes ?? []).find((candidate) => candidate.path === path)!
+  const writing = await deps.serverRoutes.setStatus(project.id, path, "generating")
+  log.emit({ type: "server-route", route: toProjectServerRoute({ ...writing, code: null }) })
+  log.emit(statusEvent("writingServerFunction", { name: route.purpose }))
+
+  let saved: ServerRoute
+  try {
+    const [{ ctx, connected }, backend] = await Promise.all([serverRouteContext(c, route), deps.backend.status(project.id, project.userId)])
+    /** Calls the route once in the VM as a dry run, after the tests of the helpers it imports. Free. */
+    const tryRoute = (code: string, testBody: Record<string, unknown>) => {
+      log.emit(statusEvent("tryingServerFunction"))
+      return deps.trySiteRoute({
+        projectId: project.id,
+        userId: project.userId,
+        route,
+        code,
+        testBody,
+        helpers: ctx.helpers,
+        connectedServices: connected,
+        backendConnected: backend.state === "ready",
+        budgetMs: Math.min(SELF_TEST_BUDGET_MS, c.time.timeLeftMs()),
+      })
+    }
+    const result = await deps.buildServerRoute(ctx, {
+      signal: c.time.signal,
+      saveHelper: async (helperPath, purpose, code) => {
+        const file = { path: helperPath, content: code }
+        await log.flush()
+        await deps.serverRoutes.saveHelper(project.id, helperPath, purpose, code)
+        log.emit({ type: "site-files", put: [file], removed: [] })
+        await syncQuietly(c, [file])
+      },
+      onChecking: () => log.emit(statusEvent("checkingServerFunction")),
+      selfTest: { run: tryRoute, timeLeftMs: c.time.timeLeftMs },
+    })
+    await log.flush()
+
+    if ("code" in result) {
+      const file = { path, content: result.code }
+      saved = await deps.serverRoutes.finish(project.id, path, result.code, result.selfTest ?? null)
+      log.emit({ type: "site-files", put: [file], removed: [] })
+      await syncQuietly(c, [file])
+    } else {
+      console.error(`Writing the site's server route ${path} failed`, result.problems)
+      saved = await deps.serverRoutes.setStatus(project.id, path, "failed")
+    }
+  } catch (error) {
+    throwIfLost(c, error)
+    console.error(`Writing the site's server route ${path} failed`, error)
+    saved = await deps.serverRoutes.setStatus(project.id, path, "failed")
+  }
+  // Its try may have left an attempt in the VM, which the stored files don't have.
+  if (saved.status !== "done") await removeInVm(c, [path])
+  log.emit({ type: "server-route", route: toProjectServerRoute(saved) })
+  return true
+}
+
+/** The purposes of the planned routes that aren't built, after `failed` (rows the gate just failed). */
+function unbuiltRoutes(c: Step, failed: ServerRoute[] = []): string[] {
+  const rows = c.serverRows.map((row) => failed.find((other) => other.path === row.path) ?? row)
+  return (c.plan.serverRoutes ?? [])
+    .filter((route) => rows.some((row) => row.path === route.path && row.status !== "done"))
+    .map((route) => route.purpose)
+}
+
+/**
+ * Fails what the quality gate blamed among the server code: each route waits to be written again, and each helper
+ * goes, with their files, from the store and the VM.
+ */
+async function failBlamedServer(c: Step, blamed: SiteServerBlame): Promise<ServerRoute[]> {
+  await c.log.flush()
+  const failed = await c.deps.serverRoutes.fail(c.project.id, blamed)
+  const stored = new Set(c.files.map((file) => file.path))
+  const removed = [...blamed.routes, ...blamed.helpers].filter((path) => stored.has(path))
+  if (removed.length > 0) c.log.emit({ type: "site-files", put: [], removed })
+  await removeInVm(c, [...blamed.routes, ...blamed.helpers])
+  for (const row of failed) c.log.emit({ type: "server-route", route: toProjectServerRoute(row) })
+  return failed
 }
 
 // ---- Pages ----
@@ -1103,10 +1271,12 @@ async function finishStep(c: Step) {
   }
 
   // The gate still failed after its fixes: each finished page that the output names, by its file or one it imports,
-  // failed. Which pages those are is saved before any is failed, so a finish run again after an interruption, when
-  // those pages and their files are gone, makes the same choice.
+  // failed, and so did each server route or helper it names (siteServerBlame). Pages never import server code, so a
+  // failure only in server code fails its routes and blames no page. Which pages and routes those are is saved before
+  // any is failed, so a finish run again after an interruption, when their files are gone, makes the same choice.
   const gateFailure = build.gatePassed ? null : build.gateFailure
   let blamed = gateFailure?.blamedPageIds ?? []
+  let blamedServer: SiteServerBlame = gateFailure?.blamedServer ?? { routes: [], helpers: [] }
   if (gateFailure && !gateFailure.blamedPageIds) {
     const named = filesInOutput(gateFailure.output, agentWrittenPaths(c.files, plan))
     // In a round of changes only what it built can be to blame: a page it didn't touch passed before.
@@ -1114,9 +1284,13 @@ async function finishStep(c: Step) {
     blamed = c.pages
       .filter((row) => row.status === "done" && builtNow(row) && pageRelevantFiles(pageFilePath(row), c.files).some((file) => named.includes(file)))
       .map((row) => row.pageId)
+    blamedServer = siteServerBlame(named, c.files)
+    const anyServer = blamedServer.routes.length + blamedServer.helpers.length > 0
     await c.log.flush()
-    await deps.build.update(c.log.buildId, { gateFailure: { ...gateFailure, blamedPageIds: blamed } })
+    await deps.build.update(c.log.buildId, { gateFailure: { ...gateFailure, blamedPageIds: blamed, ...(anyServer ? { blamedServer } : {}) } })
   }
+  const serverBlamed = blamedServer.routes.length + blamedServer.helpers.length > 0
+  const gateFailedRoutes = serverBlamed ? await failBlamedServer(c, blamedServer) : []
   if (gateFailure) {
     for (const row of c.pages) {
       if (row.status !== "done" || !blamed.includes(row.pageId)) continue
@@ -1145,9 +1319,11 @@ async function finishStep(c: Step) {
     .sort((a, b) => a.position - b.position)
   const done = pages.filter((row) => row.status === "done")
   const notDone = pages.filter((row) => row.status !== "done")
-  const gateUnblamed = gateFailure !== null && blamed.length === 0
-  if (pending) return finishChanges(c, pending, { done, notDone, gateUnblamed, gateFailed: gateFailure !== null })
-  const status: ProjectStatus = notDone.length === 0 && (build.gatePassed || done.length === 0) ? "ready" : "failed"
+  // A server function that couldn't be built fails the build as a page does, as on mobile, and its credits go back.
+  const failedRoutes = unbuiltRoutes(c, gateFailedRoutes)
+  const gateUnblamed = gateFailure !== null && blamed.length === 0 && !serverBlamed
+  if (pending) return finishChanges(c, pending, { done, notDone, failedRoutes, gateUnblamed, gateFailed: gateFailure !== null })
+  const status: ProjectStatus = notDone.length === 0 && failedRoutes.length === 0 && (build.gatePassed || done.length === 0) ? "ready" : "failed"
   const backend = await finishBackend(c, status === "ready")
   if (backend === "next-step") return true
 
@@ -1161,6 +1337,7 @@ async function finishStep(c: Step) {
       siteName: plan.siteName,
       done: done.map((row) => row.name),
       failed: notDone.map((row) => row.name),
+      failedRoutes,
       gateFailed: gateFailure !== null,
       unavailable: status === "failed" && build.vmUnavailable,
       refunded,
@@ -1185,7 +1362,13 @@ async function finishStep(c: Step) {
 async function finishChanges(
   c: Step,
   pending: SitePendingChanges,
-  { done, notDone, gateUnblamed, gateFailed }: { done: SitePageRow[]; notDone: SitePageRow[]; gateUnblamed: boolean; gateFailed: boolean },
+  {
+    done,
+    notDone,
+    failedRoutes,
+    gateUnblamed,
+    gateFailed,
+  }: { done: SitePageRow[]; notDone: SitePageRow[]; failedRoutes: string[]; gateUnblamed: boolean; gateFailed: boolean },
 ) {
   const { deps, project, build } = c
   const kept = done.filter((row) => own(pending.edits, row.pageId) !== undefined)
@@ -1195,7 +1378,7 @@ async function finishChanges(
   const leftQueue = (pending.failed ?? []).filter((label) => !failedEdits.includes(label))
   const notAddedComponents = leftQueue.filter((label) => pending.added.includes(label))
   const unchangedComponents = leftQueue.filter((label) => !pending.added.includes(label))
-  const ok = notDone.length === 0 && kept.length === 0 && failedEdits.length === 0 && unchangedComponents.length === 0
+  const ok = notDone.length === 0 && kept.length === 0 && failedEdits.length === 0 && unchangedComponents.length === 0 && failedRoutes.length === 0
   const status: ProjectStatus = ok && (build.gatePassed || done.length === 0) ? "ready" : "failed"
   const backend = await finishBackend(c, status === "ready")
   if (backend === "next-step") return true
@@ -1224,7 +1407,7 @@ async function finishChanges(
       updated: pending.updated.filter((name) => !failedNames.has(name)),
       removed: pending.removed,
       kept: [...names(kept), ...failedEdits, ...unchangedComponents],
-      notAdded: [...names(notDone), ...notAddedComponents],
+      notAdded: [...names(notDone), ...notAddedComponents, ...failedRoutes],
       gateFailed: gateFailed && gateUnblamed,
       unavailable: status === "failed" && build.vmUnavailable,
       refunded,
@@ -1246,10 +1429,14 @@ export function createSiteBuildStep(deps: SiteBuildDeps): (log: BuildLog, projec
     if (!isSitePlan(project.plan)) throw new Error(`Project ${project.id} has no site plan to build.`)
     const build = await deps.build.get(log.buildId)
     if (!build) throw new Error(`Build ${log.buildId} has no site build state.`)
-    const [pages, files] = await Promise.all([deps.pages.list(project.id), deps.files.list(project.id)])
-    const c: Step = { deps, log, project, plan: project.plan, build, pages, files, time: stepTime(log) }
+    const [pages, files, serverRows] = await Promise.all([
+      deps.pages.list(project.id),
+      deps.files.list(project.id),
+      ifIntegrations(() => deps.serverRoutes.list(project.id)),
+    ])
+    const c: Step = { deps, log, project, plan: project.plan, build, pages, files, serverRows, time: stepTime(log) }
 
-    const next = nextSiteStep({ plan: c.plan, pages, filePaths: new Set(files.map((file) => file.path)), build })
+    const next = nextSiteStep({ plan: c.plan, pages, filePaths: new Set(files.map((file) => file.path)), serverRows, build })
     switch (next.kind) {
       case "foundation":
         return foundationStep(c)
@@ -1259,6 +1446,8 @@ export function createSiteBuildStep(deps: SiteBuildDeps): (log: BuildLog, projec
         return componentStep(c, next.name)
       case "component-edit":
         return componentEditStep(c, next.name, next.stage)
+      case "server-route":
+        return serverRouteStep(c, next.path)
       case "page":
         return pageStep(c, next.pageId, next.stage)
       case "gate":

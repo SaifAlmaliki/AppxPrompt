@@ -16,6 +16,7 @@ const initial: SiteAgentState = {
   status: "planning",
   plan: null,
   pages: [],
+  serverRoutes: [],
   title: "New website",
   backend: DISCONNECTED,
   backendRequest: null,
@@ -61,6 +62,16 @@ describe("siteAgentReducer", () => {
     const s1 = siteAgentReducer(initial, event({ type: "message", message: { id: "m2", role: "assistant", content: "Hi" } }))
     expect(s1.messages).toEqual([{ id: "m2", role: "assistant", content: "Hi", plan: null }])
     expect(siteAgentReducer(s1, event({ type: "message", message: { id: "m2", role: "assistant", content: "Hi" } })).messages).toHaveLength(1)
+  })
+
+  it("keeps the build's server routes and each one's progress, as the mobile workspace does", () => {
+    const route = { path: "app/api/book/route.ts", kind: "function" as const, purpose: "Books", status: "pending" as const, code: null, selfTest: null, selfTestDetail: null }
+    const listed = siteAgentReducer(initial, event({ type: "server-routes", routes: [route] }))
+    expect(listed.serverRoutes).toEqual([route])
+    const writing = siteAgentReducer(listed, event({ type: "server-route", route: { ...route, status: "generating" } }))
+    expect(writing.serverRoutes).toEqual([{ ...route, status: "generating" }])
+    const helper = { ...route, path: "server/availability.ts", kind: "helper" as const, status: "done" as const }
+    expect(siteAgentReducer(writing, event({ type: "server-route", route: helper })).serverRoutes.map((r) => r.path)).toEqual([route.path, helper.path])
   })
 
   it("keeps the pages, their status and their streamed code", () => {

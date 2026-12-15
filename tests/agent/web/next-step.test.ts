@@ -36,6 +36,7 @@ function snap(
     },
     pages: extra.pages ?? [],
     filePaths: new Set(extra.files ?? components.map(siteComponentPath)),
+    serverRows: [],
     build: { gateRounds: 0, gatePassed: false, gateFailure: null, vmUnavailable: false, gateStep: null, ...extra.build },
   }
 }

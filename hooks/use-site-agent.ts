@@ -30,6 +30,8 @@ export function useSiteAgent(
 } {
   const [state, dispatch] = React.useReducer(siteAgentReducer, {
     ...initial,
+    // Reported by a build's events; the workspace doesn't load them yet.
+    serverRoutes: [],
     backendRequest: null,
     busy: false,
     activity: null,

@@ -14,7 +14,8 @@ import { getJobRun, startJobRun } from "@/lib/jobs"
 import { isWebPlatform } from "@/lib/projects"
 import { ifIntegrations } from "@/lib/server-routes/gate"
 import { failWaitingServerRoutes, prepareServerRoutes } from "@/lib/server-routes/store"
-import { getSiteRunner } from "@/lib/site-sandbox/runner"
+import { getSiteRunner, SiteNotRunningError } from "@/lib/site-sandbox/runner"
+import { prepareSiteServerRoutes } from "@/lib/site-server/routes-store"
 import { isSitePlan, pageFilePath, type ProjectPage, type SitePlan } from "@/lib/site-protocol"
 
 export const BUILD_WORKER_PATH = "/api/jobs/build-step"
@@ -29,6 +30,7 @@ const STALLED_MS = 60_000
 
 // A failed step is safe to run again: finished screens are kept.
 const JOB_RETRIES = 2
+const PREVIEW_RM_MS = 10_000
 
 export class BuildLostError extends Error {
   constructor() {
@@ -175,14 +177,33 @@ function sitePagesWithCode(rows: SitePageRow[], files: SiteFile[]): ProjectPage[
   return rows.map((row) => toProjectPage(row, contentByPath.get(pageFilePath(row)) ?? null))
 }
 
-/** A website's part of starting a build: its pages and its build state. Screens and server routes are left alone. */
+/**
+ * A website's part of starting a build: its pages, its server routes (with the integrations on) and its build state.
+ * A route the plan dropped goes with its file, from the store and the running preview. Screens are left alone.
+ */
 async function prepareSiteBuild(project: Project, plan: SitePlan, buildId: string, log: BuildLog) {
   log.emit(statusEvent("preparingSite", { count: plan.pages.length }))
   const rows = await prepareSitePages(project.id, plan)
+  const [prepared] = await ifIntegrations(async () => [await prepareSiteServerRoutes(project.id, plan)])
   await ensureSiteBuild(buildId)
   await db.update(projects).set({ status: "building" }).where(eq(projects.id, project.id))
   log.emit({ type: "project-status", status: "building" })
   log.emit({ type: "pages", pages: sitePagesWithCode(rows, await listSiteFiles(project.id)) })
+  log.emit({ type: "server-routes", routes: (prepared?.rows ?? []).map(toProjectServerRoute) })
+  const removed = prepared?.removed ?? []
+  if (removed.length > 0) log.emit({ type: "site-files", put: [], removed })
+  await removeFromSitePreview(project.id, removed)
+}
+
+/** Removes files from a website's running preview. Never throws: without a VM there's nothing to remove. */
+async function removeFromSitePreview(projectId: string, paths: string[]) {
+  if (paths.length === 0) return
+  await getSiteRunner()
+    .exec(projectId, "rm", ["-f", ...paths], PREVIEW_RM_MS)
+    .catch((error) => {
+      // A VM that starts later gets the stored files only.
+      if (!(error instanceof SiteNotRunningError)) console.error(`Removing ${paths.join(", ")} from the site's VM failed`, error)
+    })
 }
 
 /**
@@ -238,6 +259,13 @@ export async function failBuild(buildId: string, reason: "buildStopped" | "build
         .catch((error) => console.error(`Writing build ${buildId}'s restored files into its preview failed`, error))
     }
     const stuckPages = await failWaitingSitePages(build.projectId)
+    // A route is saved with its file only once it's done, so a waiting one has none to remove from the store, only
+    // its try's attempt from the preview.
+    const stuckRoutes = await ifIntegrations(() => failWaitingServerRoutes(build.projectId))
+    await removeFromSitePreview(
+      build.projectId,
+      stuckRoutes.filter((row) => row.kind !== "helper").map((row) => row.path),
+    )
     await db.update(projects).set({ status: "failed" }).where(eq(projects.id, build.projectId))
     await refundUnfinishedBuild(buildId).catch((error) => console.error(`Refunding build ${buildId} failed`, error))
 
@@ -245,6 +273,7 @@ export async function failBuild(buildId: string, reason: "buildStopped" | "build
     const files = await listSiteFiles(build.projectId).catch(() => [])
     const pages = [...restored.pages, ...stuckPages].sort((a, b) => a.position - b.position)
     for (const page of sitePagesWithCode(pages, files)) log.emit({ type: "page", page })
+    for (const row of stuckRoutes) log.emit({ type: "server-route", route: toProjectServerRoute(row) })
     log.emit({ type: "status", label: null })
     log.emit({ type: "project-status", status: "failed" })
     log.emit({ type: "error", message })
