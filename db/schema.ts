@@ -33,6 +33,7 @@ import type { ServerCallErrorCode } from "@/lib/server-routes/activity-protocol"
 import type { ServiceDefinition } from "@/lib/services/protocol";
 import { APP_BUILD_FORMATS, APP_BUILD_PLATFORMS, APP_BUILD_STATUSES, WEB_PUBLISH_STATUSES } from "@/lib/publish-protocol";
 import { SITE_PUBLISH_STATUSES, type SitePublishStep } from "@/lib/site-publish-protocol";
+import type { SiteDeploymentFile } from "@/lib/publish/site/vercel";
 
 export const userPlan = pgEnum("user_plan", PLAN_IDS);
 
@@ -232,6 +233,8 @@ export const serverRouteCalls = pgTable(
     durationMs: integer("duration_ms").notNull(),
     /** Hosts the function reached (never paths, queries, headers or bodies) and the scrubbed first line of what it threw. */
     detail: jsonb("detail").$type<CallDiagnostic>(),
+    /** A website's call: from the preview or the live site. Null for an app's call. */
+    source: text("source").$type<"preview" | "live">(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [index("server_route_calls_project_id_idx").on(table.projectId, table.id)]
@@ -691,6 +694,15 @@ export const sitePublishes = pgTable(
     suspendedAt: timestamp("suspended_at"),
     suspendedBy: integer("suspended_by").references(() => users.id, { onDelete: "set null" }),
     suspendedReason: text("suspended_reason"),
+    /** The files of the deployment that's online now, so it can be deployed again without a new build. */
+    liveFiles: jsonb("live_files").$type<SiteDeploymentFile[]>(),
+    /** The files the running publish uploaded. They become `liveFiles` once its deployment is ready. */
+    uploadFiles: jsonb("upload_files").$type<SiteDeploymentFile[]>(),
+    /** The site's environment changed while a publish was running, so it's applied when that publish finishes. */
+    envStale: boolean("env_stale").default(false).notNull(),
+    /** The UTC day (YYYY-MM-DD) `redeployCount` counts. */
+    redeployDay: date("redeploy_day"),
+    redeployCount: integer("redeploy_count").default(0).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
@@ -698,6 +710,27 @@ export const sitePublishes = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [uniqueIndex("site_publishes_name_idx").on(table.name)]
+);
+
+/**
+ * How often one visitor sent one of a published site's forms in the current window. `subject` is the visitor's
+ * address hashed with the project's server key, never the address itself. Rows older than a day are pruned.
+ */
+export const siteRateLimits = pgTable(
+  "site_rate_limits",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    bucket: text("bucket").notNull(),
+    subject: text("subject").notNull(),
+    windowStart: timestamp("window_start").notNull(),
+    count: integer("count").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.projectId, table.bucket, table.subject] }),
+    index("site_rate_limits_project_id_window_start_idx").on(table.projectId, table.windowStart),
+  ]
 );
 
 /** A site's former name, held for 90 days from anyone but `userId` so its address can't be taken over at once. */
@@ -738,3 +771,4 @@ export type AppBuild = typeof appBuilds.$inferSelect;
 export type WebPublish = typeof webPublishes.$inferSelect;
 export type SitePublish = typeof sitePublishes.$inferSelect;
 export type ReleasedSiteName = typeof releasedSiteNames.$inferSelect;
+export type SiteRateLimit = typeof siteRateLimits.$inferSelect;

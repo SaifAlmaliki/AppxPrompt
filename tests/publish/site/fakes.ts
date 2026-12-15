@@ -227,6 +227,11 @@ export function blankSitePublish(projectId: string, now = new Date()): SitePubli
     suspendedAt: null,
     suspendedBy: null,
     suspendedReason: null,
+    liveFiles: null,
+    uploadFiles: null,
+    envStale: false,
+    redeployDay: null,
+    redeployCount: 0,
     createdAt: now,
     updatedAt: now,
   }
