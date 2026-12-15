@@ -10,7 +10,7 @@ import { generatedSiteServerFiles } from "@/lib/generated-site/server-files"
 import { siteAgentReducer, type SiteAgentState } from "@/lib/site-agent-state"
 import { acceptFromFrame, readInspectorMessage } from "@/lib/site-inspector-protocol"
 import { RESTART_POLL_MS, RESTART_WATCH_MS, stillBeforeRestart } from "@/lib/site-preview-protocol"
-import { SERVICE_NEEDED_REPEAT_MS, serviceNeededGate } from "@/lib/site-service-needed"
+import { BACKEND_SLUG, SERVICE_NEEDED_REPEAT_MS, serviceNeededGate } from "@/lib/site-service-needed"
 
 import { SITE_PLAN_FIXTURE } from "../generated-site/site-plan-fixture"
 
@@ -61,27 +61,54 @@ describe("serviceNeededGate", () => {
   const services = [{ slug: "openai" }, { slug: "google-calendar" }]
 
   it("opens one of the project's services for the owner", () => {
-    expect(serviceNeededGate()("openai", { owner: true, services, now: 0 })).toBe(true)
+    expect(serviceNeededGate()("openai", { owner: true, services, now: 0 })).toBe("service")
   })
 
   it("never opens for a viewer, or for a slug that isn't one of the project's services", () => {
     const gate = serviceNeededGate()
-    expect(gate("openai", { owner: false, services, now: 0 })).toBe(false)
-    expect(gate("stripe", { owner: true, services, now: 0 })).toBe(false)
-    expect(gate("backend", { owner: true, services, now: 0 })).toBe(false)
-    expect(gate("openai", { owner: true, services: [], now: 0 })).toBe(false)
+    expect(gate("openai", { owner: false, services, now: 0 })).toBeNull()
+    expect(gate("stripe", { owner: true, services, now: 0 })).toBeNull()
+    expect(gate("openai", { owner: true, services: [], now: 0 })).toBeNull()
     // A refused ask doesn't hold the next one back.
-    expect(gate("openai", { owner: true, services, now: 1 })).toBe(true)
+    expect(gate("openai", { owner: true, services, now: 1 })).toBe("service")
   })
 
   it("ignores the same slug again within 10 s, but not another one", () => {
     expect(SERVICE_NEEDED_REPEAT_MS).toBe(10_000)
     const gate = serviceNeededGate()
-    expect(gate("openai", { owner: true, services, now: 1000 })).toBe(true)
-    expect(gate("openai", { owner: true, services, now: 1000 + 9999 })).toBe(false)
-    expect(gate("google-calendar", { owner: true, services, now: 1000 + 9999 })).toBe(true)
-    expect(gate("openai", { owner: true, services, now: 1000 + 10_000 })).toBe(true)
-    expect(gate("openai", { owner: true, services, now: 1000 + 10_001 })).toBe(false)
+    expect(gate("openai", { owner: true, services, now: 1000 })).toBe("service")
+    expect(gate("openai", { owner: true, services, now: 1000 + 9999 })).toBeNull()
+    expect(gate("google-calendar", { owner: true, services, now: 1000 + 9999 })).toBe("service")
+    expect(gate("openai", { owner: true, services, now: 1000 + 10_000 })).toBe("service")
+    expect(gate("openai", { owner: true, services, now: 1000 + 10_001 })).toBeNull()
+  })
+
+  describe("for the backend, which lib/api.ts names for BackendNotConnected", () => {
+    it("opens the Backend dialog for the owner, though it's never in the services list", () => {
+      expect(BACKEND_SLUG).toBe("backend")
+      expect(serviceNeededGate()("backend", { owner: true, services: [], now: 0 })).toBe("backend")
+      expect(serviceNeededGate()("backend", { owner: true, services, now: 0 })).toBe("backend")
+    })
+
+    it("never for a viewer, and not again within 10 s", () => {
+      const gate = serviceNeededGate()
+      expect(gate("backend", { owner: false, services: [], now: 0 })).toBeNull()
+      expect(gate("backend", { owner: true, services: [], now: 1000 })).toBe("backend")
+      expect(gate("backend", { owner: true, services: [], now: 1000 + 9999 })).toBeNull()
+      // Its own window: a service's ask still opens beside it.
+      expect(gate("openai", { owner: true, services, now: 1000 + 9999 })).toBe("service")
+      expect(gate("backend", { owner: true, services: [], now: 1000 + 10_000 })).toBe("backend")
+    })
+
+    it("is the slug the site's kit gives BackendNotConnected, and reaches the workspace only from its frame", () => {
+      const runtime = readFileSync("site-template/lib/appx-server/runtime.ts", "utf8")
+      expect(runtime).toMatch(/isNamed\(error, "BackendNotConnected"\)\) return coded\("not_connected", [^\n]*\{ service: "backend" \}\)/)
+      const backend = { ...needed, slug: "backend" }
+      expect(readInspectorMessage(backend)).toEqual(backend)
+      expect(acceptFromFrame({ origin: ORIGIN, source: FRAME, data: backend }, { origin: ORIGIN, window: FRAME })).toEqual(backend)
+      expect(acceptFromFrame({ origin: "https://old.vercel.run", source: FRAME, data: backend }, { origin: ORIGIN, window: FRAME })).toBeNull()
+      expect(acceptFromFrame({ origin: ORIGIN, source: { name: "other" }, data: backend }, { origin: ORIGIN, window: FRAME })).toBeNull()
+    })
   })
 })
 
@@ -327,5 +354,14 @@ describe("the website workspace's wiring, as mobile's", () => {
     expect(preview).toContain("onServiceNeeded: owner ? onServiceNeeded : undefined")
     const inspector = readFileSync("hooks/use-site-inspector.ts", "utf8")
     expect(inspector).toContain('case "service-needed":')
+  })
+
+  it("opens the site's Backend set-up dialog, Phase 5's, for the gate's backend, and a service's dialog otherwise", () => {
+    expect(workspace).toMatch(
+      /const target = gate\(slug, \{ owner: !readOnly, services: agent\.services, now: Date\.now\(\) \}\)\s*if \(target === "backend"\) setBackendDialogOpen\(true\)\s*else if \(target === "service"\) openService\(slug\)/
+    )
+    // The one BackendDialog, whose onLink and onDisconnect go through the backend route that calls siteBackendChanged.
+    expect(workspace.match(/<BackendDialog\b/g)).toHaveLength(1)
+    expect(workspace).toMatch(/<BackendDialog[\s\S]*?open=\{backendDialogOpen\}[\s\S]*?agent\.changeBackend\("POST"\)/)
   })
 })

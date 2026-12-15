@@ -179,12 +179,15 @@ export function SiteWorkspace({
     clearServiceRequest()
   }, [serviceRequests, serviceDialogOpen, openSlug, readOnly, openService, clearServiceRequest])
 
-  // A route in the preview says a service isn't connected: open its dialog, for one of the site's services only, and
-  // not again for the same one within a few seconds, as the frame runs the site's own code.
+  // A route in the preview says a service, or the backend, isn't connected: open its dialog, as mobile does, for one of
+  // the site's services or the backend only, and not again for the same one within a few seconds, as the frame runs the
+  // site's own code.
   const [gate] = React.useState(() => serviceNeededGate())
   const onServiceNeeded = React.useCallback(
     (slug: string) => {
-      if (gate(slug, { owner: !readOnly, services: agent.services, now: Date.now() })) openService(slug)
+      const target = gate(slug, { owner: !readOnly, services: agent.services, now: Date.now() })
+      if (target === "backend") setBackendDialogOpen(true)
+      else if (target === "service") openService(slug)
     },
     [gate, readOnly, agent.services, openService]
   )
