@@ -411,6 +411,41 @@ describe("fatal problems", () => {
     const existing = [{ path: "components/shared/keys.ts", content: `import { env } from "@/lib/env";\nexport const key = env.X;` }]
     expect(fatal(clientComponent(`import { key } from "@/components/shared/keys"`), { plan, existing })[0]).toMatch(/@\/lib\/env/)
   })
+
+  it("keeps routes, their helpers, server/http and server/auth out of pages and components", () => {
+    const helper = [{ path: "server/availability.ts", content: "export const openSlots = () => [];" }]
+    const route = [{ path: "app/api/chat/route.ts", content: "export const POST = () => new Response();" }]
+    for (const [code, existing] of [
+      [`import { openSlots } from "@/server/availability"`, helper],
+      [`import { POST } from "@/app/api/chat/route"`, route],
+      [`import { requireCredential } from "@/server/http"`, []],
+      [`import { requireCaller } from "@/server/auth"`, []],
+    ] as const) {
+      for (const file of [page(code), component(code)]) {
+        const problems = fatal(file, { plan, existing: [...existing] })
+        expect(problems, `${file.path}: ${code}`).toEqual([expect.stringMatching(/^It imports .*server code, which a page or component never imports/)])
+      }
+    }
+    // A type is gone by build time, and pages read shared records through server/data as before.
+    expect(fatal(page(`import type { Caller } from "@/server/auth"`))).toEqual([])
+    expect(fatal(page(`import { data } from "@/server/data"`))).toEqual([])
+    // @/lib/env keeps its own message.
+    expect(fatal(page(`import { env } from "@/lib/env"`))).toEqual([expect.stringMatching(/^Read settings only in server code/)])
+  })
+
+  it("follows a page's imports through the site's own files to server code", () => {
+    const existing = [
+      { path: "components/shared/slots.ts", content: `import { openSlots } from "@/server/availability";\nexport const slots = openSlots();` },
+      { path: "server/availability.ts", content: "export const openSlots = () => [];" },
+      { path: "components/shared/site-url.ts", content: `import { env } from "@/lib/env";\nexport const siteUrl = env.SITE_URL;` },
+    ]
+    expect(fatal(page(`import { slots } from "@/components/shared/slots"`), { plan, existing })).toEqual([
+      expect.stringMatching(/server\/availability.*@\/components\/shared\/slots/),
+    ])
+    expect(fatal(page(`import { siteUrl } from "@/components/shared/site-url"`), { plan, existing })).toEqual([expect.stringMatching(/@\/lib\/env/)])
+    // server/data is generated, so what it imports itself isn't followed.
+    expect(fatal(page(`import { useCollection } from "@/lib/backend"`), { plan, existing })).toEqual([])
+  })
 })
 
 describe("token checks", () => {

@@ -184,6 +184,43 @@ function serverOnlyChain(path: string, files: Map<string, string | null>, seen =
   return null
 }
 
+// The site is built with its settings and credentials present, so server code a page imports could put one in the
+// page's HTML. Pages read shared records through server/data (generated, and judged by the data rules), and the
+// owner check is generated too; everything else in server/, and every route, stays out of pages and components.
+const PAGE_SAFE_SERVER_MODULES: readonly string[] = ["@/server/data", "@/server/owner"]
+
+const STATIC_REASON =
+  'which a page or component never imports: the site is built with its credentials present, so one could end up in a page\'s HTML. Call the route from a client component with callApi from "@/lib/api" instead.'
+
+/** A route, one of the agent's server helpers, server/http or server/auth. */
+function isServerCode(source: string): boolean {
+  const name = source.replace(/\.tsx?$/, "")
+  if (name.startsWith("@/app/api/")) return true
+  return name.startsWith("@/server/") && !PAGE_SAFE_SERVER_MODULES.includes(name)
+}
+
+/** The chain of the site's own files through which `path` reaches server code or "@/lib/env", or null if it doesn't. */
+function serverCodeChain(path: string, files: Map<string, string | null>, seen = new Set<string>()): string[] | null {
+  if (seen.has(path) || GENERATED_SITE_PATHS(path)) return null
+  seen.add(path)
+  const code = files.get(path)
+  if (!code || !/\.tsx?$/.test(path)) return null
+  let program: Node
+  try {
+    program = parseModule(code)
+  } catch {
+    return null
+  }
+  for (const { source, typeOnly } of importsOf(program)) {
+    if (typeOnly || !source.startsWith("@/")) continue
+    if (isServerCode(source) || source.replace(/\.tsx?$/, "") === "@/lib/env") return [source]
+    const resolved = resolveAlias(source, files)
+    const rest = resolved ? serverCodeChain(resolved, files, seen) : null
+    if (rest) return [source, ...rest]
+  }
+  return null
+}
+
 /** Every name a module exports ("default" for its default export), or null when that can't be told from its code. */
 function exportsOf(program: Node): string[] | null {
   const names: string[] = []
@@ -244,6 +281,11 @@ function importProblems(imports: Import[], files: Map<string, string | null>, pa
     } else if (source.startsWith(".")) {
       problems.push(`It imports ${source} by a relative path, so import the site's file by its "@/" path instead, such as "@/components/booking/booking-form".`)
     } else if (source.startsWith("@/")) {
+      // A client component's server imports have their own message below.
+      if (!isClient && !typeOnly && isServerCode(source)) {
+        problems.push(`It imports ${source}, server code, ${STATIC_REASON}`)
+        continue
+      }
       const resolved = resolveAlias(source, files)
       if (!resolved) {
         problems.push(
@@ -253,7 +295,14 @@ function importProblems(imports: Import[], files: Map<string, string | null>, pa
       }
       const exported = moduleExports(resolved, files)
       if (exported) problems.push(...importNameProblems(source, names, exported))
-      if (!isClient || typeOnly) continue
+      if (typeOnly) continue
+      if (!isClient) {
+        const chain = serverCodeChain(resolved, files)
+        if (chain) {
+          problems.push(`It imports ${source}, which reaches the server code ${chain.at(-1)} through ${[source, ...chain.slice(0, -1)].join(" → ")}, ${STATIC_REASON}`)
+        }
+        continue
+      }
       if (isServerOnly(source, resolved)) {
         problems.push(`It's a client component ("use client"), so it can't import ${source}, which is server-only; pass what it needs in as props from a Server Component instead.`)
         continue
