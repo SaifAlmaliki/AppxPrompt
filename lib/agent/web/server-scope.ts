@@ -31,7 +31,7 @@ export type ScopeAnalysis = {
   references: Reference[]
   /** `export … from` and `export *`. */
   reexports: Node[]
-  /** What a site's server code never uses: `import.meta`, namespaces, `import x = require()`, `export =`. */
+  /** What a site's server code never uses: `import.meta`, namespaces, `import x = require()`, `export =`, tagged templates. */
   unsupported: Node[]
   referenceOf(node: Node): Reference | undefined
   /** Whether code in `scope` runs inside a function, rather than when the module loads. */
@@ -51,7 +51,16 @@ const TYPE_KEYS: ReadonlySet<string> = new Set([
   "predicate",
 ])
 const TYPE_DECLARATIONS: ReadonlySet<string> = new Set(["TSTypeAliasDeclaration", "TSInterfaceDeclaration", "TSDeclareFunction", "TSDeclareMethod", "TSIndexSignature"])
-const UNSUPPORTED: ReadonlySet<string> = new Set(["MetaProperty", "TSModuleDeclaration", "TSImportEqualsDeclaration", "TSExportAssignment", "TSNamespaceExportDeclaration", "WithStatement"])
+// A tagged template is a call without parentheses, which the checks that look for calls wouldn't see.
+const UNSUPPORTED: ReadonlySet<string> = new Set([
+  "MetaProperty",
+  "TSModuleDeclaration",
+  "TSImportEqualsDeclaration",
+  "TSExportAssignment",
+  "TSNamespaceExportDeclaration",
+  "WithStatement",
+  "TaggedTemplateExpression",
+])
 const FUNCTIONS: ReadonlySet<string> = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod"])
 
 export const isNode = (value: unknown): value is Node =>

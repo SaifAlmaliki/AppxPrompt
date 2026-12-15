@@ -61,7 +61,10 @@ const ENV_ONLY_SITE_URL = 'From "@/lib/env" read only env.SITE_URL, as `import {
 const CONSOLE_MESSAGE = "It uses console, which server code never does: throw or return fail(...), and the site reports what went wrong."
 const STRIPE_MESSAGE =
   'Use Stripe only as `new Stripe(key, { httpClient: Stripe.createFetchHttpClient(serverFetch) })`, with `import Stripe from "stripe"` and serverFetch from "@/server/http", and set no httpAgent, host, port or protocol.'
-export const COMPUTED_MESSAGE = "Use a plain property name, `.get()` on a Map, or `Object.entries()`; computed keys can't be checked."
+export const COMPUTED_MESSAGE =
+  "Use a plain property name, `.get()` on a Map, `Object.entries()`, or `.at(i)` for an array; computed keys can't be checked. A read guarded by `Object.hasOwn(obj, key)` is fine."
+const COMPUTED_WRITE_MESSAGE =
+  "Computed keys can't be checked, so don't write through one: to count or group by a key, use a Map, as `counts.set(k, (counts.get(k) ?? 0) + 1)`."
 
 const isAppxName = (name: string) => name.startsWith("APPX_") || name.startsWith("APPXPROMPT_")
 
@@ -142,8 +145,8 @@ function parseProgram(code: string): { program: Node | null; error: string | nul
 
 // ---- Tree helpers ----
 
-const isMemberNode = (node: Node | undefined): node is Node => node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression"
-const isCallNode = (node: Node | undefined): node is Node => node?.type === "CallExpression" || node?.type === "OptionalCallExpression"
+const isMemberNode = (node: Node | null | undefined): node is Node => node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression"
+const isCallNode = (node: Node | null | undefined): node is Node => node?.type === "CallExpression" || node?.type === "OptionalCallExpression"
 
 /** A member's property name when it's written out: `x.name` or `x["name"]`. */
 function memberName(member: Node): string | null {
@@ -302,13 +305,40 @@ function importNameProblems(program: Node): string[] {
   return unique(problems)
 }
 
-/** The kit's functions are never declared, only imported from their module. */
-function kitNameProblems(analysis: ScopeAnalysis): string[] {
+/** Globals that can reach the network, the process or code from text: never a name the file declares, of any kind. */
+const BANNED_BINDING_NAMES: ReadonlySet<string> = new Set([
+  "fetch", "process", "require", "module", "exports", "eval", "Function", "Reflect", "Proxy", "globalThis", "global", "self", "window",
+  "navigator", "XMLHttpRequest", "WebSocket", "EventSource", "__non_webpack_require__", "__webpack_require__", "importScripts", "WebAssembly",
+])
+
+const VALUE_ALIASES: ReadonlySet<string> = new Set(["Identifier", "MemberExpression", "OptionalMemberExpression"])
+
+/**
+ * Whether a binding with a kit function's name could stand in for it. In a route, any binding could. In a helper or a
+ * test, only a param, a function or class, or a variable holding a function, another name or a member could; a
+ * `const route = "Route 66"` can't.
+ */
+function standsInForKit(binding: Binding, kind: FileKind): boolean {
+  if (kind === "route") return true
+  if (binding.kind === "param" || binding.kind === "function" || binding.kind === "class" || binding.kind === "catch") return true
+  if (binding.kind !== "const" && binding.kind !== "let" && binding.kind !== "var") return false
+  const init = unwrapCast(binding.declarator?.init)
+  // A destructured name takes whatever the value holds.
+  if (binding.declarator?.id !== binding.node) return true
+  if (!init) return binding.kind !== "const"
+  return isFunctionNode(init) || VALUE_ALIASES.has(init.type)
+}
+
+/** The kit's functions are never declared, only imported from their module; and no name the file declares is a banned global's. */
+function bindingNameProblems(analysis: ScopeAnalysis, kind: FileKind): string[] {
   const problems: string[] = []
   for (const binding of analysis.bindings) {
+    if (BANNED_BINDING_NAMES.has(binding.name)) problems.push(`Don't reuse the name \`${binding.name}\`.`)
     const source = KIT_NAMES[binding.name]
     if (!source || (binding.kind === "import" && binding.source === source)) continue
-    problems.push(`It declares its own ${binding.name}, which only ever comes from "${source}": import it from there and don't reuse the name.`)
+    if (binding.kind === "import" || standsInForKit(binding, kind)) {
+      problems.push(`It declares its own ${binding.name}, which only ever comes from "${source}": import it from there and don't reuse the name.`)
+    }
   }
   return unique(problems)
 }
@@ -363,6 +393,80 @@ const OBJECT_KEY_NAMES: ReadonlySet<string> = new Set(["constructor", "__proto__
 
 const ARITHMETIC: ReadonlySet<string> = new Set(["+", "-", "*", "/", "%"])
 
+const CALLS: ReadonlySet<string> = new Set(["CallExpression", "OptionalCallExpression", "NewExpression"])
+
+/** What gives `this` a value other than the module: a non-arrow function, a method, or a class body. */
+const THIS_SCOPES: ReadonlySet<string> = new Set([
+  "FunctionDeclaration", "FunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod", "ClassBody", "StaticBlock",
+])
+
+/** Whether a computed member is written: assigned (itself or a property of it), updated, deleted, or a destructuring target. */
+function isComputedWrite(member: Node, ancestors: Node[]): boolean {
+  let current = member
+  let index = 0
+  while (isMemberNode(ancestors[index]) && ancestors[index].object === current) current = ancestors[index++]
+  const parent = ancestors[index]
+  if (parent?.type === "UpdateExpression" || (parent?.type === "UnaryExpression" && parent.operator === "delete")) return true
+  while (PATTERN_PARENTS.has(ancestors[index]?.type)) {
+    const above = ancestors[index]
+    if ((above.type === "ObjectProperty" && above.key === current) || (above.type === "AssignmentPattern" && above.left !== current)) break
+    current = ancestors[index++]
+  }
+  const target = ancestors[index]
+  return (target?.type === "AssignmentExpression" && target.left === current) || ((target?.type === "ForOfStatement" || target?.type === "ForInStatement") && target.left === current)
+}
+
+/**
+ * Whether a computed member is a plain read guarded by `Object.hasOwn(<object>, <key>)` on the same object and key:
+ * in the same conditional (`?:` or `&&`), or an enclosing `if`. Neither may ever be assigned, and the value read is
+ * never called or the object of a call. An own property can't reach the prototype, and object literals can't declare
+ * a constructor key.
+ */
+function isGuardedRead(member: Node, ancestors: Node[], analysis: ScopeAnalysis): boolean {
+  const [parent, grandparent] = ancestors
+  const calls = (node: Node | undefined, callee: Node) => CALLS.has(node?.type ?? "") && node?.callee === callee
+  if (calls(parent, member)) return false
+  if (isMemberNode(parent) && parent.object === member && calls(grandparent, parent)) return false
+
+  const unwritten = (binding: Binding) => !analysis.references.some((reference) => reference.binding === binding && isWrite(reference))
+  /** The binding at the root of a plain path (`x` or `x.a.b`), when that path never changes. */
+  const rootOf = (node: Node | undefined): Binding | null => {
+    const inner = unwrapCast(node)
+    if (inner?.type === "Identifier") {
+      const binding = analysis.referenceOf(inner)?.binding ?? null
+      return binding && unwritten(binding) ? binding : null
+    }
+    return isMemberNode(inner) && !inner.computed ? rootOf(inner.object) : null
+  }
+  const samePath = (a: Node | undefined, b: Node | undefined): boolean => {
+    const left = unwrapCast(a)
+    const right = unwrapCast(b)
+    if (left?.type === "Identifier" && right?.type === "Identifier") {
+      const binding = rootOf(left)
+      return binding !== null && binding === analysis.referenceOf(right)?.binding
+    }
+    return isMemberNode(left) && isMemberNode(right) && !left.computed && !right.computed && memberName(left) === memberName(right) && samePath(left.object, right.object)
+  }
+  if (!rootOf(member.object) || !rootOf(member.property)) return false
+
+  const guards = (test: Node | undefined): boolean => {
+    const inner = unwrapCast(test)
+    if (inner?.type === "LogicalExpression" && inner.operator === "&&") return guards(inner.left) || guards(inner.right)
+    if (!isCallNode(inner) || !isMemberNode(inner.callee) || inner.callee.computed || memberName(inner.callee) !== "hasOwn") return false
+    const object = inner.callee.object
+    if (object?.type !== "Identifier" || object.name !== "Object" || analysis.referenceOf(object)?.binding) return false
+    return samePath(inner.arguments[0], member.object) && samePath(inner.arguments[1], member.property)
+  }
+  let child = member
+  for (const ancestor of ancestors) {
+    if (ancestor.type === "ConditionalExpression" && ancestor.consequent === child && guards(ancestor.test)) return true
+    if (ancestor.type === "LogicalExpression" && ancestor.operator === "&&" && ancestor.right === child && guards(ancestor.left)) return true
+    if (ancestor.type === "IfStatement" && ancestor.consequent === child && guards(ancestor.test)) return true
+    child = ancestor
+  }
+  return false
+}
+
 /**
  * The numeric loop counters: `for (let i = <number>; …; i++ | i-- | ++i | --i | i += <number> | i -= <number>)`,
  * where nothing else ever assigns `i`. Only these, never a parameter or another local, may be a computed key.
@@ -411,20 +515,29 @@ function nameProblems(program: Node, code: string, analysis: ScopeAnalysis): str
     }
     return key.type === "BinaryExpression" && ARITHMETIC.has(key.operator) && isIndex(key.left) && isIndex(key.right)
   }
-  const computedKey = (key: Node) => {
+  const computedKey = (key: Node, member?: Node, ancestors: Node[] = []) => {
     if (key.type === "StringLiteral") return property(key.value)
-    if (!isIndex(key)) problems.push(COMPUTED_MESSAGE)
+    if (isIndex(key)) return
+    if (member && isComputedWrite(member, ancestors)) problems.push(COMPUTED_WRITE_MESSAGE)
+    else if (!(member && isGuardedRead(member, ancestors, analysis))) problems.push(COMPUTED_MESSAGE)
   }
-  walk(program, (node, [parent]) => {
+  walk(program, (node, ancestors) => {
+    const [parent] = ancestors
     if ((node.type === "ObjectProperty" && parent?.type === "ObjectExpression") || node.type === "ObjectMethod") {
       const name = keyName(node)
       if (name !== null && OBJECT_KEY_NAMES.has(name)) problems.push(`It gives an object the key ${name}, which server code never does. Name the key something else.`)
+    }
+    if (node.type === "ObjectMethod" && (node.kind === "get" || node.kind === "set")) {
+      problems.push("It gives an object literal a getter or setter, which server code never does. Use a plain property or a method (a class may have getters).")
+    }
+    if (node.type === "ThisExpression" && !ancestors.some((ancestor) => THIS_SCOPES.has(ancestor.type))) {
+      problems.push("It uses `this` outside a function or class, which server code never does.")
     }
     if ((node.type === "Identifier" || node.type === "JSXIdentifier") && code.slice(node.start, node.start + node.name.length) !== node.name) {
       problems.push(`It writes the name ${node.name} with escapes (\\u…), which server code never does. Write names plainly.`)
     }
     if (isMemberNode(node)) {
-      if (node.computed) computedKey(node.property)
+      if (node.computed) computedKey(node.property, node, ancestors)
       else if (node.property?.type === "Identifier") {
         if (BANNED_PROPERTY(node.property.name)) property(node.property.name)
       } else if (node.property?.type === "PrivateName") {
@@ -440,7 +553,13 @@ function nameProblems(program: Node, code: string, analysis: ScopeAnalysis): str
     }
   })
   for (const node of analysis.unsupported) {
-    problems.push(`It uses ${node.type === "MetaProperty" ? `${node.meta?.name}.${node.property?.name}` : "a TypeScript namespace, `import =` or `export =`"}, which server code never does.`)
+    const what =
+      node.type === "MetaProperty"
+        ? `${node.meta?.name}.${node.property?.name}`
+        : node.type === "TaggedTemplateExpression"
+          ? "a tagged template (a function called with a template, such as String.raw`…`)"
+          : "a TypeScript namespace, `import =` or `export =`"
+    problems.push(`It uses ${what}, which server code never does.`)
   }
   return unique(problems)
 }
@@ -555,7 +674,6 @@ function isWrite({ node, ancestors }: Reference): boolean {
   return (target?.type === "AssignmentExpression" && target.left === current) || ((target?.type === "ForOfStatement" || target?.type === "ForInStatement") && target.left === current)
 }
 
-const STATE_VALUES: ReadonlySet<string> = new Set(["ArrowFunctionExpression", "FunctionExpression", "ObjectExpression", "ClassExpression"])
 const CAST_TYPES: ReadonlySet<string> = new Set(["TSAsExpression", "TSSatisfiesExpression", "TSNonNullExpression", "TSTypeAssertion", "ParenthesizedExpression"])
 
 function unwrapCast(node: Node | null | undefined): Node | null | undefined {
@@ -564,12 +682,40 @@ function unwrapCast(node: Node | null | undefined): Node | null | undefined {
   return current
 }
 
-/** Whether a function returns a closure or an object of its own, which can keep what its call made. */
-function returnsClosureOrObject(fn: Node): boolean {
-  if (fn.body?.type !== "BlockStatement") return STATE_VALUES.has(unwrapCast(fn.body)?.type ?? "")
+const COLLECTION_INITS: ReadonlySet<string> = new Set(["ArrayExpression", "ObjectExpression"])
+
+/**
+ * Whether a function returns something that keeps what its call made: a closure or a class, an object holding a
+ * function or method, or an object (or a local) that captures a `let`, a `var` or a collection the function declares.
+ * A plain object of literals and params keeps nothing.
+ */
+function returnsState(fn: Node, analysis: ScopeAnalysis): boolean {
+  const inside = (node: Node) => node.start >= fn.start && node.end <= fn.end
+  const isState = (binding: Binding | null | undefined) => {
+    if (!binding || !inside(binding.node) || binding.kind === "param") return false
+    if (binding.kind === "let" || binding.kind === "var") return true
+    const init = unwrapCast(binding.declarator?.init)
+    if (!init) return false
+    if (COLLECTION_INITS.has(init.type)) return true
+    return init.type === "NewExpression" && init.callee?.type === "Identifier" && MEMORY_TYPES.has(init.callee.name)
+  }
+  const keeps = (value: Node | null | undefined): boolean => {
+    const inner = unwrapCast(value)
+    if (!inner) return false
+    if (inner.type === "ArrowFunctionExpression" || inner.type === "FunctionExpression" || inner.type === "ClassExpression") return true
+    if (inner.type === "Identifier") return isState(analysis.referenceOf(inner)?.binding)
+    if (inner.type !== "ObjectExpression") return false
+    let found = false
+    walk(inner, (node) => {
+      if (node.type === "ObjectMethod" || isFunctionNode(node) || node.type === "ClassExpression") found = true
+      if (node.type === "Identifier" && isState(analysis.referenceOf(node)?.binding)) found = true
+    })
+    return found
+  }
+  if (fn.body?.type !== "BlockStatement") return keeps(fn.body)
   let found = false
   walk(fn.body, (node, ancestors) => {
-    if (node.type === "ReturnStatement" && !ancestors.some(isFunctionNode) && STATE_VALUES.has(unwrapCast(node.argument)?.type ?? "")) found = true
+    if (node.type === "ReturnStatement" && !ancestors.some(isFunctionNode) && keeps(node.argument)) found = true
   })
   return found
 }
@@ -589,7 +735,7 @@ function keepsMemory(program: Node, analysis: ScopeAnalysis): boolean {
   const makesState = (callee: Node) => {
     const binding = callee.type === "Identifier" ? analysis.referenceOf(callee)?.binding : null
     const fn = binding && binding.kind !== "import" ? functions.get(binding.node) : undefined
-    return fn !== undefined && returnsClosureOrObject(fn)
+    return fn !== undefined && returnsState(fn, analysis)
   }
 
   for (const statement of program.body as Node[]) {
@@ -770,26 +916,42 @@ const isLocation = (value: unknown) => typeof value === "string" && value.toLowe
 
 /** A `location` header in any form, a 3xx status, or a redirect call: a route answers with ok({ url }) instead. */
 function redirects(program: Node, analysis: ScopeAnalysis, imports: Imports): boolean {
-  // Objects that become headers: a `headers:` value, `new Headers(...)`'s argument, or a const used as either.
-  const headerObjects = new Set<Node>()
+  // What becomes headers: a `headers:` value, `new Headers(...)`'s argument, or a const used as either; as an
+  // object, a list of pairs, or Object.fromEntries of a list of pairs.
+  const headerValues = new Set<Node>()
   const headerBindings = new Set<Binding>()
   const asHeaders = (value: Node | undefined) => {
-    if (value?.type === "ObjectExpression") headerObjects.add(value)
-    const binding = imports.binding(value)
-    if (binding) headerBindings.add(binding)
+    const inner = unwrapCast(value)
+    if (inner?.type === "ObjectExpression" || inner?.type === "ArrayExpression") headerValues.add(inner)
+    if (isCallNode(inner) && isMemberNode(inner.callee) && memberName(inner.callee) === "fromEntries") asHeaders(inner.arguments[0])
+    const binding = imports.binding(inner ?? undefined)
+    if (binding && !headerBindings.has(binding)) {
+      headerBindings.add(binding)
+      asHeaders(binding.declarator?.init)
+    }
   }
+  const isHeadersNew = (node: Node | null | undefined) => node?.type === "NewExpression" && node.callee?.type === "Identifier" && node.callee.name === "Headers"
   walk(program, (node) => {
     if (node.type === "ObjectProperty" && keyName(node)?.toLowerCase() === "headers") asHeaders(node.value)
-    if (node.type === "NewExpression" && node.callee?.type === "Identifier" && node.callee.name === "Headers") asHeaders(node.arguments[0])
+    if (isHeadersNew(node)) asHeaders(node.arguments[0])
   })
-  for (const binding of headerBindings) if (binding.declarator?.init?.type === "ObjectExpression") headerObjects.add(binding.declarator.init)
+  /** A Headers value: `new Headers(...)`, a binding made with it, or a member chain ending in `.headers`. */
+  const isHeaders = (receiver: Node | undefined): boolean => {
+    const inner = unwrapCast(receiver)
+    if (isHeadersNew(inner)) return true
+    if (isMemberNode(inner) && memberName(inner) === "headers") return true
+    return isHeadersNew(unwrapCast(imports.binding(inner ?? undefined)?.declarator?.init))
+  }
 
   let found = false
   walk(program, (node, [parent]) => {
-    if (node.type === "ObjectProperty" && parent && headerObjects.has(parent) && (isLocation(keyName(node)) || (node.computed && node.key?.type !== "StringLiteral"))) found = true
-    if (node.type === "SpreadElement" && parent && headerObjects.has(parent)) found = true
-    if (node.type === "ArrayExpression" && node.elements[0]?.type === "StringLiteral" && isLocation(node.elements[0].value)) found = true
-    if (isCallNode(node) && isMemberNode(node.callee) && ["set", "append"].includes(memberName(node.callee) ?? "")) {
+    if (node.type === "ObjectProperty" && parent && headerValues.has(parent) && (isLocation(keyName(node)) || (node.computed && node.key?.type !== "StringLiteral"))) found = true
+    if (node.type === "SpreadElement" && parent && headerValues.has(parent)) found = true
+    // A ["location", url] pair in a list that becomes headers. Anywhere else it's just a pair of strings.
+    if (node.type === "ArrayExpression" && parent && headerValues.has(parent) && node.elements[0]?.type === "StringLiteral" && isLocation(node.elements[0].value)) {
+      found = true
+    }
+    if (isCallNode(node) && isMemberNode(node.callee) && ["set", "append"].includes(memberName(node.callee) ?? "") && isHeaders(node.callee.object)) {
       if (node.arguments[0]?.type === "StringLiteral" && isLocation(node.arguments[0].value)) found = true
     }
     if (node.type === "ObjectProperty" && keyName(node) === "status" && node.value?.type === "NumericLiteral" && node.value.value >= 300 && node.value.value < 400) found = true
@@ -820,7 +982,8 @@ export function siteServerFileProblems(path: string, code: string, ctx: SiteServ
     problems.push(`It doesn't compile: ${error instanceof Error ? error.message : String(error)}.`)
   }
   const { program, error } = parseProgram(code)
-  if (!program && compiles) problems.push(`It doesn't parse: ${error}.`)
+  if (!program && /decorator/i.test(error ?? "")) problems.push("It uses a decorator (@…), which a site's server code doesn't support. Call the function directly instead.")
+  else if (!program && compiles) problems.push(`It doesn't parse: ${error}.`)
 
   const views = scanCode(code)
   const blanked = views.blanked
@@ -843,7 +1006,7 @@ export function siteServerFileProblems(path: string, code: string, ctx: SiteServ
     const imports = importsOf(analysis)
     const handler = kind === "route" ? routeHandler(program, imports) : null
     if (handler) problems.push(...handler.problems)
-    problems.push(...reexportProblems(analysis), ...importNameProblems(program), ...kitNameProblems(analysis))
+    problems.push(...reexportProblems(analysis), ...importNameProblems(program), ...bindingNameProblems(analysis, kind))
 
     const globals = globalProblems(analysis)
     usesNetworkGlobal = globals.some((problem) => problem.includes(EGRESS_MESSAGE))
