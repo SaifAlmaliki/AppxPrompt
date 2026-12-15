@@ -7,6 +7,7 @@ import { KEY_BOUNDARY, KEY_PATTERN_SOURCES } from "./key-patterns"
 export const MIN_SECRET_LENGTH = 8
 
 const HIDDEN = "[hidden]"
+const PEM_ARMOUR = /^-----(BEGIN|END) [A-Z0-9 ]+-----$/
 const KEY_PATTERN = new RegExp(`${KEY_BOUNDARY}(${KEY_PATTERN_SOURCES.join("|")})`, "g")
 const KEY_PATTERN_ANYWHERE = new RegExp(KEY_PATTERN_SOURCES.join("|"), "i")
 const MAX_SCRUBBED_LENGTH = 1_000_000
@@ -48,11 +49,17 @@ export type Scrubber = {
 
 export function createScrubber(secrets: string[]): Scrubber {
   const values = secrets.filter((value): value is string => typeof value === "string" && value.length >= MIN_SECRET_LENGTH)
-  // A multi-line secret (a PEM key, a service-account JSON) is also found one line at a time.
-  const forms = values
-    .flatMap((value) => [value, ...value.split(/\r?\n/).map((line) => line.trim())])
-    .filter((value, index, all) => value.length >= MIN_SECRET_LENGTH && all.indexOf(value) === index)
-    .flatMap(secretForms)
+  // A multi-line secret (a PEM key, a service-account JSON) is also found one line at a time. Its armour, blank and
+  // short lines aren't secret, so an answer that merely contains them isn't blocked.
+  const lines = values.flatMap((value) =>
+    value.includes("\n")
+      ? value
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length >= MIN_SECRET_LENGTH && !PEM_ARMOUR.test(line))
+      : [],
+  )
+  const forms = [...values, ...lines].filter((value, index, all) => all.indexOf(value) === index).flatMap(secretForms)
   const ordered = [...new Set(forms)].sort((a, b) => b.length - a.length)
   const lower = ordered.map((form) => form.toLowerCase())
 

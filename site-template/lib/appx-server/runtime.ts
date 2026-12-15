@@ -445,7 +445,8 @@ export function createServerKit(config: ServerKitConfig) {
   }
 
   // Asks AppxPrompt whether this visitor may send the form again. Only the IP hashed with the server key is sent.
-  // A refusal (allowed: false, or a 429) refuses; an outage lets the form through, so no lead is lost to it.
+  // Only a refusal (allowed: false, or a 429) refuses. Anything else the limiter does (no answer, a timeout, a 5xx or
+  // another 4xx) lets the form through: a rotated server key or a limiter bug must not block every lead.
   async function takeLimit(request: Request, limit: FormLimit): Promise<void> {
     const ip = clientIp(request)
     const endpoint = appEndpoint("site-limit")
@@ -471,6 +472,7 @@ export function createServerKit(config: ServerKitConfig) {
       await response.body?.cancel().catch(() => {})
       throw new RateLimited(retryAfterOf(response.headers.get("retry-after")))
     }
+    // Also a 400, 401 or 404: the limiter couldn't decide, which isn't a refusal.
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
       return

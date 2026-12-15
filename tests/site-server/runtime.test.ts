@@ -161,6 +161,19 @@ describe("route: errors and scrubbing", () => {
     expect(await res.json()).toEqual({ error: { code: "unavailable", message: MESSAGES.failed } })
   })
 
+  it("passes PEM armour and other lines that aren't secret, but still blocks a body line", async () => {
+    const pem = `-----BEGIN PRIVATE KEY-----\n\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\nab\n-----END PRIVATE KEY-----`
+    const { kit } = setup({ secrets: [pem] })
+    for (const harmless of ["-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "ab"]) {
+      const res = await kit.route(async () => kit.ok({ value: harmless }))(req("/api/x"), {})
+      expect([harmless, res.status]).toEqual([harmless, 200])
+    }
+    const leaked = await kit.route(async () => kit.ok({ value: "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw" }))(req("/api/x"), {})
+    expect(leaked.status).toBe(500)
+    const scrubber = createScrubber([pem])
+    expect(scrubber.scrubText("-----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw")).toBe("-----BEGIN PRIVATE KEY----- [hidden]")
+  })
+
   it("blocks a header carrying a secret, and passes a clean answer with its own diagnostic header removed", async () => {
     const { kit } = setup({ secrets: [SECRET] })
     const leaky = kit.route(async () => new Response("{}", { headers: { "x-debug": SECRET } }))
@@ -425,6 +438,11 @@ describe("readForm", () => {
   it.each([
     ["a 500", () => new Response("down", { status: 500 })],
     ["a 503", () => new Response("down", { status: 503 })],
+    // A rotated server key or a limiter bug must not block every lead: only allowed: false or a 429 refuses.
+    ["a 400", () => Response.json({ error: "bad" }, { status: 400 })],
+    ["a 401", () => new Response(null, { status: 401 })],
+    ["a 404", () => new Response(null, { status: 404 })],
+    ["an unreadable 200", () => new Response("not json", { status: 200 })],
     ["no answer", () => "hang" as const],
     ["a network error", () => new TypeError("fetch failed")],
   ])("lets a form through when the limiter gives %s", async (_label, limiterReply) => {
