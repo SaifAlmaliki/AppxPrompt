@@ -204,11 +204,13 @@ describe("the template's own files", () => {
       assist: { enabled: false },
     })
     expect(biome.overrides.slice(1).map((override: { includes: string[] }) => override.includes)).toEqual([
-      ["proxy.ts", "appx/**"],
+      ["proxy.ts", "appx/**", "lib/appx-server/**"],
       ["proxy.ts"],
       ["appx/preview-auth.ts"],
       // The reduced-motion rule needs !important to win over every animation.
       ["app/globals.css"],
+      // A byte-for-byte copy of AppxPrompt's lib/sandbox/diagnostic.ts, so it keeps AppxPrompt's formatting.
+      ["lib/appx-server/diagnostic.ts"],
     ])
   })
 

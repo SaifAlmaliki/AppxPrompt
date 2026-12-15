@@ -108,7 +108,7 @@
       }
     },
     {
-      "includes": ["proxy.ts", "appx/**"],
+      "includes": ["proxy.ts", "appx/**", "lib/appx-server/**"],
       "formatter": {
         "lineWidth": 130
       },
@@ -144,6 +144,19 @@
         "rules": {
           "complexity": {
             "noImportantStyles": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["lib/appx-server/diagnostic.ts"],
+      "formatter": {
+        "enabled": false
+      },
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noUselessContinue": "off"
           }
         }
       }

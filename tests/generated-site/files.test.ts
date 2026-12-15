@@ -43,6 +43,7 @@ describe("isSafeSitePath", () => {
     "app/\u0000.ts",
     "./app/page.tsx",
     "secrets/x.ts",
+    "lib/appx-server/runtime.ts",
     "a".repeat(201) + ".ts",
   ])("refuses %s", (p) => expect(isSafeSitePath(p)).toBe(false))
 

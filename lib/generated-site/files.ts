@@ -18,6 +18,7 @@ export const TEMPLATE_OWNED: readonly string[] = [
   "lib/utils.ts",
   "lib/security-headers.ts",
   "lib/server-only-stub.ts",
+  "lib/appx-server/",
   "biome.json",
   "components.json",
   "vitest.config.ts",
