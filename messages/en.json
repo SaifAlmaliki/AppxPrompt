@@ -2154,7 +2154,14 @@
     "siteDeleteFailed": "We couldn't take the website offline, so the project wasn't deleted. Try again.",
     "siteBadgeLocked": "Removing the badge is part of Pro.",
     "siteCheckFailed": "Couldn't check on your site. Try again.",
-    "domainTooManyChanges": "You've changed this site's domain too many times today. Try again tomorrow."
+    "domainTooManyChanges": "You've changed this site's domain too many times today. Try again tomorrow.",
+    "domainLocked": "Your own domain is part of Pro.",
+    "domainPublishFirst": "Publish your site first, then connect your domain.",
+    "domainSuspended": "This site is unavailable, so its domain can't be changed.",
+    "domainInvalid": "That doesn't look like a domain. Type it like physioclinic.com.",
+    "domainReserved": "That address belongs to AppxPrompt or Vercel. Use a domain you own.",
+    "domainInUse": "That domain is already connected to another site.",
+    "domainFailed": "We couldn't reach the domain service. Please try again."
   },
   "status": {
     "readingMessage": "Reading your message…",

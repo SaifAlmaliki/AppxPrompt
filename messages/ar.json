@@ -2154,7 +2154,14 @@
     "siteDeleteFailed": "تعذّر إيقاف الموقع، لذلك لم يُحذف المشروع. حاول مرة أخرى.",
     "siteBadgeLocked": "إزالة الشارة جزء من خطة Pro.",
     "siteCheckFailed": "تعذّر التحقق من موقعك. حاول مرة أخرى.",
-    "domainTooManyChanges": "غيّرت نطاق هذا الموقع مرات كثيرة اليوم. حاول مرة أخرى غدًا."
+    "domainTooManyChanges": "غيّرت نطاق هذا الموقع مرات كثيرة اليوم. حاول مرة أخرى غدًا.",
+    "domainLocked": "نطاقك الخاص جزء من خطة Pro.",
+    "domainPublishFirst": "انشر موقعك أولًا، ثم اربط نطاقك.",
+    "domainSuspended": "هذا الموقع غير متاح، لذا لا يمكن تغيير نطاقه.",
+    "domainInvalid": "هذا لا يبدو نطاقًا. أدخله مثل physioclinic.com.",
+    "domainReserved": "هذا العنوان يخص AppxPrompt أو Vercel. استخدم نطاقًا تملكه.",
+    "domainInUse": "هذا النطاق مربوط بموقع آخر بالفعل.",
+    "domainFailed": "تعذّر الوصول إلى خدمة النطاق. حاول مرة أخرى."
   },
   "status": {
     "readingMessage": "جارٍ قراءة رسالتك…",
