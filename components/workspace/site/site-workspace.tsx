@@ -13,6 +13,7 @@ import { useSiteTheme } from "@/hooks/use-site-theme"
 import type { ProjectServerRoute, ServerFailureContext } from "@/lib/agent-protocol"
 import { useAuth } from "@/lib/auth-client"
 import type { BackendConnectResult, BackendStatus } from "@/lib/backend-protocol"
+import type { GitHubConnectResult } from "@/lib/github-protocol"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { ProjectStatus } from "@/lib/projects"
 import type { ServiceConnectResult, ServiceSummary } from "@/lib/services/protocol"
@@ -31,6 +32,7 @@ import { OpenAdminButton } from "@/components/workspace/site/open-admin-button"
 import { SiteCanvas } from "@/components/workspace/site/site-canvas"
 import { SiteChatPanel } from "@/components/workspace/site/site-chat-panel"
 import { SiteCodeView } from "@/components/workspace/site/site-code-view"
+import { SiteExportMenu } from "@/components/workspace/site/site-export-menu"
 import { SitePreview } from "@/components/workspace/site/site-preview"
 import { SitePublishButton, SitePublishDialog } from "@/components/workspace/site/site-publish-dialog"
 import { SiteThemeSwitcher } from "@/components/workspace/site/site-theme-switcher"
@@ -69,6 +71,7 @@ export function SiteWorkspace({
   readOnly,
   backend,
   backendConnectResult,
+  githubConnectResult,
   serverRoutes,
   services,
   integrations,
@@ -79,6 +82,8 @@ export function SiteWorkspace({
   backend: BackendStatus
   /** How the browser's trip to CloudHike went, when it has just come back. */
   backendConnectResult: BackendConnectResult | null
+  /** How the browser's trip to GitHub went, when it has just come back. */
+  githubConnectResult: GitHubConnectResult | null
   /** The site's server functions and helpers. Empty for someone the project was shared with. Their code is in `files`. */
   serverRoutes: ProjectServerRoute[]
   /** The services the site uses. Empty for someone the project was shared with. */
@@ -264,8 +269,16 @@ export function SiteWorkspace({
       status={agent.status}
       credits={user?.credits ?? credits}
       readOnly={readOnly}
-      actions={
-        readOnly
+      actions={{
+        export: (
+          <SiteExportMenu
+            project={{ id: project.id, title: project.title, plan: agent.plan }}
+            githubConnectResult={githubConnectResult}
+            beforeExport={editor.retrySave}
+            readOnly={readOnly}
+          />
+        ),
+        ...(readOnly
           ? {}
           : {
               backend: <BackendButton backend={agent.backend} onClick={openBackend} />,
@@ -274,8 +287,8 @@ export function SiteWorkspace({
                 <ServicesButton projectId={project.id} services={agent.services} hasServer={false} onOpen={openService} />
               ) : null,
               publish: <SitePublishButton active={sitePublish.active} onClick={() => setPublishDialogOpen(true)} />,
-            }
-      }
+            }),
+      }}
     />
   )
   const publishDialog = !readOnly && (

@@ -9,7 +9,6 @@ import {
   DatabaseIcon,
   DownloadIcon,
   EyeIcon,
-  GithubIcon,
   GlobeIcon,
   KeyRoundIcon,
   RocketIcon,
@@ -29,6 +28,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { LanguageToggle } from "@/components/language-toggle"
 import { Logo } from "@/components/home/logo"
+import { SiteExportMenuItems } from "@/components/workspace/site/site-export-menu"
 import { ShareDialog } from "@/components/workspace/share-dialog"
 
 /** The header's controls, in order. Each is a coming-soon control until the phase that enables it passes its own. */
@@ -41,12 +41,6 @@ export function headerActionsFor(readOnly: boolean): SiteHeaderAction[] {
 }
 
 const COMING_SOON = "opacity-60 cursor-not-allowed"
-
-/** The Export menu's items that come with exporting, in Phase 8. */
-const LATER_EXPORTS = [
-  { key: "downloadZip", icon: DownloadIcon },
-  { key: "pushGitHub", icon: GithubIcon },
-] as const
 
 /** A website's workspace header: the mobile header's pieces in the same places, with the controls websites don't have yet shown as coming soon. */
 export function SiteWorkspaceHeader({
@@ -122,7 +116,13 @@ export function SiteWorkspaceHeader({
 
         {headerActionsFor(readOnly).map((slot) => (
           <React.Fragment key={slot}>
-            {actions[slot] !== undefined ? actions[slot] : <ComingSoonAction slot={slot} projectId={projectId} readOnly={readOnly} />}
+            {slot === "export" && actions.export != null ? (
+              <SiteExportFrame menu={actions.export} projectId={projectId} readOnly={readOnly} />
+            ) : actions[slot] !== undefined ? (
+              actions[slot]
+            ) : (
+              <ComingSoonAction slot={slot} projectId={projectId} readOnly={readOnly} />
+            )}
           </React.Fragment>
         ))}
       </div>
@@ -156,7 +156,7 @@ function ComingSoonAction({ slot, projectId, readOnly }: { slot: SiteHeaderActio
           <ExportLabel />
         </ComingSoon>
       ) : (
-        <ExportMenu projectId={projectId} />
+        <SiteExportFrame projectId={projectId} readOnly={readOnly} />
       )
     case "publish":
       return (
@@ -204,10 +204,26 @@ function ComingSoon({ control, children }: { control: React.ReactElement; childr
   )
 }
 
-/** The owner's Export menu. Sharing works now; downloading and GitHub come with exporting. */
-function ExportMenu({ projectId }: { projectId: string }) {
+/**
+ * The one Export menu. Share stays here for the owner. Download and Push are the export action's rows, placed in
+ * this menu rather than beside it. `menu` wraps the dropdown so its dialogs stay mounted when the popup closes.
+ */
+function SiteExportFrame({
+  menu,
+  projectId,
+  readOnly,
+}: {
+  menu?: React.ReactNode
+  projectId: string
+  readOnly: boolean
+}) {
+  const dropdown = <SiteExportDropdown projectId={projectId} readOnly={readOnly} />
+  if (React.isValidElement<{ children?: React.ReactNode }>(menu)) return React.cloneElement(menu, { children: dropdown })
+  return dropdown
+}
+
+function SiteExportDropdown({ projectId, readOnly }: { projectId: string; readOnly: boolean }) {
   const t = useTranslations("workspace.header")
-  const tSite = useTranslations("workspace.site")
   const [shareOpen, setShareOpen] = React.useState(false)
 
   return (
@@ -217,25 +233,19 @@ function ExportMenu({ projectId }: { projectId: string }) {
           <ExportLabel />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-52 rounded-2xl">
-          <DropdownMenuItem className="rounded-xl py-2" onClick={() => setShareOpen(true)}>
-            <Share2Icon />
-            {t("shareProject")}
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          {LATER_EXPORTS.map(({ key, icon: Icon }) => (
-            <Tooltip key={key}>
-              <TooltipTrigger
-                render={<DropdownMenuItem aria-disabled="true" closeOnClick={false} className={cn("rounded-xl py-2", COMING_SOON)} />}
-              >
-                <Icon />
-                {t(key)}
-              </TooltipTrigger>
-              <TooltipContent>{tSite("comingSoon")}</TooltipContent>
-            </Tooltip>
-          ))}
+          {!readOnly && (
+            <>
+              <DropdownMenuItem className="rounded-xl py-2" onClick={() => setShareOpen(true)}>
+                <Share2Icon />
+                {t("shareProject")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          <SiteExportMenuItems />
         </DropdownMenuContent>
       </DropdownMenu>
-      <ShareDialog projectId={projectId} open={shareOpen} onOpenChange={setShareOpen} />
+      {!readOnly && <ShareDialog projectId={projectId} open={shareOpen} onOpenChange={setShareOpen} />}
     </>
   )
 }

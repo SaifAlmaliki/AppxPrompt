@@ -2012,6 +2012,10 @@
     "unzip": "Unzip it, open a terminal in the folder, and run:",
     "scan": "Then scan the QR code with Expo Go. The README has the details.",
     "done": "Done",
+    "site": {
+      "description": "The complete Next.js project, ready to run on your computer.",
+      "open": "Then open localhost:3000. The README explains the environment variables."
+    },
     "errors": {
       "notSaved": "We couldn't save your latest edits, so we stopped the download. Please try again.",
       "packageFailed": "We couldn't package your project. Please try again."
@@ -2069,7 +2073,9 @@
     "sitePreviewNeededToSave": "Your edit saves through the live preview, which isn't running. Open the preview, then save again.",
     "siteFileNotEditable": "This file can't be edited by hand. Only the site's pages and its own components can.",
     "exportBusy": "The agent is still working on the app. You can export it once it's done.",
+    "exportBusySite": "The agent is still working on the site. You can export it once it's done.",
     "exportEmpty": "There's nothing to export yet. Build the app's screens first.",
+    "exportEmptySite": "There's nothing to export yet. Build the site's pages first.",
     "exportFailed": "We couldn't package your project. Please try again.",
     "imageToolsOff": "Image tools aren't turned on for this app.",
     "imageSlow": "The AI is taking longer than usual. Please try again in a minute.",

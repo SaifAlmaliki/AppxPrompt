@@ -12,6 +12,10 @@ type DownloadState = { step: "packaging" } | { step: "done"; fileName: string } 
 const SETUP_COMMANDS = `npm install
 npx expo start`
 
+const SITE_COMMANDS = `npm install
+cp .env.example .env.local
+npm run dev`
+
 function fileNameFrom(response: Response) {
   return response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "appxprompt-project.zip"
 }
@@ -21,13 +25,17 @@ export function DownloadDialog({
   open,
   onOpenChange,
   beforeExport,
+  kind = "app",
 }: {
   projectId: string
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Saves edits still on their way, so the download has them. */
   beforeExport: () => Promise<boolean>
+  /** An app is the Expo project. A site is the Next.js project. */
+  kind?: "app" | "site"
 }) {
+  const site = kind === "site"
   const t = useTranslations("download")
   const tw = useTranslations("workspace.errors")
   const [state, setState] = React.useState<DownloadState>({ step: "packaging" })
@@ -71,7 +79,7 @@ export function DownloadDialog({
           </span>
           <div className="min-w-0 space-y-0.5">
             <DialogTitle className="text-base font-semibold tracking-tight">{t("title")}</DialogTitle>
-            <DialogDescription>{t("description")}</DialogDescription>
+            <DialogDescription>{site ? t("site.description") : t("description")}</DialogDescription>
           </div>
         </DialogHeader>
 
@@ -107,8 +115,8 @@ export function DownloadDialog({
             </p>
             <div className="space-y-1.5">
               <p className="text-xs leading-relaxed text-muted-foreground">{t("unzip")}</p>
-              <pre dir="ltr" className="overflow-x-auto rounded-2xl bg-muted px-3 py-2.5 font-mono text-xs leading-relaxed">{SETUP_COMMANDS}</pre>
-              <p className="text-xs leading-relaxed text-muted-foreground">{t("scan")}</p>
+              <pre dir="ltr" className="overflow-x-auto rounded-2xl bg-muted px-3 py-2.5 font-mono text-xs leading-relaxed">{site ? SITE_COMMANDS : SETUP_COMMANDS}</pre>
+              <p className="text-xs leading-relaxed text-muted-foreground">{site ? t("site.open") : t("scan")}</p>
             </div>
             <Button variant="outline" className="h-10 rounded-full" onClick={() => onOpenChange(false)}>
               {t("done")}

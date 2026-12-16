@@ -7,10 +7,11 @@ vi.mock("@/lib/i18n/server", () => ({
 
 import { mobileOnly } from "@/lib/web-projects/guard"
 
+const EXPORT_ROUTE = "app/api/projects/[projectId]/export/route.ts"
+
 // Phase 1 guards every route here. A later phase that gives one of them a web branch removes it from this list.
 const MOBILE_ONLY_ROUTES = [
   "app/api/projects/[projectId]/files/route.ts",
-  "app/api/projects/[projectId]/export/route.ts",
   "app/api/projects/[projectId]/github/route.ts",
   "app/api/projects/[projectId]/preview/route.ts",
   "app/api/projects/[projectId]/publish/route.ts",
@@ -23,6 +24,7 @@ const MOBILE_ONLY_ROUTES = [
 
 // Routes with a web branch of their own, which took them off the list above.
 const PLATFORM_BRANCHED_ROUTES = [
+  EXPORT_ROUTE,
   "app/api/projects/[projectId]/agent/route.ts",
   "app/api/jobs/build-step/route.ts",
   "app/api/projects/[projectId]/images/route.ts",
@@ -63,6 +65,14 @@ describe("mobileOnly", () => {
 
   it("every route with a web branch checks the platform", () => {
     for (const file of PLATFORM_BRANCHED_ROUTES) expect(readFileSync(file, "utf8"), file).toContain("isWebPlatform(")
+  })
+
+  it("the export route branches to loadSiteExport", () => {
+    const source = readFileSync(EXPORT_ROUTE, "utf8")
+    expect(source).toMatch(/isWebPlatform\([\s\S]*loadSiteExport/)
+    expect(source).toContain("loadProjectExport")
+    expect(source).toMatch(/webProjectsEnabled\(\)[\s\S]*webNotYet/)
+    expect(source).not.toContain("mobileOnly(")
   })
 
   it("every website-only route asks for the site's owner in each handler", () => {

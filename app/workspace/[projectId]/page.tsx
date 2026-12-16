@@ -100,6 +100,9 @@ export default async function WorkspacePage({
           backendConnectResult={
             BACKEND_CONNECT_RESULTS.includes(connectResult as BackendConnectResult) ? (connectResult as BackendConnectResult) : null
           }
+          githubConnectResult={
+            GITHUB_CONNECT_RESULTS.includes(githubResult as GitHubConnectResult) ? (githubResult as GitHubConnectResult) : null
+          }
           serverRoutes={serverRoutes}
           services={services}
           integrations={integrationsEnabled()}
