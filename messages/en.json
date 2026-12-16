@@ -902,7 +902,38 @@
           "pro": "Remove it with Pro",
           "returns": "On Free, the badge is shown. It comes back the next time you publish."
         },
-        "suspendedTitle": "This site has been taken down"
+        "suspendedTitle": "This site has been taken down",
+        "domain": {
+          "title": "Your domain",
+          "locked": "Your own domain is part of Pro.",
+          "upgrade": "Upgrade",
+          "publishFirst": "Publish your site first, then connect your domain.",
+          "label": "Domain",
+          "placeholder": "physioclinic.com",
+          "connect": "Connect",
+          "addRecords": "Add these records where you bought your domain",
+          "columns": {
+            "type": "Type",
+            "name": "Name",
+            "value": "Value"
+          },
+          "copy": "Copy",
+          "copied": "Copied",
+          "alsoWww": "Also make www work",
+          "alsoBare": "Also make the bare domain work",
+          "checkAgain": "Check again",
+          "lastChecked": "Last checked {time}",
+          "dnsWait": "DNS changes can take up to 48 hours.",
+          "replaces": "<domain>{name}</domain> keeps working until this one is connected, and its ownership record stays until then.",
+          "connected": "Connected",
+          "remove": "Remove",
+          "removeTitle": "Remove this domain?",
+          "removeBody": "It stops pointing at your site.",
+          "removeConfirm": "Remove",
+          "cancel": "Cancel",
+          "freeNotice": "You're on Free now. Your domain stays until you publish again; publishing then removes it and adds the badge back.",
+          "tryAgain": "Try again"
+        }
       },
       "openAdmin": "Open admin",
       "openAdminFailed": "We couldn't open the admin. Try again.",

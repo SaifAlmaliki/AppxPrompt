@@ -1,7 +1,7 @@
 // The website Publish dialog and its hook, rendered for real in happy-dom, with fetch stubbed.
 import { Window } from "happy-dom"
 import { IntlProvider } from "use-intl"
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { SitePublishHook } from "@/hooks/use-site-publish"
 import type { SitePublishState, SitePublishSummary } from "@/lib/site-publish-protocol"
@@ -10,6 +10,7 @@ const account = vi.hoisted(() => ({ openUpgrade: vi.fn() }))
 
 vi.mock("next-intl", async () => await import("use-intl"))
 vi.mock("@/components/billing/upgrade-dialog", () => ({ useUpgradeDialog: () => account.openUpgrade }))
+vi.mock("@/lib/auth-client", () => ({ useAuth: () => ({ user: { plan: "free" }, isPending: false }) }))
 
 type ReactModule = typeof import("react")
 let React: ReactModule
@@ -49,6 +50,18 @@ afterEach(() => {
   account.openUpgrade.mockClear()
   document.body.innerHTML = ""
   setVisibility("visible")
+})
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (String(url).endsWith("/publish/site/domain")) {
+        return { ok: true, status: 200, json: async () => ({ state: "none" }) }
+      }
+      return { ok: false, status: 500, json: async () => ({ error: "unexpected" }) }
+    })
+  )
 })
 
 const h = (type: unknown, props: Record<string, unknown> | null = null, ...children: React.ReactNode[]) =>
@@ -191,7 +204,12 @@ describe("SitePublishDialog", () => {
     const open = vi.fn(() => tab)
     vi.stubGlobal("open", open)
     win.open = open as never
-    const fetchMock = vi.fn(async () => ({ ok: false, status: 409, json: async () => ({ error: "x", reason: "siteNotPublished" }) }))
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).endsWith("/publish/site/domain")) {
+        return { ok: true, status: 200, json: async () => ({ state: "none" }) }
+      }
+      return { ok: false, status: 409, json: async () => ({ error: "x", reason: "siteNotPublished" }) }
+    })
     vi.stubGlobal("fetch", fetchMock)
     await mount().render(dialogOf(fakeHook({ available: true, site: summary() }), { hasOwnerPage: true }))
     await act(async () => buttonNamed("Open admin")!.click())
@@ -307,6 +325,10 @@ function stubServer() {
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string, init: RequestInit = {}) => {
+      // The domain section reads on its own. Answering it here keeps this queue about the publish hook.
+      if (String(url).endsWith("/publish/site/domain")) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ state: "none" }) })
+      }
       const call = { url, method: init.method ?? "GET", body: typeof init.body === "string" ? JSON.parse(init.body) : undefined }
       calls.push(call)
       return new Promise((resolve, reject) => {

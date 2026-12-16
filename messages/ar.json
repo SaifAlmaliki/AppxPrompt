@@ -902,7 +902,38 @@
           "pro": "أزلها مع Pro",
           "returns": "في الخطة المجانية تظهر الشارة، وستعود عند النشر التالي."
         },
-        "suspendedTitle": "أُوقف هذا الموقع"
+        "suspendedTitle": "أُوقف هذا الموقع",
+        "domain": {
+          "title": "نطاقك",
+          "locked": "نطاقك الخاص جزء من Pro.",
+          "upgrade": "ترقية",
+          "publishFirst": "انشر موقعك أولًا، ثم اربط نطاقك.",
+          "label": "النطاق",
+          "placeholder": "physioclinic.com",
+          "connect": "ربط",
+          "addRecords": "أضف هذه السجلات عند الجهة التي اشتريت منها النطاق",
+          "columns": {
+            "type": "النوع",
+            "name": "الاسم",
+            "value": "القيمة"
+          },
+          "copy": "نسخ",
+          "copied": "تم النسخ",
+          "alsoWww": "اجعل www يعمل أيضًا",
+          "alsoBare": "اجعل النطاق المجرد يعمل أيضًا",
+          "checkAgain": "تحقق مرة أخرى",
+          "lastChecked": "آخر تحقق {time}",
+          "dnsWait": "قد تستغرق تغييرات DNS ما يصل إلى 48 ساعة.",
+          "replaces": "يبقى <domain>{name}</domain> يعمل حتى يتصل هذا النطاق، ويبقى سجل ملكيته حتى ذلك الحين.",
+          "connected": "متصل",
+          "remove": "إزالة",
+          "removeTitle": "إزالة هذا النطاق؟",
+          "removeBody": "سيتوقف عن التوجيه إلى موقعك.",
+          "removeConfirm": "إزالة",
+          "cancel": "إلغاء",
+          "freeNotice": "You're on Free now. Your domain stays until you publish again; publishing then removes it and adds the badge back.",
+          "tryAgain": "حاول مرة أخرى"
+        }
       },
       "openAdmin": "فتح لوحة الإدارة",
       "openAdminFailed": "تعذّر فتح لوحة الإدارة. حاول مرة أخرى.",

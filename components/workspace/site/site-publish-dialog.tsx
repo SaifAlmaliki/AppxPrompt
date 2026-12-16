@@ -19,6 +19,7 @@ import {
 } from "lucide-react"
 
 import type { SitePublishHook } from "@/hooks/use-site-publish"
+import { useAuth } from "@/lib/auth-client"
 import { isUpgradeReason } from "@/lib/plans"
 import { openSiteAdmin } from "@/lib/site-admin-open"
 import { SITE_PUBLISH_STEPS, fixItMessage, stepIndex, type SitePublishSummary } from "@/lib/site-publish-protocol"
@@ -31,6 +32,7 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { CopyLinkButton } from "@/components/workspace/expo-qr-popover"
+import { SiteDomainSection } from "@/components/workspace/site/site-domain-section"
 
 const PRIMARY = "h-10 w-full rounded-full"
 
@@ -82,8 +84,12 @@ export function SitePublishDialog({
   const t = useTranslations("workspace.site.publish")
   const tErrors = useTranslations("errors")
   const openUpgrade = useUpgradeDialog()
+  const { user } = useAuth()
   const { state, starting, active, error, publish, refresh } = publishState
   const site = state?.site ?? null
+  // The billing plan, not the website's page plan. A signed-out session is treated as Free.
+  const plan = user?.plan ?? "free"
+  const published = site?.status === "ready" && Boolean(site.url)
 
   function start() {
     void publish().then((code) => {
@@ -167,6 +173,7 @@ export function SitePublishDialog({
     body = (
       <>
         <LiveCard url={site.url} label={t("live")} publishedAt={site.publishedAt} tone="live" />
+        <SiteDomainSection projectId={projectId} plan={plan} published={published} open={open} />
         <ActionError error={error} />
         <div className="flex flex-col gap-2 sm:flex-row">
           <Button className={cn(PRIMARY, "sm:flex-1")} onClick={start}>
@@ -182,6 +189,7 @@ export function SitePublishDialog({
       <>
         <p className="text-sm leading-relaxed text-muted-foreground">{t("intro")}</p>
         <ActionError error={error} />
+        <SiteDomainSection projectId={projectId} plan={plan} published={published} open={open} />
         <Button className={PRIMARY} onClick={start}>
           <GlobeIcon />
           {t("publish")}
