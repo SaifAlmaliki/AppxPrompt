@@ -21,6 +21,12 @@ describe("isSiteServerFile", () => {
     }
   })
 
+  it("is true for any route handler under app, not only app/api", () => {
+    expect(isSiteServerFile("app/(admin)/export/route.ts")).toBe(true)
+    expect(isSiteServerFile("app/route.ts")).toBe(true)
+    expect(isSiteServerFile("app/(marketing)/book/route.ts")).toBe(true)
+  })
+
   it("is false for pages, components and the rest", () => {
     expect(isSiteServerFile("app/(marketing)/page.tsx")).toBe(false)
     expect(isSiteServerFile("app/layout.tsx")).toBe(false)

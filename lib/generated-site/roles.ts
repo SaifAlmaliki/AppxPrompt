@@ -2,9 +2,12 @@
 
 import type { ProjectRole } from "@/lib/project-access"
 
-/** The site's server code: its routes under `app/api/` and everything under `server/`, generated plumbing included. */
+/**
+ * The site's server code: every route handler under `app/` (`route.ts`, including `app/api/`), and everything under
+ * `server/`. Generated plumbing is included, so a viewer's copy may not build.
+ */
 export function isSiteServerFile(path: string): boolean {
-  return path.startsWith("app/api/") || path.startsWith("server/")
+  return path.startsWith("server/") || /^app\/(?:.*\/)?route\.ts$/.test(path)
 }
 
 /** What only the owner sees: the server code, and lib/env.ts, which names what the server reads from its environment. */

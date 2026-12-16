@@ -241,16 +241,18 @@ function isLoopback(entry: string): boolean {
   return url.protocol !== "https:" || LOOPBACK_HOST.test(url.hostname)
 }
 
-/** lib/site-hosts.json from the current env, refusing anything a local AppxPrompt would have written. */
-function publishedHosts(plan: SitePlan): SiteFile {
+/** lib/site-hosts.json from the current env. With `hostsCheck`, anything a local AppxPrompt would have written is refused. */
+function publishedHosts(plan: SitePlan, hostsCheck: boolean): SiteFile {
   const configured = process.env.NEXT_PUBLIC_APP_URL?.trim()
-  if (configured && (!siteAppOrigin() || isLoopback(siteAppOrigin()!)))
+  if (hostsCheck && configured && (!siteAppOrigin() || isLoopback(siteAppOrigin()!)))
     throw new PublishBundleError("loopback-host", HOSTS_PATH, "NEXT_PUBLIC_APP_URL has to be AppxPrompt's public https address to publish")
   const content = siteHostsFile(plan.backend, { publish: true })
-  const hosts = JSON.parse(content) as Record<string, string[]>
-  for (const list of ["frameAncestors", "connect", "images"]) {
-    const local = hosts[list]?.find(isLoopback)
-    if (local) throw new PublishBundleError("loopback-host", HOSTS_PATH, `${local} in ${list} is this machine or plain http`)
+  if (hostsCheck) {
+    const hosts = JSON.parse(content) as Record<string, string[]>
+    for (const list of ["frameAncestors", "connect", "images"]) {
+      const local = hosts[list]?.find(isLoopback)
+      if (local) throw new PublishBundleError("loopback-host", HOSTS_PATH, `${local} in ${list} is this machine or plain http`)
+    }
   }
   return { path: HOSTS_PATH, content }
 }
@@ -261,9 +263,10 @@ const byPath = (a: SiteFile, b: SiteFile) => (a.path < b.path ? -1 : a.path > b.
  * The files to deploy for a website, sorted by path: `files` (the project's own) over the template, with a built
  * site's generated files rewritten from its plan, nothing preview-only, fresh hosts and, when `badge`, the badge.
  * Throws a PublishBundleError rather than ship preview code, stamps, loopback hosts or code that touches the badge.
+ * `hostsCheck` (default true) is that loopback refusal. An export passes false: the owner's copy may name this machine.
  * `template` is for tests.
  */
-export function publishFiles(plan: SitePlan, files: SiteFile[], opts: { badge: boolean; template?: SiteFile[] }): SiteFile[] {
+export function publishFiles(plan: SitePlan, files: SiteFile[], opts: { badge: boolean; hostsCheck?: boolean; template?: SiteFile[] }): SiteFile[] {
   const merged = new Map<string, string>()
   for (const file of opts.template ?? siteTemplateFiles()) merged.set(file.path, file.content)
   if (!files.some((file) => file.path === README_PATH)) merged.delete(README_PATH)
@@ -297,7 +300,7 @@ export function publishFiles(plan: SitePlan, files: SiteFile[], opts: { badge: b
     const badge = badgeFile(plan, siteAppOrigin() ?? BADGE_ORIGIN)
     merged.set(badge.path, badge.content)
   }
-  const hosts = publishedHosts(plan)
+  const hosts = publishedHosts(plan, opts.hostsCheck ?? true)
   merged.set(hosts.path, hosts.content)
 
   return [...merged].map(([file, content]) => ({ path: file, content })).sort(byPath)
