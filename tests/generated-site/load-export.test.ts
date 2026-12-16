@@ -84,6 +84,24 @@ describe("loadSiteExport", () => {
     await expect(noPlan).rejects.toMatchObject({ key: "exportEmptySite" })
   })
 
+  it("keeps the stored server file when the server list has the same path", async () => {
+    const path = "app/api/availability/route.ts"
+    const formatted = "export function GET() {\n  return Response.json({ times: [] })\n}\n"
+    const raw = "export function GET(){return Response.json({times:[]})}\n"
+    const loaded = await loadSiteExport(
+      project(),
+      { includeServer: true },
+      deps({
+        listFiles: async () => [
+          ...EXPORT_FILES.filter((file) => !isSiteServerFile(file.path)),
+          { path, content: formatted },
+        ],
+        serverFiles: async () => [{ path, content: raw }],
+      }),
+    )
+    expect(loaded.files.find((file) => file.path === path)!.content).toBe(formatted)
+  })
+
   it("does not look up credentials when the project has no id", async () => {
     const loaded = await loadSiteExport(
       project({ id: "" }),

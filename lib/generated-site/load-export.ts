@@ -82,7 +82,9 @@ export async function loadSiteExport(
     resolved.serverFiles(project.id, plan),
     resolved.listPages(project.id),
   ])
-  const stored = mergeSiteFiles(listed, server)
+  // Stored files win. The quality gate formats a route into site_files; server_routes.code must not replace that copy.
+  // Generated plumbing still fills a path listSiteFiles does not have.
+  const stored = mergeSiteFiles(server, listed)
   if (!pageHasCode(pages, stored)) throw new ExportUnavailableError("exportEmptySite")
 
   const role: ProjectRole = options.includeServer ? "owner" : "viewer"
