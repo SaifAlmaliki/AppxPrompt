@@ -11,6 +11,7 @@ const f = (path: string) => ({ path, content: "" })
 describe("isSiteServerFile", () => {
   it("is true for the site's routes and server code", () => {
     expect(isSiteServerFile("app/api/availability/route.ts")).toBe(true)
+    expect(isSiteServerFile("app/api/availability/helper.ts")).toBe(true)
     expect(isSiteServerFile("server/http.ts")).toBe(true)
     expect(isSiteServerFile("server/bookings/notify.ts")).toBe(true)
   })
@@ -49,6 +50,7 @@ describe("siteFilesForRole", () => {
   it("gives a viewer no route, helper or env code, the agent's or generated, and the owner all of it", () => {
     const files = [
       f("app/api/book/route.ts"),
+      f("app/api/availability/helper.ts"),
       f("server/bookings/notify.ts"),
       f("server/http.ts"),
       f("lib/env.ts"),

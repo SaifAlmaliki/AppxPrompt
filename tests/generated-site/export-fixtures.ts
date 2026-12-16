@@ -8,7 +8,7 @@ export const EXPORT_AUTH_KEY = "pk_live_EXPORTSECRET123"
 
 /**
  * The brief's leak string. Too short for `findKeys`, and never written into a file.
- * Split so the source has no `sk_live_` literal.
+ * Split so the sk prefix is not written beside the live segment.
  */
 export const SHORT_LEAK = "sk_" + "live_SHOULDNOTLEAK"
 
@@ -16,7 +16,7 @@ export const SHORT_LEAK = "sk_" + "live_SHOULDNOTLEAK"
 export const SERVER_LEAK = "srv_key_SHOULDNOTLEAK"
 
 /**
- * A value `findKeys` matches. Split so neither the tests nor the fixtures contain a `sk_live_` literal.
+ * A value `findKeys` matches. Split so neither the tests nor the fixtures write the sk prefix beside the live segment.
  * Twenty letters after `live_` is the shortest match. SHOULDNOTLEAK is 13, so seven more are required.
  */
 export const KEY_FIXTURE = "sk_" + "live_" + "SHOULDNOTLEAKXXXXXXX"
@@ -97,7 +97,7 @@ export const EXPORT_PLAN: SitePlan = {
   locale: "en",
 }
 
-/** The project's own files: the two pages, one API route, a server helper, and a route handler outside `app/api`. */
+/** The project's own files: the two pages, one API route, a colocated API helper, a server helper, and a route handler outside `app/api`. */
 export const EXPORT_FILES: SiteFile[] = [
   { path: pageFilePath(EXPORT_PLAN.pages[0]), content: page("Physio Clinic") },
   { path: pageFilePath(EXPORT_PLAN.pages[1]), content: page("Book") },
@@ -107,6 +107,13 @@ export const EXPORT_FILES: SiteFile[] = [
 
 export function GET() {
   return Response.json(availability())
+}
+`,
+  },
+  {
+    path: "app/api/availability/helper.ts",
+    content: `export function slots() {
+  return []
 }
 `,
   },
