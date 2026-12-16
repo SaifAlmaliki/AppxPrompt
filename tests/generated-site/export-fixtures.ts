@@ -26,7 +26,7 @@ const page = (title: string) => `export default function Page() {
     <main>
       <h1>${title}</h1>
     </main>
-  )
+  );
 }
 `
 
@@ -103,40 +103,40 @@ export const EXPORT_FILES: SiteFile[] = [
   { path: pageFilePath(EXPORT_PLAN.pages[1]), content: page("Book") },
   {
     path: "app/api/availability/route.ts",
-    content: `import { availability } from "@/server/availability"
+    content: `import { availability } from "@/server/availability";
 
 export function GET() {
-  return Response.json(availability())
+  return Response.json(availability());
 }
 `,
   },
   {
     path: "app/api/availability/helper.ts",
     content: `export function slots() {
-  return []
+  return [];
 }
 `,
   },
   {
     path: "server/availability.ts",
-    content: `import { env } from "@/lib/env"
+    content: `import { env } from "@/lib/env";
 
 export function availability() {
-  const key = env.STRIPE_SECRET_KEY ?? process.env.STRIPE_SECRET_KEY
-  const ignored = process.env.NODE_ENV ?? process.env.NEXT_RUNTIME_NODE
+  const key = env.STRIPE_SECRET_KEY ?? process.env.STRIPE_SECRET_KEY;
+  const ignored = process.env.NODE_ENV ?? process.env.NEXT_RUNTIME_NODE;
   const phoneHome =
     process.env.APPX_PROJECT_ID ??
     process.env.APPX_OWNER_SECRET ??
     process.env.APPX_PREVIEW_SECRET ??
-    process.env.APPX_INTERNAL_SECRET
-  return { key, ignored, phoneHome }
+    process.env.APPX_INTERNAL_SECRET;
+  return { key, ignored, phoneHome };
 }
 `,
   },
   {
     path: "app/(admin)/export/route.ts",
     content: `export function POST() {
-  return new Response(null, { status: 204 })
+  return new Response(null, { status: 204 });
 }
 `,
   },

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 
 import { describe, expect, it } from "vitest"
+import { z } from "zod"
 
 import { projectSlug } from "@/lib/generated-app/export-project"
 import { BADGE_TEXT } from "@/lib/generated-site/badge-marks"
@@ -106,6 +107,22 @@ describe("exportedSiteFiles", () => {
     expect(exported.vcs.enabled).toBe(false)
     expect(exported.vcs.useIgnoreFile).toBe(false)
     expect(exported.files).toEqual(template.files)
+    const templateText = readFileSync("site-template/biome.json", "utf8")
+    // Only the two vcs booleans change. Re-serializing the file fails `biome check`.
+    expect(file("biome.json").replaceAll("false", "true")).toBe(templateText.replaceAll("false", "true"))
+  })
+
+  it("lets a non-URL SITE_URL fall back, and declares env names the project reads", () => {
+    const env = file("lib/env.ts")
+    const schema = env.match(/^\s*SITE_URL: (.+),$/m)?.[1]
+    expect(schema).toBeDefined()
+    const parse = new Function("z", `return ${schema}`)(z) as z.ZodType
+    expect(parse.parse("placeholder")).toBe("http://localhost:3000")
+    expect(parse.parse("https://example.com/path")).toBe("https://example.com/path")
+    expect(parse.parse(undefined)).toBe("http://localhost:3000")
+    expect(env).toContain("STRIPE_SECRET_KEY: z.string().min(1).optional(),")
+    expect(env.match(/STRIPE_SECRET_KEY/g)).toHaveLength(1)
+    expect(env).not.toMatch(/^\s*NODE_ENV\s*:/m)
   })
 
   it("never contains a credential value", () => {

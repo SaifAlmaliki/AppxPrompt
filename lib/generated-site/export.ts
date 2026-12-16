@@ -223,14 +223,62 @@ function exportedLock(slug: string, content: string): string {
   return jsonFile(lock)
 }
 
-/** An unzipped export has no `.git`, so Biome must not depend on a VCS ignore file. The template's own config is unchanged. */
+/**
+ * An unzipped export has no `.git`, so Biome must not depend on a VCS ignore file.
+ * The rest of the template's config stays byte for byte: re-serializing it makes `biome check` fail.
+ */
 function exportedBiome(content: string): string {
-  const config = JSON.parse(content) as { vcs?: { enabled?: boolean; useIgnoreFile?: boolean } }
-  if (config.vcs?.useIgnoreFile) {
-    config.vcs.enabled = false
-    config.vcs.useIgnoreFile = false
+  const config = JSON.parse(content) as { vcs?: { useIgnoreFile?: boolean } }
+  if (!config.vcs?.useIgnoreFile) return content
+  const pattern = /("vcs"\s*:\s*\{\s*"enabled"\s*:\s*)true(\s*,\s*"clientKind"\s*:\s*"git"\s*,\s*"useIgnoreFile"\s*:\s*)true/
+  if (!pattern.test(content)) throw new Error("The site template's Biome config has no vcs block to turn off")
+  const next = content.replace(pattern, "$1false$2false")
+  const parsed = JSON.parse(next) as { vcs?: { enabled?: boolean; useIgnoreFile?: boolean } }
+  if (parsed.vcs?.enabled !== false || parsed.vcs.useIgnoreFile !== false) {
+    throw new Error("The exported Biome config still uses a git ignore file")
   }
-  return jsonFile(config)
+  return next
+}
+
+/**
+ * A value that is not a URL, such as the check script's `placeholder`, uses the localhost default.
+ * A real URL is kept. Published sites keep the strict schema; only the download is this tolerant.
+ */
+const EXPORTED_SITE_URL_SCHEMA =
+  'z.preprocess((value) => { try { if (typeof value !== "string") return value; new URL(value); return value; } catch { return undefined; } }, z.url().default("http://localhost:3000"))'
+
+/** `env.NAME` reads in the project that `lib/env.ts` does not already declare. */
+function undeclaredEnvReads(envSource: string, files: ExportedFile[]): string[] {
+  const declared = new Set<string>()
+  for (const match of envSource.matchAll(/^\s*([A-Z][A-Z0-9_]*)\s*:/gm)) declared.add(match[1])
+  const extra = new Set<string>()
+  for (const file of files) {
+    if (file.path === "lib/env.ts") continue
+    for (const match of file.content.matchAll(/\benv\.([A-Z][A-Z0-9_]*)\b/g)) {
+      const name = match[1]
+      if (!ENV_NAME.test(name) || declared.has(name) || droppedByScan(name)) continue
+      declared.add(name)
+      extra.add(name)
+    }
+  }
+  return [...extra].sort()
+}
+
+/**
+ * The downloaded `lib/env.ts`: an invalid `SITE_URL` falls back to localhost, and each `env.NAME` the project reads
+ * is declared, so `tsc` accepts the owner's server code.
+ */
+function exportedEnv(content: string, files: ExportedFile[]): string {
+  const siteUrl = 'SITE_URL: z.url().default("http://localhost:3000"),'
+  if (!content.includes(siteUrl)) throw new Error("The exported env file has no SITE_URL schema to relax")
+  let next = content.replace(siteUrl, `SITE_URL: ${EXPORTED_SITE_URL_SCHEMA},`)
+  const extra = undeclaredEnvReads(next, files)
+  if (extra.length === 0) return next
+  const lines = extra.map((name) => `    ${name}: z.string().min(1).optional(),\n`).join("")
+  const close = "  },\n  experimental__runtimeEnv:"
+  if (!next.includes(close)) throw new Error("The exported env file has no server block to extend")
+  next = next.replace(close, `${lines}${close}`)
+  return next
 }
 
 const byPath = (a: ExportedFile, b: ExportedFile) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
@@ -267,6 +315,17 @@ export function exportedSiteFiles(
   if (!biome) throw new Error("The site template has no Biome config")
   merged.set(biome.path, exportedBiome(biome.content))
   merged.set(".gitignore", GITIGNORE)
+
+  const envFile = merged.get("lib/env.ts")
+  if (envFile) {
+    merged.set(
+      "lib/env.ts",
+      exportedEnv(
+        envFile,
+        [...merged].map(([path, content]) => ({ path, content })),
+      ),
+    )
+  }
 
   const names = exampleNames(
     [...merged].map(([path, content]) => ({ path, content })),
