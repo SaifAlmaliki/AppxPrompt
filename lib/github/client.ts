@@ -11,6 +11,9 @@ export const GITHUB_CALLBACK_PATH = "/api/github/callback"
 /** `repo` is the only OAuth scope that lets an app create and push to private repositories. */
 const OAUTH_SCOPE = "repo"
 
+/** A website also needs `workflow`, or GitHub rejects `.github/workflows/ci.yml`. */
+export const SITE_OAUTH_SCOPE = "repo workflow"
+
 /** Something GitHub said no to, in words the person can act on. */
 export class GitHubError extends LocalizedError {
   constructor(
@@ -36,11 +39,11 @@ export function githubCallbackUrl(fallbackOrigin: string) {
   return new URL(GITHUB_CALLBACK_PATH, process.env.NEXT_PUBLIC_APP_URL || fallbackOrigin).toString()
 }
 
-export function githubAuthorizeUrl(redirectUri: string, state: string) {
+export function githubAuthorizeUrl(redirectUri: string, state: string, scope = OAUTH_SCOPE) {
   const url = new URL("/login/oauth/authorize", GITHUB_URL)
   url.searchParams.set("client_id", process.env.GITHUB_CLIENT_ID ?? "")
   url.searchParams.set("redirect_uri", redirectUri)
-  url.searchParams.set("scope", OAUTH_SCOPE)
+  url.searchParams.set("scope", scope)
   url.searchParams.set("state", state)
   return url
 }
@@ -124,6 +127,30 @@ export class GitHubClient {
 
   getUser() {
     return this.request<{ login: string }>("/user")
+  }
+
+  /** The scopes on this token. Each piece of `x-oauth-scopes` is its own scope, not a substring. */
+  async grantedScopes(): Promise<string[]> {
+    const response = await fetch(`${API_URL}/user`, {
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${this.accessToken}`,
+        "user-agent": "AppxPrompt",
+        "x-github-api-version": "2022-11-28",
+      },
+      cache: "no-store",
+    })
+    if (response.status === 401) throw new GitHubError("githubReauth", 401, "reauth")
+    if (!response.ok) {
+      if (response.status === 429 || (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0")) {
+        throw new GitHubError("githubRateLimit", response.status)
+      }
+      const body = await response.json().catch(() => null)
+      const detail = body?.errors?.[0]?.message ?? body?.message
+      throw new GitHubError(detail ? "githubSaid" : "githubAnswered", response.status, undefined, detail ? { detail: String(detail) } : { status: response.status })
+    }
+    const header = response.headers.get("x-oauth-scopes") ?? ""
+    return header.split(",").map((scope) => scope.trim()).filter((scope) => scope.length > 0)
   }
 
   /** A repository, or null if it's gone or this person can't see it. */

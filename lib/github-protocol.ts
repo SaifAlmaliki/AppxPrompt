@@ -38,6 +38,8 @@ export type GitHubPushResult = {
   url: string
   /** Where to open a pull request for the new branch. */
   compareUrl: string | null
+  /** The website went up without its CI workflow, because this connection cannot write workflow files. */
+  workflowSkipped?: boolean
 }
 
 export type GitHubErrorCode =

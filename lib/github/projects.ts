@@ -4,11 +4,14 @@ import { eq } from "drizzle-orm"
 
 import { db, githubConnections, projectGithubRepos, type Project } from "@/db"
 import { seal, unseal } from "@/lib/cloudhike/crypto"
+import { loadSiteExport } from "@/lib/generated-site/load-export"
 import { GitHubClient, GitHubError, isGitHubAvailable, revokeGitHubToken, type GitHubRepo } from "@/lib/github/client"
 import { pushFiles } from "@/lib/github/push"
+import { prepareSitePush } from "@/lib/github/site-push"
 import type { GitHubPushResult, GitHubRepositoryOption, GitHubStatus } from "@/lib/github-protocol"
 import type { Translator } from "@/lib/i18n/server"
 import { loadProjectExport } from "@/lib/project-access"
+import { isWebPlatform } from "@/lib/projects"
 
 export const REPO_FULL_NAME = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/
 export const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/
@@ -143,7 +146,10 @@ export async function pushProject(
   if (!link) throw new GitHubError("repoChooseFirst", 400, "repository")
 
   onProgress(t("pushPackaging"), 2)
-  const { name, files, screenNames } = await loadProjectExport(project, { includeServer: true })
+  const web = isWebPlatform(project.platform)
+  const { name, files, screenNames } = web
+    ? await loadSiteExport(project, { includeServer: true })
+    : await loadProjectExport(project, { includeServer: true })
 
   return withClient(userId, async (github) => {
     const repo = await github.getRepo(`${link.owner}/${link.name}`)
@@ -155,9 +161,18 @@ export async function pushProject(
       throw new GitHubError("repoPushDenied", 403, "repository", { repo: repo.full_name })
     }
 
+    const prepared = web ? prepareSitePush(files, link.pushedFiles, await github.grantedScopes()) : null
     const { commitSha, pushedFiles, ...result } = await pushFiles(
       github,
-      { repo, appName: name, files, screenNames, previous: link.pushedFiles, lastBranch: link.lastBranch },
+      {
+        repo,
+        appName: name,
+        files: prepared ? prepared.files : files,
+        screenNames,
+        previous: prepared ? prepared.previous : link.pushedFiles,
+        lastBranch: link.lastBranch,
+        ...(web ? { kind: "site" as const } : {}),
+      },
       onProgress,
       t
     )
@@ -171,6 +186,6 @@ export async function pushProject(
         ...(result.outcome === "pushed" ? { lastBranch: result.branch, lastCommitSha: commitSha, lastPushedAt: new Date() } : {}),
       })
       .where(eq(projectGithubRepos.projectId, project.id))
-    return result
+    return prepared ? { ...result, workflowSkipped: prepared.workflowSkipped } : result
   })
 }

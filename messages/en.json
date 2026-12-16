@@ -1840,6 +1840,8 @@
       "changeRepository": "Change repository",
       "openPullRequest": "Open pull request",
       "view": "View on GitHub",
+      "workflowSkipped": "Pushed without the CI workflow, because GitHub needs extra permission for workflow files.",
+      "reconnect": "Reconnect GitHub",
       "done": "Done"
     }
   },

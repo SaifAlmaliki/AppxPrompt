@@ -12,7 +12,6 @@ const EXPORT_ROUTE = "app/api/projects/[projectId]/export/route.ts"
 // Phase 1 guards every route here. A later phase that gives one of them a web branch removes it from this list.
 const MOBILE_ONLY_ROUTES = [
   "app/api/projects/[projectId]/files/route.ts",
-  "app/api/projects/[projectId]/github/route.ts",
   "app/api/projects/[projectId]/preview/route.ts",
   "app/api/projects/[projectId]/publish/route.ts",
   "app/api/projects/[projectId]/publish/web/route.ts",
@@ -25,6 +24,7 @@ const MOBILE_ONLY_ROUTES = [
 // Routes with a web branch of their own, which took them off the list above.
 const PLATFORM_BRANCHED_ROUTES = [
   EXPORT_ROUTE,
+  "app/api/projects/[projectId]/github/route.ts",
   "app/api/projects/[projectId]/agent/route.ts",
   "app/api/jobs/build-step/route.ts",
   "app/api/projects/[projectId]/images/route.ts",

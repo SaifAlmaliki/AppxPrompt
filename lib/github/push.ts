@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto"
 
 import { componentLabel } from "@/lib/agent-protocol"
 import type { ExportedFile } from "@/lib/generated-app/export-project"
+import { siteFileLabel, siteFirstCommitMessage } from "@/lib/generated-site/commit-labels"
 import { GitHubError, branchPath, type GitHubClient, type GitHubRepo } from "@/lib/github/client"
 import type { GitHubPushResult } from "@/lib/github-protocol"
 import type { Translator } from "@/lib/i18n/server"
@@ -57,8 +58,13 @@ function listLabels(labels: string[]) {
 }
 
 /** A subject that says what changed, and a body that lists every file. */
-export function updateCommitMessage(changes: FileChanges, screenNames: Record<string, string>) {
-  const labelsOf = (paths: string[]) => [...new Set(paths.flatMap((path) => fileLabel(path, screenNames) ?? []))]
+export function updateCommitMessage(
+  changes: FileChanges,
+  screenNames: Record<string, string>,
+  label: (path: string, names: Record<string, string>) => string | null = fileLabel,
+  across: "app" | "site" = "app",
+) {
+  const labelsOf = (paths: string[]) => [...new Set(paths.flatMap((path) => label(path, screenNames) ?? []))]
   const phrases = [
     ["Add", labelsOf(changes.added)],
     ["Update", labelsOf(changes.updated)],
@@ -69,7 +75,7 @@ export function updateCommitMessage(changes: FileChanges, screenNames: Record<st
 
   const total = changeCount(changes)
   const joined = phrases.map((phrase, i) => (i === 0 ? phrase : phrase[0].toLowerCase() + phrase.slice(1))).join(", ")
-  const subject = joined && joined.length <= 72 ? joined : joined ? `Update ${total} ${total === 1 ? "file" : "files"} across the app` : "Update project configuration"
+  const subject = joined && joined.length <= 72 ? joined : joined ? `Update ${total} ${total === 1 ? "file" : "files"} across the ${across}` : "Update project configuration"
 
   const section = (title: string, paths: string[]) => (paths.length ? [`${title}:`, ...paths.map((path) => `- ${path}`), ""] : [])
   const body = [...section("Added", changes.added), ...section("Updated", changes.updated), ...section("Removed", changes.removed), "Pushed from AppxPrompt."]
@@ -120,13 +126,15 @@ export type PushInput = {
   /** What the last push sent, or null if this is the first one. */
   previous: PushedFiles | null
   lastBranch: string | null
+  /** A website's commits name pages. Omitted, this stays an app. */
+  kind?: "app" | "site"
 }
 
 export type PushOutcome = GitHubPushResult & { commitSha: string | null; pushedFiles: PushedFiles }
 
 export async function pushFiles(
   github: GitHubClient,
-  { repo, appName, files, screenNames, previous, lastBranch }: PushInput,
+  { repo, appName, files, screenNames, previous, lastBranch, kind: pushKind = "app" }: PushInput,
   onProgress: (label: string, percent: number) => void,
   t: Translator<"errors">
 ): Promise<PushOutcome> {
@@ -206,7 +214,13 @@ export async function pushFiles(
   // Compared with the last push when there is one, which is what the person changed. A push
   // that only differs from the default branch, because its branch was deleted, says so too.
   const sinceLastPush = changeCount(changes) > 0 ? changes : { added: [], updated: toUpload.map((file) => file.path), removed: toRemove }
-  const commitMessage = previous && !empty ? updateCommitMessage(sinceLastPush, screenNames) : firstCommitMessage(appName, files.length)
+  const site = pushKind === "site"
+  const commitMessage =
+    previous && !empty
+      ? updateCommitMessage(sinceLastPush, screenNames, site ? siteFileLabel : fileLabel, site ? "site" : "app")
+      : site
+        ? siteFirstCommitMessage(appName, files.length)
+        : firstCommitMessage(appName, files.length)
   const commit = await github.request<{ sha: string; html_url: string }>(`/repos/${repository}/git/commits`, {
     method: "POST",
     body: { message: commitMessage, tree: tree.sha, parents: [head] },

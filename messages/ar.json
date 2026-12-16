@@ -1840,6 +1840,8 @@
       "changeRepository": "تغيير المستودع",
       "openPullRequest": "فتح طلب دمج",
       "view": "عرض على GitHub",
+      "workflowSkipped": "تم الدفع دون سير عمل التكامل المستمر، لأن GitHub يحتاج إلى إذن إضافي لملفات سير العمل.",
+      "reconnect": "إعادة ربط GitHub",
       "done": "تم"
     }
   },

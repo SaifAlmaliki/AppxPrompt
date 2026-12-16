@@ -254,7 +254,7 @@ export function GitHubDialog({
             <p className="text-xs text-muted-foreground">{t("progress.hint")}</p>
           </div>
         ) : view.name === "done" ? (
-          <DoneView result={view.result} onClose={() => onOpenChange(false)} onChange={() => setView({ name: "picker" })} />
+          <DoneView projectId={projectId} result={view.result} onClose={() => onOpenChange(false)} onChange={() => setView({ name: "picker" })} />
         ) : view.name === "failed" ? (
           <>
             <p role="alert" dir="auto" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -517,7 +517,17 @@ function ConfirmView({
   )
 }
 
-function DoneView({ result, onClose, onChange }: { result: GitHubPushResult; onClose: () => void; onChange: () => void }) {
+function DoneView({
+  result,
+  projectId,
+  onClose,
+  onChange,
+}: {
+  result: GitHubPushResult
+  projectId: string
+  onClose: () => void
+  onChange: () => void
+}) {
   const t = useTranslations("github")
   const subject = result.commitMessage?.split("\n")[0]
   return (
@@ -526,6 +536,15 @@ function DoneView({ result, onClose, onChange }: { result: GitHubPushResult; onC
         <CheckCircle2Icon className="size-4 shrink-0" />
         {result.outcome === "up-to-date" ? t("done.upToDate") : t("done.pushed", { count: result.filesChanged })}
       </p>
+
+      {result.workflowSkipped ? (
+        <p dir="auto" className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
+          {t("done.workflowSkipped")}{" "}
+          <a href={`/api/projects/${projectId}/github/connect`} className="font-medium text-foreground underline">
+            {t("done.reconnect")}
+          </a>
+        </p>
+      ) : null}
 
       <dl className="space-y-2 rounded-2xl border border-border/60 px-3 py-2.5 text-sm">
         <div className="flex items-center gap-2">

@@ -12,8 +12,9 @@ import {
 import type { GitHubPushEvent } from "@/lib/github-protocol"
 import { errorResponse, serverT, type ErrorKey } from "@/lib/i18n/server"
 import { ExportUnavailableError, getProjectAccess } from "@/lib/project-access"
+import { isWebPlatform } from "@/lib/projects"
 import { getCurrentUser, type SessionUser } from "@/lib/session"
-import { mobileOnly } from "@/lib/web-projects/guard"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 // A push is one request to GitHub for each changed file, which takes seconds but not many of them.
 export const maxDuration = 300
@@ -31,8 +32,7 @@ async function ownedProject({ params }: Context) {
   if (!user) return { failure: await error("signInRequired", 401) }
   const access = await getProjectAccess(projectId, user.id)
   if (access?.role !== "owner") return { failure: await error("projectNotFound", 404) }
-  const refused = await mobileOnly(access.project)
-  if (refused) return { failure: refused }
+  if (isWebPlatform(access.project.platform) && !webProjectsEnabled()) return { failure: await error("webNotYet", 409) }
   return { user: user as SessionUser, project: access.project }
 }
 
