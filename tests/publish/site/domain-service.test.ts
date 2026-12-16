@@ -324,6 +324,54 @@ describe("checkSiteDomain", () => {
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physioclinic.com", "www.physioclinic.com"])
   })
 
+  it("a DNS error other than a missing record leaves a proven domain off the project proven, adds nothing, and still blocks another site", async () => {
+    const c = setup()
+    c.own("physioclinic.com")
+    await c.connect("physioclinic.com")
+    c.vercel.verify("physioclinic.com")
+    c.vercel.verify("www.physioclinic.com")
+    expect(stateOf(await c.check()).state).toBe("connected")
+
+    // ETIMEOUT is DNS not answering, not ENOTFOUND or ENODATA.
+    c.vercel.domains.set("prj_1", [HOST])
+    c.resolveTxt.mockImplementation(async () => {
+      throw dnsError("ETIMEOUT")
+    })
+    const added = c.vercel.calls.addDomain.length
+    const state = stateOf(await c.check())
+    expect(c.vercel.calls.addDomain).toHaveLength(added)
+    expect(state.state).toBe("connected")
+    expect(c.row()).toMatchObject({ customDomain: "physioclinic.com", customDomainStatus: "connected" })
+
+    c.rows.set(B, { ...blankSitePublish(B), status: "ready", name: "other-a1b2", liveUrl: "https://other-a1b2.appxprompt.com", vercelProjectId: "prj_2" })
+    c.vercel.domains.set("prj_2", ["other-a1b2.appxprompt.com"])
+    expect(await connectSiteDomain(c.deps, { projectId: B, plan: "pro", input: "physioclinic.com" })).toEqual({ error: "domainInUse" })
+    expect(c.rows.get(B)!.customDomain).toBeNull()
+  })
+
+  it("a missing ownership record demotes a proven domain off the project, adds nothing, and the name no longer blocks another site", async () => {
+    const c = setup()
+    c.own("physioclinic.com")
+    await c.connect("physioclinic.com")
+    c.vercel.verify("physioclinic.com")
+    c.vercel.verify("www.physioclinic.com")
+    expect(stateOf(await c.check()).state).toBe("connected")
+
+    c.vercel.domains.set("prj_1", [HOST])
+    c.txt.clear()
+    const added = c.vercel.calls.addDomain.length
+    const lost = stateOf(await c.check())
+    expect(c.vercel.calls.addDomain).toHaveLength(added)
+    expect(lost.state).toBe("verifying-ownership")
+    expect(c.row()).toMatchObject({ customDomain: "physioclinic.com", customDomainStatus: "verifying-ownership" })
+
+    c.rows.set(B, { ...blankSitePublish(B), status: "ready", name: "other-a1b2", liveUrl: "https://other-a1b2.appxprompt.com", vercelProjectId: "prj_2" })
+    c.vercel.domains.set("prj_2", ["other-a1b2.appxprompt.com"])
+    const other = stateOf(await connectSiteDomain(c.deps, { projectId: B, plan: "pro", input: "physioclinic.com" }))
+    expect(other.state).toBe("verifying-ownership")
+    expect(c.rows.get(B)).toMatchObject({ customDomain: "physioclinic.com", customDomainStatus: "verifying-ownership" })
+  })
+
   it("keeps an attached domain without asking DNS, and adds a missing companion only with the record", async () => {
     const c = setup()
     c.own("physioclinic.com")
@@ -427,6 +475,27 @@ describe("replacing a domain (D4)", () => {
       ["prj_1", "physio.com"],
     ])
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physioclinic.co.uk", "www.physioclinic.co.uk"])
+  })
+
+  it("when a replacement connects, removes a live redirect before its target even though the saved pair's assumed order is backwards", async () => {
+    const c = setup()
+    await connected(c)
+    // Saved name is now www, but www still redirects to the apex, so companion-then-primary would delete the target first.
+    c.rows.set(A, { ...c.row(), customDomain: "www.physio.com" })
+    expect(c.vercel.redirects.get("prj_1 www.physio.com")).toBe("physio.com")
+
+    c.own("physioclinic.co.uk")
+    await c.connect("physioclinic.co.uk")
+    c.vercel.verify("physioclinic.co.uk")
+    c.vercel.verify("www.physioclinic.co.uk")
+    const swapped = stateOf(await c.check())
+    expect(swapped).toMatchObject({ state: "connected", domain: "physioclinic.co.uk", replaces: null })
+    expect(c.vercel.calls.removeDomain).toEqual([
+      ["prj_1", "www.physio.com"],
+      ["prj_1", "physio.com"],
+    ])
+    expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physioclinic.co.uk", "www.physioclinic.co.uk"])
+    expect(c.row()).toMatchObject({ customDomain: "physioclinic.co.uk", customDomainStatus: "connected", pendingDomain: null })
   })
 
   it("a failed removal of the old pair after the swap is logged without any domain, and the swap stands", async () => {
@@ -588,6 +657,27 @@ describe("removeSiteDomain", () => {
     ])
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST])
     expect(c.row()).toMatchObject({ customDomain: null, customDomainStatus: null, pendingDomain: null })
+  })
+
+  it("removes www before the apex when www still redirects to it after the saved domain was switched to www", async () => {
+    const c = setup()
+    c.own("physio.com")
+    await c.connect("physio.com")
+    c.vercel.verify("physio.com")
+    c.vercel.verify("www.physio.com")
+    expect(stateOf(await c.check()).state).toBe("connected")
+    // The saved name is www, and the www ownership record is not in place, so the old redirect is still there.
+    c.rows.set(A, { ...c.row(), customDomain: "www.physio.com" })
+    expect(c.txt.has("_appxprompt.www.physio.com")).toBe(false)
+    expect(c.vercel.redirects.get("prj_1 www.physio.com")).toBe("physio.com")
+
+    expect(await c.remove()).toEqual({ state: "none" })
+    expect(c.vercel.calls.removeDomain).toEqual([
+      ["prj_1", "www.physio.com"],
+      ["prj_1", "physio.com"],
+    ])
+    expect(c.vercel.domains.get("prj_1")).toEqual([HOST])
+    expect(c.row()).toMatchObject({ customDomain: null, customDomainStatus: null, pendingDomain: null, pendingDomainStatus: null })
   })
 
   it("while a replacement is pending, removes only that; a second remove takes the connected one off", async () => {

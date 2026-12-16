@@ -13,9 +13,9 @@ import { sitesConfig } from "@/lib/publish/site/config"
 import {
   customDomainNames,
   customDomainPair,
-  customDomainRemovalOrder,
   dnsRecordsFor,
   normalizeCustomDomain,
+  removalOrder,
   reservedDomainProblem,
   type VercelProjectDomain,
 } from "@/lib/publish/site/domains"
@@ -157,12 +157,12 @@ const isProven = (status: string | null) => storedStatus(status) !== "verifying-
 function connectPlan(row: DomainColumns, target: string): { next: DomainColumns; drop: string[] } | null {
   const current = row.customDomain
   const pending = row.pendingDomain
-  const pendingNames = pending ? customDomainRemovalOrder(pending) : []
+  const pendingNames = pending ? customDomainNames(pending) : []
   // No domain, or one never proved, which nothing serves: the new one takes its place outright.
   if (!current || !isProven(row.customDomainStatus)) {
     if (target === current && !pending) return null
     const targetNames = customDomainNames(target)
-    const old = [...(current ? customDomainRemovalOrder(current) : []), ...pendingNames]
+    const old = [...(current ? customDomainNames(current) : []), ...pendingNames]
     return {
       next: { customDomain: target, customDomainStatus: target === current ? row.customDomainStatus : "verifying-ownership", pendingDomain: null, pendingDomainStatus: null },
       drop: [...new Set(old)].filter((name) => !targetNames.includes(name)),
@@ -203,13 +203,31 @@ function writeClaim(deps: SiteDomainDeps, projectId: string, row: DomainColumns,
     : deps.store.updateDomains(projectId, expectOf(row), next)
 }
 
-/** Takes `names` off the site's project, in that order, logging what fails: a publish's reconcile removes them later. */
-async function dropNames(deps: SiteDomainDeps, projectId: string, vercelProjectId: string | null, names: string[]) {
-  if (!vercelProjectId) return
-  for (const name of names) {
+/**
+ * The names in `names` that are still on the project, a redirect before its target. Names already absent are left
+ * out. Listing has to succeed: a failure is thrown, and the assumed pair order is never used instead, so the caller
+ * can retry without having cleared the saved columns.
+ */
+async function namesOnProject(deps: SiteDomainDeps, vercelProjectId: string, names: string[]) {
+  if (names.length === 0) return []
+  const wanted = new Set(names.map((name) => name.toLowerCase()))
+  const listed = (await deps.vercel.listDomains(vercelProjectId)).filter((entry) => wanted.has(entry.name.toLowerCase()))
+  return removalOrder(listed)
+}
+
+/** Deletes `ordered`. A failure is logged and the rest continue when `logRemoveError` is set; otherwise it throws. */
+async function removeOrdered(
+  deps: SiteDomainDeps,
+  projectId: string,
+  vercelProjectId: string,
+  ordered: { name: string }[],
+  logRemoveError: boolean,
+) {
+  for (const entry of ordered) {
     try {
-      await deps.vercel.removeDomain(vercelProjectId, name)
+      await deps.vercel.removeDomain(vercelProjectId, entry.name)
     } catch (error) {
+      if (!logRemoveError) throw error
       logFailure(projectId, "taking a replaced domain off", error)
     }
   }
@@ -257,10 +275,11 @@ export async function connectSiteDomain(
     if (!isProven(targetStatusOf(next)) && (await checkDomainOwnership(deps.resolveTxt, projectId, target)) === "match") {
       next = withTargetStatus(next, "pending")
     }
+    const dropping = row.vercelProjectId ? await namesOnProject(deps, row.vercelProjectId, plan_.drop) : []
     const written = await writeClaim(deps, projectId, row, next)
     if (written === "in-use") return { error: "domainInUse" }
     if (written === "stale") continue
-    await dropNames(deps, projectId, row.vercelProjectId, plan_.drop)
+    if (row.vercelProjectId) await removeOrdered(deps, projectId, row.vercelProjectId, dropping, true)
     return checkSiteDomain(deps, { projectId, plan })
   }
   throw new Error(`The custom domain of project ${projectId} kept changing while it was being connected.`)
@@ -268,9 +287,9 @@ export async function connectSiteDomain(
 
 /**
  * Takes the site's domain off, on any plan: a pending replacement only, when there is one (the connected domain
- * stays), else the connected domain. Its pair comes off Vercel first, companion first, then the columns are cleared,
- * so a failure leaves it to be removed again. Refused for a suspended site and while a publish runs, and past the
- * day's changes.
+ * stays), else the connected domain. The names still on the project come off first, each redirect before its target,
+ * then the columns are cleared, so a failure leaves it to be removed again. Refused for a suspended site and while a
+ * publish runs, and past the day's changes.
  */
 export async function removeSiteDomain(deps: SiteDomainDeps, input: { projectId: string; plan: PlanId }): Promise<SiteDomainState | DomainRefusal> {
   const { projectId, plan } = input
@@ -287,8 +306,10 @@ export async function removeSiteDomain(deps: SiteDomainDeps, input: { projectId:
       counted = true
     }
     const kept = row.pendingDomain && row.customDomain ? customDomainNames(row.customDomain) : []
-    const going = customDomainRemovalOrder((row.pendingDomain ?? row.customDomain)!).filter((name) => !kept.includes(name))
-    if (row.vercelProjectId) for (const name of going) await deps.vercel.removeDomain(row.vercelProjectId, name)
+    const going = customDomainNames((row.pendingDomain ?? row.customDomain)!).filter((name) => !kept.includes(name))
+    if (row.vercelProjectId) {
+      await removeOrdered(deps, projectId, row.vercelProjectId, await namesOnProject(deps, row.vercelProjectId, going), false)
+    }
     const next: DomainColumns =
       row.pendingDomain && row.customDomain
         ? { customDomain: row.customDomain, customDomainStatus: row.customDomainStatus, pendingDomain: null, pendingDomainStatus: null }
@@ -325,8 +346,8 @@ function orderRecords(records: DnsRecord[]): DnsRecord[] {
  *   and the state is verifying-ownership. Once it matches, the claim is made proven (`claimDomain`: taken over from
  *   sites that only typed it, or `domainInUse`, dropped, when another site proved it first), and the domain and its
  *   companion are added. A proven domain missing from the project (removed in Vercel by hand), or a missing
- *   companion, is added again only once the record matches again; without it, the domain goes back to
- *   verifying-ownership.
+ *   companion, is added again only once the record matches again. A missing record sends it back to
+ *   verifying-ownership. DNS not answering leaves the stored status and adds nothing.
  * - On the project: its redirect is put right, then Vercel verifies it and reads its DNS: pending until verified,
  *   misconfigured until it points at Vercel, then connected. A pending replacement that's connected swaps in, and the
  *   old pair comes off.
@@ -382,8 +403,10 @@ export async function checkSiteDomain(
     const next: DomainColumns = replaces
       ? { customDomain: replaces, customDomainStatus: row.customDomainStatus, pendingDomain: null, pendingDomainStatus: null }
       : { customDomain: null, customDomainStatus: null, pendingDomain: null, pendingDomainStatus: null }
+    const dropping = customDomainNames(target).filter((name) => !held.includes(name))
+    const ordered = await namesOnProject(deps, vercelId, dropping)
     await deps.store.updateDomains(projectId, expectOf(row), next)
-    await dropNames(deps, projectId, vercelId, customDomainRemovalOrder(target).filter((name) => !held.includes(name)))
+    await removeOrdered(deps, projectId, vercelId, ordered, true)
     return { error: "domainInUse" }
   }
 
@@ -408,7 +431,10 @@ export async function checkSiteDomain(
   let primary = await deps.vercel.getProjectDomain(vercelId, target)
   let twin: VercelProjectDomain | null = companion ? await deps.vercel.getProjectDomain(vercelId, companion.name) : null
   if (!primary) {
-    if ((await owned()) !== "match") {
+    const proof = await owned()
+    // DNS not answering is not a missing record: the proven claim stays, and nothing is added.
+    if (proof === "unknown") return shown(target, storedStatus(saved), [ownRecord], replaces)
+    if (proof !== "match") {
       await save("verifying-ownership")
       return shown(target, "verifying-ownership", [ownRecord], replaces)
     }
@@ -455,6 +481,8 @@ export async function checkSiteDomain(
   const status: CustomDomainStatus = !primary.verified ? "pending" : config.misconfigured ? "misconfigured" : "connected"
 
   if (replaces && status === "connected") {
+    const names = customDomainNames(target)
+    const ordered = await namesOnProject(deps, vercelId, customDomainNames(replaces).filter((name) => !names.includes(name)))
     const swapped = await deps.store.updateDomains(projectId, expectOf(row), {
       customDomain: target,
       customDomainStatus: "connected",
@@ -462,8 +490,7 @@ export async function checkSiteDomain(
       pendingDomainStatus: null,
     })
     if (swapped === "done") {
-      const names = customDomainNames(target)
-      await dropNames(deps, projectId, vercelId, customDomainRemovalOrder(replaces).filter((name) => !names.includes(name)))
+      await removeOrdered(deps, projectId, vercelId, ordered, true)
       return shown(target, status, orderRecords(records), null)
     }
     return shown(target, status, orderRecords(records), replaces)
