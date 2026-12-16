@@ -112,7 +112,7 @@ describe("exportedSiteFiles", () => {
     expect(file("biome.json").replaceAll("false", "true")).toBe(templateText.replaceAll("false", "true"))
   })
 
-  it("lets a non-URL SITE_URL fall back, and declares env names the project reads", () => {
+  it("lets only the placeholder SITE_URL fall back, and declares env names the project reads", () => {
     const env = file("lib/env.ts")
     const schema = env.match(/^\s*SITE_URL: (.+),$/m)?.[1]
     expect(schema).toBeDefined()
@@ -120,6 +120,7 @@ describe("exportedSiteFiles", () => {
     expect(parse.parse("placeholder")).toBe("http://localhost:3000")
     expect(parse.parse("https://example.com/path")).toBe("https://example.com/path")
     expect(parse.parse(undefined)).toBe("http://localhost:3000")
+    expect(() => parse.parse("physioclinic.com")).toThrow()
     expect(env).toContain("STRIPE_SECRET_KEY: z.string().min(1).optional(),")
     expect(env.match(/STRIPE_SECRET_KEY/g)).toHaveLength(1)
     expect(env).not.toMatch(/^\s*NODE_ENV\s*:/m)

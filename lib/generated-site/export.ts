@@ -241,11 +241,11 @@ function exportedBiome(content: string): string {
 }
 
 /**
- * A value that is not a URL, such as the check script's `placeholder`, uses the localhost default.
- * A real URL is kept. Published sites keep the strict schema; only the download is this tolerant.
+ * The check script's exact `placeholder` uses the localhost default. Every other invalid value is rejected.
+ * A real URL is kept. Published sites keep the strict schema; only the download maps that one sentinel.
  */
 const EXPORTED_SITE_URL_SCHEMA =
-  'z.preprocess((value) => { try { if (typeof value !== "string") return value; new URL(value); return value; } catch { return undefined; } }, z.url().default("http://localhost:3000"))'
+  'z.preprocess((value) => (value === "placeholder" ? undefined : value), z.url().default("http://localhost:3000"))'
 
 /** `env.NAME` reads in the project that `lib/env.ts` does not already declare. */
 function undeclaredEnvReads(envSource: string, files: ExportedFile[]): string[] {
@@ -265,8 +265,8 @@ function undeclaredEnvReads(envSource: string, files: ExportedFile[]): string[] 
 }
 
 /**
- * The downloaded `lib/env.ts`: an invalid `SITE_URL` falls back to localhost, and each `env.NAME` the project reads
- * is declared, so `tsc` accepts the owner's server code.
+ * The downloaded `lib/env.ts`: the check's `placeholder` SITE_URL falls back to localhost, and each `env.NAME` the
+ * project reads is declared, so `tsc` accepts the owner's server code.
  */
 function exportedEnv(content: string, files: ExportedFile[]): string {
   const siteUrl = 'SITE_URL: z.url().default("http://localhost:3000"),'
