@@ -14,7 +14,7 @@ import {
   stageIs,
   type SitePublishStore,
 } from "@/lib/publish/site/store"
-import type { SiteDomainStore } from "@/lib/publish/site/domain-service"
+import type { DomainColumns, SiteDomainStore } from "@/lib/publish/site/domain-service"
 import { apexOf, type VercelProjectDomain } from "@/lib/publish/site/domains"
 import { VercelError, VercelMissingFilesError, type DeploymentState, type SiteDeploymentFile, type SiteEnvVar, type VercelSites } from "@/lib/publish/site/vercel"
 
@@ -328,6 +328,7 @@ export function blankSitePublish(projectId: string, now = new Date()): SitePubli
     customDomain: null,
     customDomainStatus: null,
     pendingDomain: null,
+    pendingDomainStatus: null,
     startedAt: null,
     checkedAt: null,
     publishedAt: null,
@@ -348,29 +349,61 @@ export function blankSitePublish(projectId: string, now = new Date()): SitePubli
 
 /**
  * A SiteDomainStore over `rows`, with the database one's guards: a write applies only while both domain columns are
- * what the caller read and the site isn't suspended, and each column is unique, case-insensitively, as 0028's
- * indexes make it.
+ * what the caller read and the site isn't suspended; each column is unique among proven claims, case-insensitively,
+ * as 0028's partial indexes make it; and `claimDomain` runs whole, as the database's locked transaction does.
  */
 export function memorySiteDomainStore(rows: Map<string, SitePublish>): SiteDomainStore {
-  const same = (a: string | null, b: string | null) => (a?.toLowerCase() ?? null) === (b?.toLowerCase() ?? null)
+  const lower = (value: string | null) => value?.toLowerCase() ?? null
+  const proven = (status: string | null) => status !== null && status !== "verifying-ownership"
+  const provenHolder = (names: string[], exceptProjectId: string) => {
+    const wanted = names.map((name) => name.toLowerCase())
+    for (const row of rows.values()) {
+      if (row.projectId === exceptProjectId) continue
+      if (proven(row.customDomainStatus) && wanted.includes(lower(row.customDomain)!)) return row.projectId
+      if (proven(row.pendingDomainStatus) && wanted.includes(lower(row.pendingDomain)!)) return row.projectId
+    }
+    return null
+  }
+  const guardOk = (projectId: string, expect: { customDomain: string | null; pendingDomain: string | null }) => {
+    const row = rows.get(projectId)
+    return row && row.status !== "suspended" && row.customDomain === expect.customDomain && row.pendingDomain === expect.pendingDomain ? row : null
+  }
+  const indexRefuses = (projectId: string, next: DomainColumns) => {
+    for (const other of rows.values()) {
+      if (other.projectId === projectId) continue
+      const custom = next.customDomain && proven(next.customDomainStatus) && proven(other.customDomainStatus) && lower(other.customDomain) === lower(next.customDomain)
+      const pending = next.pendingDomain && proven(next.pendingDomainStatus) && proven(other.pendingDomainStatus) && lower(other.pendingDomain) === lower(next.pendingDomain)
+      if (custom || pending) return true
+    }
+    return false
+  }
   return {
     async get(projectId) {
       const row = rows.get(projectId)
       return row ? { ...row } : null
     },
     async projectUsingDomain(domain, exceptProjectId) {
-      for (const row of rows.values()) {
-        if (row.projectId === exceptProjectId) continue
-        if (same(row.customDomain, domain) || same(row.pendingDomain, domain)) return row.projectId
-      }
-      return null
+      return provenHolder([domain], exceptProjectId)
     },
     async updateDomains(projectId, expect, next) {
-      const row = rows.get(projectId)
-      if (!row || row.status === "suspended" || row.customDomain !== expect.customDomain || row.pendingDomain !== expect.pendingDomain) return "stale"
+      const row = guardOk(projectId, expect)
+      if (!row) return "stale"
+      if (indexRefuses(projectId, next)) return "in-use"
+      rows.set(projectId, { ...row, ...next, updatedAt: new Date() })
+      return "done"
+    },
+    async claimDomain(projectId, expect, next, names) {
+      const row = guardOk(projectId, expect)
+      if (!row) return "stale"
+      if (provenHolder(names, projectId) || indexRefuses(projectId, next)) return "in-use"
+      const wanted = names.map((name) => name.toLowerCase())
       for (const other of rows.values()) {
         if (other.projectId === projectId) continue
-        if ((next.customDomain && same(other.customDomain, next.customDomain)) || (next.pendingDomain && same(other.pendingDomain, next.pendingDomain))) return "in-use"
+        if (other.customDomain && !proven(other.customDomainStatus) && wanted.includes(lower(other.customDomain)!)) {
+          rows.set(other.projectId, { ...other, customDomain: null, customDomainStatus: null, pendingDomain: null, pendingDomainStatus: null })
+        } else if (other.pendingDomain && !proven(other.pendingDomainStatus) && wanted.includes(lower(other.pendingDomain)!)) {
+          rows.set(other.projectId, { ...other, pendingDomain: null, pendingDomainStatus: null })
+        }
       }
       rows.set(projectId, { ...row, ...next, updatedAt: new Date() })
       return "done"

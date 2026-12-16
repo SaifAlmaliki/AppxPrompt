@@ -234,6 +234,13 @@ describe("reconcileSiteDomains", () => {
     expect(vercel.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
   })
 
+  it("leaves out a claim still verifying-ownership (or with no status), even when the record matches", () => {
+    const row = { ...ROW, customDomain: "physio.com", customDomainStatus: "connected", pendingDomain: "book.physio.org", pendingDomainStatus: "verifying-ownership" }
+    expect(wantedSiteDomains(CONFIG, row, "pro").map((d) => d.name)).toEqual(["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+    expect(wantedSiteDomains(CONFIG, { ...ROW, customDomain: "physio.com", customDomainStatus: null }, "pro").map((d) => d.name)).toEqual(["physio-x7k2.appxprompt.com"])
+    expect(wantedSiteDomains(CONFIG, { ...row, pendingDomainStatus: "pending" }, "pro").map((d) => d.name)).toContain("book.physio.org")
+  })
+
   it("without a way to check ownership, adds no custom domain but keeps the ones attached", async () => {
     const vercel = fakeVercel()
     vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])

@@ -85,7 +85,7 @@ describe("startSystemPublish", () => {
 
   it("on Pro, going live adds a missing companion or pending domain only with AppxPrompt's ownership record", async () => {
     const c = publisherHarness({ ownerPlan: async () => "pro" })
-    livePro(c, { customDomainStatus: "connected", pendingDomain: "book.physio.co.uk" })
+    livePro(c, { customDomainStatus: "connected", pendingDomain: "book.physio.co.uk", pendingDomainStatus: "pending" })
     c.ownership.answer = "missing"
     await c.publisher.start(SITE_PROJECT, FREE_USER)
     await c.settle()

@@ -1,5 +1,5 @@
 {
-  "id": "1032c194-23df-4676-8252-6e13928c6120",
+  "id": "38cdb758-410d-43f2-b830-28f32f40dbec",
   "prevId": "2c7062e9-3ce7-42cb-87d8-b6bc871cac33",
   "version": "7",
   "dialect": "postgresql",
@@ -2399,6 +2399,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "pending_domain_status": {
+          "name": "pending_domain_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "started_at": {
           "name": "started_at",
           "type": "timestamp",
@@ -2521,7 +2527,7 @@
             }
           ],
           "isUnique": true,
-          "where": "custom_domain is not null",
+          "where": "custom_domain is not null and custom_domain_status <> 'verifying-ownership'",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -2537,7 +2543,7 @@
             }
           ],
           "isUnique": true,
-          "where": "pending_domain is not null",
+          "where": "pending_domain is not null and pending_domain_status <> 'verifying-ownership'",
           "concurrently": false,
           "method": "btree",
           "with": {}

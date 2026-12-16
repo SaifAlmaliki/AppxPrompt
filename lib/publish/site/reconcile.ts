@@ -9,7 +9,29 @@ import type { OwnershipAnswer } from "@/lib/publish/site/ownership"
 import { DomainInUseError, type VercelSites } from "@/lib/publish/site/vercel"
 import { PLANS, type PlanId } from "@/lib/plans"
 
-export type ReconcileRow = Pick<SitePublish, "customDomain" | "pendingDomain"> & { vercelProjectId: string; name: string }
+/**
+ * The statuses, when given, leave out a claim that's still "verifying-ownership": no one proved it's the site's, so
+ * it's neither added nor kept.
+ */
+export type ReconcileRow = Pick<SitePublish, "customDomain" | "pendingDomain"> &
+  Partial<Pick<SitePublish, "customDomainStatus" | "pendingDomainStatus">> & { vercelProjectId: string; name: string }
+
+/** The custom domain columns a reconcile reads from the site's row. */
+export function domainColumnsOf(row: Pick<SitePublish, "customDomain" | "customDomainStatus" | "pendingDomain" | "pendingDomainStatus">) {
+  return { customDomain: row.customDomain, customDomainStatus: row.customDomainStatus, pendingDomain: row.pendingDomain, pendingDomainStatus: row.pendingDomainStatus }
+}
+
+const UNPROVEN = "verifying-ownership"
+
+/** `row` without the claims its statuses say aren't proven yet. */
+function provenClaims(row: ReconcileRow): ReconcileRow {
+  const unproven = (status: string | null | undefined) => status === null || status === UNPROVEN
+  return {
+    ...row,
+    customDomain: unproven(row.customDomainStatus) ? null : row.customDomain,
+    pendingDomain: unproven(row.pendingDomainStatus) ? null : row.pendingDomain,
+  }
+}
 
 /** A domain the site's project should have, and the one it redirects to (with a 308) when it's a companion. */
 export type WantedDomain = { name: string; redirectTo?: string }
@@ -25,7 +47,7 @@ export function wantedSiteDomains(config: SitesConfig, row: ReconcileRow, plan: 
   const add = (domain: WantedDomain) => {
     if (!wanted.some((entry) => entry.name === domain.name)) wanted.push(domain)
   }
-  for (const domain of siteCustomDomains(row)) {
+  for (const domain of siteCustomDomains(provenClaims(row))) {
     const { primary, companion } = customDomainPair(domain)
     add({ name: primary })
     if (companion) add({ name: companion.name, redirectTo: companion.redirectTo })

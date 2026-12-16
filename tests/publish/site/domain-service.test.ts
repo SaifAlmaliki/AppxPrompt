@@ -132,14 +132,23 @@ describe("connectSiteDomain: refusals", () => {
     expect(stateOf(await c.connect("physioclinic.com")).domain).toBe("physioclinic.com")
   })
 
-  it("answers domainInUse when another AppxPrompt site has the domain or its twin, connected or pending", async () => {
-    for (const other of [{ customDomain: "PhysioClinic.com" }, { pendingDomain: "physioclinic.com" }, { customDomain: "www.physioclinic.com" }]) {
-      const c = setup()
-      c.rows.set(B, { ...blankSitePublish(B), ...other })
-      c.own("physioclinic.com")
-      expect(await c.connect("physioclinic.com")).toEqual({ error: "domainInUse" })
-      expect(c.row()).toMatchObject({ customDomain: null, pendingDomain: null })
-      expect(c.domainCalls()).toBe(0)
+  it("answers domainInUse when another AppxPrompt site has proved the domain or its twin, connected or pending", async () => {
+    for (const other of [
+      { customDomain: "PhysioClinic.com", customDomainStatus: "connected" },
+      { customDomain: "physioclinic.com", customDomainStatus: "pending" },
+      { customDomain: "www.physioclinic.com", customDomainStatus: "misconfigured" },
+      { customDomain: "elsewhere.org", customDomainStatus: "connected", pendingDomain: "physioclinic.com", pendingDomainStatus: "pending" },
+    ]) {
+      for (const owned of [true, false]) {
+        const c = setup()
+        c.rows.set(B, { ...blankSitePublish(B), ...other })
+        const before = { ...c.rows.get(B)! }
+        if (owned) c.own("physioclinic.com")
+        expect(await c.connect("physioclinic.com")).toEqual({ error: "domainInUse" })
+        expect(c.row()).toMatchObject({ customDomain: null, pendingDomain: null })
+        expect(c.rows.get(B)).toEqual(before)
+        expect(c.domainCalls()).toBe(0)
+      }
     }
   })
 
@@ -393,7 +402,7 @@ describe("replacing a domain (D4)", () => {
     const state = stateOf(await c.connect("physioclinic.co.uk"))
     expect(state).toMatchObject({ state: "verifying-ownership", domain: "physioclinic.co.uk", replaces: "physio.com" })
     expect(state.records.map((r) => r.host)).toEqual(["_appxprompt.physioclinic.co.uk"])
-    expect(c.row()).toMatchObject({ customDomain: "physio.com", customDomainStatus: "connected", pendingDomain: "physioclinic.co.uk" })
+    expect(c.row()).toMatchObject({ customDomain: "physio.com", customDomainStatus: "connected", pendingDomain: "physioclinic.co.uk", pendingDomainStatus: "verifying-ownership" })
     expect(c.vercel.calls.addDomain).toHaveLength(calls)
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com", "www.physio.com"])
   })
@@ -405,7 +414,7 @@ describe("replacing a domain (D4)", () => {
     const pending = stateOf(await c.connect("physioclinic.co.uk"))
     expect(pending).toMatchObject({ state: "pending", domain: "physioclinic.co.uk", replaces: "physio.com" })
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com", "www.physio.com", "physioclinic.co.uk", "www.physioclinic.co.uk"])
-    expect(c.row()).toMatchObject({ customDomain: "physio.com", pendingDomain: "physioclinic.co.uk" })
+    expect(c.row()).toMatchObject({ customDomain: "physio.com", pendingDomain: "physioclinic.co.uk", pendingDomainStatus: "pending" })
 
     c.vercel.verify("physioclinic.co.uk")
     c.vercel.verify("www.physioclinic.co.uk")
@@ -447,6 +456,14 @@ describe("replacing a domain (D4)", () => {
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com", "www.physio.com"])
   })
 
+  it("replaces a domain that was never proved outright, rather than holding the new one as pending", async () => {
+    const c = setup()
+    await c.connect("physio.com")
+    const state = stateOf(await c.connect("physioclinic.co.uk"))
+    expect(state).toMatchObject({ state: "verifying-ownership", domain: "physioclinic.co.uk", replaces: null })
+    expect(c.row()).toMatchObject({ customDomain: "physioclinic.co.uk", customDomainStatus: "verifying-ownership", pendingDomain: null })
+  })
+
   it("replacing a pending domain removes its pair and keeps the connected one", async () => {
     const c = setup()
     await connected(c)
@@ -476,6 +493,86 @@ describe("replacing a domain (D4)", () => {
     c.vercel.failNext("addDomain", inUse())
     expect(await c.connect("physioclinic.co.uk")).toEqual({ error: "domainInUse" })
     expect(c.row()).toMatchObject({ customDomain: "physio.com", customDomainStatus: "connected", pendingDomain: null })
+  })
+})
+
+describe("unproven claims (no squatting)", () => {
+  const unprovenCustom = { status: "ready" as const, customDomain: "physioclinic.com", customDomainStatus: "verifying-ownership" }
+  const unprovenPending = { status: "ready" as const, customDomain: "elsewhere.org", customDomainStatus: "connected", pendingDomain: "www.physioclinic.com", pendingDomainStatus: "verifying-ownership" }
+
+  it("don't block anyone: another site typing the domain without proving it is saved beside them", async () => {
+    const c = setup()
+    c.rows.set(B, { ...blankSitePublish(B), ...unprovenCustom })
+    expect(await c.store.projectUsingDomain("physioclinic.com", A)).toBeNull()
+    expect(stateOf(await c.connect("physioclinic.com")).state).toBe("verifying-ownership")
+    expect(c.row()).toMatchObject({ customDomain: "physioclinic.com", customDomainStatus: "verifying-ownership" })
+    expect(c.rows.get(B)).toMatchObject(unprovenCustom)
+  })
+
+  it("a proven owner takes the domain over, clearing the other site's claim, whose owner then sees no domain and no error", async () => {
+    for (const other of [unprovenCustom, unprovenPending]) {
+      const c = setup()
+      c.rows.set(B, { ...blankSitePublish(B), ...other, vercelProjectId: "prj_2" })
+      c.own("physioclinic.com")
+      const state = stateOf(await c.connect("physioclinic.com"))
+      expect(state).toMatchObject({ state: "pending", domain: "physioclinic.com" })
+      expect(c.row()).toMatchObject({ customDomain: "physioclinic.com", customDomainStatus: "pending" })
+      expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physioclinic.com", "www.physioclinic.com"])
+      const b = c.rows.get(B)!
+      if (other === unprovenCustom) {
+        expect(b).toMatchObject({ customDomain: null, customDomainStatus: null, pendingDomain: null, pendingDomainStatus: null })
+        expect(await checkSiteDomain(c.deps, { projectId: B, plan: "pro" })).toEqual({ state: "none" })
+      } else {
+        // Only the unproven replacement goes; B's connected domain stays.
+        expect(b).toMatchObject({ customDomain: "elsewhere.org", customDomainStatus: "connected", pendingDomain: null, pendingDomainStatus: null })
+      }
+    }
+  })
+
+  it("an owner who proves the domain on a later check takes it over then", async () => {
+    const c = setup()
+    c.rows.set(B, { ...blankSitePublish(B), ...unprovenCustom })
+    await c.connect("physioclinic.com")
+    expect(c.rows.get(B)!.customDomain).toBe("physioclinic.com")
+    c.own("physioclinic.com")
+    expect(stateOf(await c.check()).state).toBe("pending")
+    expect(c.row().customDomainStatus).toBe("pending")
+    expect(c.rows.get(B)).toMatchObject({ customDomain: null, customDomainStatus: null })
+  })
+
+  it("a site whose claim another proved first gets domainInUse on its check, and its claim is dropped", async () => {
+    const c = setup()
+    await c.connect("physioclinic.com")
+    c.rows.set(B, { ...blankSitePublish(B), customDomain: "physioclinic.com", customDomainStatus: "pending" })
+    // Both have the record: the other site's proof came first.
+    c.own("physioclinic.com")
+    expect(await c.check()).toEqual({ error: "domainInUse" })
+    expect(c.row()).toMatchObject({ customDomain: null, customDomainStatus: null })
+    expect(c.vercel.calls.addDomain).toEqual([])
+  })
+
+  it.each([
+    ["the same name", "physioclinic.com"],
+    ["the pair's other name", "www.physioclinic.com"],
+  ])("two proven connects of %s at once: one wins, the other gets domainInUse", async (_, other) => {
+    const c = setup()
+    c.rows.set(B, { ...blankSitePublish(B), status: "ready", name: "other-a1b2", liveUrl: "https://other-a1b2.appxprompt.com", vercelProjectId: "prj_2" })
+    c.vercel.domains.set("prj_2", ["other-a1b2.appxprompt.com"])
+    // Both owners have their record, so both claims are proven.
+    const record = (projectId: string, domain: string) => [`appxprompt-verify=${siteDomainToken(projectId, domain)}`]
+    for (const [projectId, domain] of [[A, "physioclinic.com"], [B, other]] as const) {
+      const host = `_appxprompt.${domain}`
+      c.txt.set(host, [...(c.txt.get(host) ?? []), record(projectId, domain)])
+    }
+    const [a, b] = await Promise.all([
+      connectSiteDomain(c.deps, { projectId: A, plan: "pro", input: "physioclinic.com" }),
+      connectSiteDomain(c.deps, { projectId: B, plan: "pro", input: other }),
+    ])
+    const results = [a, b].map((result) => ("error" in result ? result.error : result.state))
+    expect(results.sort()).toEqual(["domainInUse", "pending"])
+    const holders = [A, B].filter((id) => c.rows.get(id)!.customDomain !== null)
+    expect(holders).toHaveLength(1)
+    expect(c.rows.get(holders[0])!.customDomainStatus).toBe("pending")
   })
 })
 

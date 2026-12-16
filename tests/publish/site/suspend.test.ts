@@ -42,7 +42,7 @@ const BY = { by: ADMIN.id, reason: "phishing" }
 
 /** A live Pro site with its own host and a custom domain, with its companion when it has one, on its Vercel project. */
 function liveSite(c: ReturnType<typeof publisherHarness>, customDomain = "physio.com") {
-  c.seed({ status: "ready", name: "physio-clinic-x7k2", liveUrl: `https://${HOST}`, vercelProjectId: "prj_1", customDomain, badge: false })
+  c.seed({ status: "ready", name: "physio-clinic-x7k2", liveUrl: `https://${HOST}`, vercelProjectId: "prj_1", customDomain, customDomainStatus: "connected", badge: false })
   const companion = customDomain === "physio.com" ? "www.physio.com" : customDomain === "www.physio.com" ? "physio.com" : null
   c.vercel.domains.set("prj_1", [HOST, customDomain, ...(companion ? [companion] : [])])
   if (companion) c.vercel.redirects.set(`prj_1 ${companion}`, customDomain)
@@ -140,7 +140,7 @@ describe("suspendSite", () => {
   it("parks and unparks a pending replacement's pair too (D4)", async () => {
     const c = publisherHarness({ ownerPlan: async () => "pro" })
     liveSite(c)
-    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, pendingDomain: "book.physio.co.uk" })
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, pendingDomain: "book.physio.co.uk", pendingDomainStatus: "pending" })
     c.vercel.domains.set("prj_1", [...c.vercel.domains.get("prj_1")!, "book.physio.co.uk"])
     await suspendSite(c.deps, ID, BY)
     expect(c.vercel.domains.get("prj_1")).toEqual([])

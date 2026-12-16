@@ -1,11 +1,12 @@
 // The only module that reads or writes the `site_publishes`, `released_site_names` and `site_publish_usage` tables,
 // including the custom domain columns domain-service.ts changes (`dbSiteDomainStore`). Server only.
 
-import { and, eq, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm"
+import { and, eq, inArray, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm"
 
 import { db, releasedSiteNames, sitePublishUsage, sitePublishes, type ReleasedSiteName, type SitePublish } from "@/db"
 import { CHECK_EVERY_MS } from "@/lib/publish/builds"
-import type { SiteDomainStore } from "@/lib/publish/site/domain-service"
+import type { DomainColumns, SiteDomainStore } from "@/lib/publish/site/domain-service"
+import { apexOf } from "@/lib/publish/site/domains"
 import type { SiteDeploymentFile } from "@/lib/publish/site/vercel"
 import type { SitePublishStatus, SitePublishStep } from "@/lib/site-publish-protocol"
 
@@ -185,7 +186,7 @@ export function outcomeValues(outcome: SitePublishOutcome) {
     return { status: "failed" as const, step: null, gateStep: null, error: outcome.error, errorOutput: clipErrorOutput(outcome.errorOutput) }
   }
   const ready = { status: "ready" as const, step: null, gateStep: null, liveUrl: outcome.liveUrl, publishedAt: outcome.publishedAt, error: null, errorOutput: null }
-  return outcome.dropCustomDomain ? { ...ready, customDomain: null, customDomainStatus: null, pendingDomain: null } : ready
+  return outcome.dropCustomDomain ? { ...ready, customDomain: null, customDomainStatus: null, pendingDomain: null, pendingDomainStatus: null } : ready
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -255,6 +256,42 @@ function columnIs(column: typeof sitePublishes.customDomain | typeof sitePublish
   return value === null ? isNull(column) : eq(column, value)
 }
 
+const UNPROVEN = "verifying-ownership"
+
+/** A claim in `domain`'s column past "verifying-ownership", on one of `names` (lowercase). Null statuses aren't proven. */
+function provenClaimOn(names: string[]) {
+  return or(
+    and(inArray(sql`lower(${sitePublishes.customDomain})`, names), sql`${sitePublishes.customDomainStatus} <> ${UNPROVEN}`),
+    and(inArray(sql`lower(${sitePublishes.pendingDomain})`, names), sql`${sitePublishes.pendingDomainStatus} <> ${UNPROVEN}`),
+  )
+}
+
+function unproven(status: typeof sitePublishes.customDomainStatus | typeof sitePublishes.pendingDomainStatus) {
+  return or(isNull(status), eq(status, UNPROVEN))
+}
+
+/** The write `next` is, on the row only while its domains are still `expect`'s and it isn't suspended. */
+function domainWrite(executor: Pick<typeof db, "update">, projectId: string, expect: { customDomain: string | null; pendingDomain: string | null }, next: DomainColumns) {
+  return executor
+    .update(sitePublishes)
+    .set({
+      customDomain: next.customDomain,
+      customDomainStatus: next.customDomainStatus,
+      pendingDomain: next.pendingDomain,
+      pendingDomainStatus: next.pendingDomainStatus,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(sitePublishes.projectId, projectId),
+        columnIs(sitePublishes.customDomain, expect.customDomain),
+        columnIs(sitePublishes.pendingDomain, expect.pendingDomain),
+        ne(sitePublishes.status, "suspended"),
+      ),
+    )
+    .returning({ projectId: sitePublishes.projectId })
+}
+
 /** The custom domain columns of `site_publishes`, for domain-service.ts. */
 export const dbSiteDomainStore: SiteDomainStore = {
   async get(projectId) {
@@ -262,37 +299,51 @@ export const dbSiteDomainStore: SiteDomainStore = {
   },
 
   async projectUsingDomain(domain, exceptProjectId) {
-    const name = domain.trim().toLowerCase()
     const [row] = await db
       .select({ projectId: sitePublishes.projectId })
       .from(sitePublishes)
-      .where(
-        and(
-          ne(sitePublishes.projectId, exceptProjectId),
-          or(sql`lower(${sitePublishes.customDomain}) = ${name}`, sql`lower(${sitePublishes.pendingDomain}) = ${name}`),
-        ),
-      )
+      .where(and(ne(sitePublishes.projectId, exceptProjectId), provenClaimOn([domain.trim().toLowerCase()])))
       .limit(1)
     return row?.projectId ?? null
   },
 
   async updateDomains(projectId, expect, next) {
     try {
-      const rows = await db
-        .update(sitePublishes)
-        .set({ customDomain: next.customDomain, customDomainStatus: next.customDomainStatus, pendingDomain: next.pendingDomain, updatedAt: new Date() })
-        .where(
-          and(
-            eq(sitePublishes.projectId, projectId),
-            columnIs(sitePublishes.customDomain, expect.customDomain),
-            columnIs(sitePublishes.pendingDomain, expect.pendingDomain),
-            ne(sitePublishes.status, "suspended"),
-          ),
-        )
-        .returning({ projectId: sitePublishes.projectId })
-      return rows.length > 0 ? "done" : "stale"
+      return (await domainWrite(db, projectId, expect, next)).length > 0 ? "done" : "stale"
     } catch (cause) {
-      // 0028's unique indexes: another site has the domain as its custom or pending one.
+      // 0028's unique indexes: another site has proved the domain as its custom or pending one.
+      if (isUniqueViolation(cause)) return "in-use"
+      throw cause
+    }
+  },
+
+  async claimDomain(projectId, expect, next, names) {
+    const lowered = [...new Set(names.map((name) => name.trim().toLowerCase()))]
+    try {
+      return await db.transaction(async (tx) => {
+        // Every proven claim of a pair waits for the others, so two at once can't both find it free: the indexes
+        // can't see a claim in the other column, or of the pair's other name.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext('site-domain:' || ${apexOf(lowered[0])}::text))`)
+        const [held] = await tx
+          .select({ projectId: sitePublishes.projectId })
+          .from(sitePublishes)
+          .where(and(ne(sitePublishes.projectId, projectId), provenClaimOn(lowered)))
+          .limit(1)
+        if (held) return "in-use" as const
+        if ((await domainWrite(tx, projectId, expect, next)).length === 0) return "stale" as const
+        // The takeover: other sites' unproven claims of the pair go, as if never made.
+        const others = ne(sitePublishes.projectId, projectId)
+        await tx
+          .update(sitePublishes)
+          .set({ customDomain: null, customDomainStatus: null, pendingDomain: null, pendingDomainStatus: null, updatedAt: new Date() })
+          .where(and(others, inArray(sql`lower(${sitePublishes.customDomain})`, lowered), unproven(sitePublishes.customDomainStatus)))
+        await tx
+          .update(sitePublishes)
+          .set({ pendingDomain: null, pendingDomainStatus: null, updatedAt: new Date() })
+          .where(and(others, inArray(sql`lower(${sitePublishes.pendingDomain})`, lowered), unproven(sitePublishes.pendingDomainStatus)))
+        return "done" as const
+      })
+    } catch (cause) {
       if (isUniqueViolation(cause)) return "in-use"
       throw cause
     }

@@ -692,12 +692,18 @@ export const sitePublishes = pgTable(
     /** The owner's preference. Free sites show the badge whatever it says. */
     badge: boolean("badge").default(true).notNull(),
     customDomain: text("custom_domain"),
+    /**
+     * A `CustomDomainStatus`. "verifying-ownership" (or null) is a claim AppxPrompt's ownership record hasn't proved:
+     * it blocks no one, and a proven owner takes the domain over from it.
+     */
     customDomainStatus: text("custom_domain_status"),
     /**
      * A custom domain replacing `customDomain`, until it's connected (D4): the old pair keeps serving while both are
      * on the project, and a publish keeps both. Connecting it moves it to `customDomain` and takes the old pair off.
      */
     pendingDomain: text("pending_domain"),
+    /** `pendingDomain`'s `CustomDomainStatus`, as `customDomainStatus` is the custom domain's. */
+    pendingDomainStatus: text("pending_domain_status"),
     startedAt: timestamp("started_at"),
     checkedAt: timestamp("checked_at"),
     publishedAt: timestamp("published_at"),
@@ -733,13 +739,14 @@ export const sitePublishes = pgTable(
   },
   (table) => [
     uniqueIndex("site_publishes_name_idx").on(table.name),
-    // One site per custom domain, whatever its case (D5).
+    // One site per proven custom domain, whatever its case (D5). Claims not proved yet are left out, so they block no
+    // one; a claim across the two columns, or of a pair's other name, is guarded by `dbSiteDomainStore.claimDomain`.
     uniqueIndex("site_publishes_custom_domain_idx")
       .on(sql`lower(custom_domain)`)
-      .where(sql`custom_domain is not null`),
+      .where(sql`custom_domain is not null and custom_domain_status <> 'verifying-ownership'`),
     uniqueIndex("site_publishes_pending_domain_idx")
       .on(sql`lower(pending_domain)`)
-      .where(sql`pending_domain is not null`),
+      .where(sql`pending_domain is not null and pending_domain_status <> 'verifying-ownership'`),
   ]
 );
 

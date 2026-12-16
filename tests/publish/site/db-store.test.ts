@@ -412,7 +412,7 @@ describe("dbSitePublishStore going live after a downgrade (P8-R1)", () => {
     await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0, dropCustomDomain: true })
     await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0 })
     const [dropped, kept] = fake.state.sets
-    expect(dropped).toMatchObject({ status: "ready", customDomain: null, customDomainStatus: null, pendingDomain: null })
+    expect(dropped).toMatchObject({ status: "ready", customDomain: null, customDomainStatus: null, pendingDomain: null, pendingDomainStatus: null })
     expect(fake.state.wheres[0]).toContain('"site_publishes"."attempt_id" = $')
     expect(kept).not.toHaveProperty("customDomain")
     expect(kept).not.toHaveProperty("customDomainStatus")
@@ -421,21 +421,57 @@ describe("dbSitePublishStore going live after a downgrade (P8-R1)", () => {
 })
 
 describe("dbSiteDomainStore", () => {
-  it("finds another project with the domain as its custom or pending one, case-insensitively", async () => {
+  it("finds another project that has proved the domain as its custom or pending one, case-insensitively", async () => {
     respond({ "select site_publishes": [{ projectId: "p2" }] })
     expect(await dbSiteDomainStore.projectUsingDomain("Physio.com", "p1")).toBe("p2")
     const where = fake.state.wheres.at(-1)!
-    expect(where).toContain('lower("site_publishes"."custom_domain")')
-    expect(where).toContain('lower("site_publishes"."pending_domain")')
+    expect(where).toContain('lower("site_publishes"."custom_domain") in ($')
+    expect(where).toContain('"site_publishes"."custom_domain_status" <> $')
+    expect(where).toContain('lower("site_publishes"."pending_domain") in ($')
+    expect(where).toContain('"site_publishes"."pending_domain_status" <> $')
     expect(where).toContain('"site_publishes"."project_id" <> $')
     expect(where).toContain('"physio.com"')
+    expect(where).toContain('"verifying-ownership"')
     respond({ "select site_publishes": [] })
     expect(await dbSiteDomainStore.projectUsingDomain("physio.com", "p1")).toBeNull()
   })
 
+  it("claims a proven domain in one transaction under the pair's lock: refuses a proven holder, else writes, then clears unproven claims", async () => {
+    const lockDomain = (apex: string) => `execute select pg_advisory_xact_lock(hashtext('site-domain:' || $1::text)) ${JSON.stringify([apex])}`
+    const next = { customDomain: "www.physio.com", customDomainStatus: "pending", pendingDomain: null, pendingDomainStatus: null }
+    const expect0 = { customDomain: null, pendingDomain: null }
+
+    respond({ "update site_publishes": [{ projectId: "p1" }] })
+    expect(await dbSiteDomainStore.claimDomain("p1", expect0, next, ["www.physio.com", "Physio.com"])).toBe("done")
+    expect(fake.state.log).toEqual(["begin", lockDomain("physio.com"), "select site_publishes", "update site_publishes", "update site_publishes", "update site_publishes", "commit"])
+    const [, clearCustom, clearPending] = fake.state.wheres.slice(-3)
+    expect(clearCustom).toContain('lower("site_publishes"."custom_domain") in ($')
+    expect(clearCustom).toContain('"site_publishes"."custom_domain_status" is null')
+    expect(clearCustom).toContain('"site_publishes"."project_id" <> $')
+    expect(clearPending).toContain('lower("site_publishes"."pending_domain") in ($')
+    expect(fake.state.sets.at(-2)).toMatchObject({ customDomain: null, customDomainStatus: null, pendingDomain: null, pendingDomainStatus: null })
+    expect(fake.state.sets.at(-1)).toMatchObject({ pendingDomain: null, pendingDomainStatus: null })
+    expect(fake.state.sets.at(-1)).not.toHaveProperty("customDomain")
+
+    fake.state.log = []
+    respond({ "select site_publishes": [{ projectId: "p2" }], "update site_publishes": [{ projectId: "p1" }] })
+    expect(await dbSiteDomainStore.claimDomain("p1", expect0, next, ["www.physio.com", "physio.com"])).toBe("in-use")
+    expect(fake.state.log).toEqual(["begin", lockDomain("physio.com"), "select site_publishes", "commit"])
+
+    fake.state.log = []
+    respond({ "update site_publishes": [] })
+    expect(await dbSiteDomainStore.claimDomain("p1", expect0, next, ["www.physio.com", "physio.com"])).toBe("stale")
+    // Nothing else is cleared when this row moved.
+    expect(fake.state.log.filter((label) => label === "update site_publishes")).toHaveLength(1)
+
+    respond({ "update site_publishes": unique() })
+    expect(await dbSiteDomainStore.claimDomain("p1", expect0, next, ["www.physio.com", "physio.com"])).toBe("in-use")
+    expect(fake.state.log.at(-1)).toBe("rollback")
+  })
+
   it("writes the domain columns only while both are what was read and the site isn't suspended", async () => {
     respond({ "update site_publishes": [{ projectId: "p1" }] })
-    const next = { customDomain: "physio.com", customDomainStatus: "verifying-ownership", pendingDomain: null }
+    const next = { customDomain: "physio.com", customDomainStatus: "verifying-ownership", pendingDomain: null, pendingDomainStatus: null }
     expect(await dbSiteDomainStore.updateDomains("p1", { customDomain: null, pendingDomain: null }, next)).toBe("done")
     expect(fake.state.sets.at(-1)).toMatchObject(next)
     const where = fake.state.wheres.at(-1)!

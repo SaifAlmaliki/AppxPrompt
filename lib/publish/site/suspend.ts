@@ -10,7 +10,7 @@ import type { SitePublish } from "@/db"
 import { customDomainNames, siteCustomDomains, unparkOrder } from "@/lib/publish/site/domains"
 import { ownsDomainFor, type OwnershipAnswer } from "@/lib/publish/site/ownership"
 import type { SitePublishDeps, SiteSites } from "@/lib/publish/site/publish"
-import { reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
+import { domainColumnsOf, reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
 import { DomainInUseError } from "@/lib/publish/site/vercel"
 
 export type SuspendDeps = Pick<SitePublishDeps, "store" | "sites" | "ownerPlan" | "now">
@@ -91,7 +91,7 @@ export async function unsuspendSite(deps: SuspendDeps, projectId: string): Promi
   const outcome = await reconcileSiteDomains(
     vercel,
     config,
-    { vercelProjectId: row.vercelProjectId, name: row.name, customDomain: row.customDomain, pendingDomain: row.pendingDomain },
+    { ...domainColumnsOf(row), vercelProjectId: row.vercelProjectId, name: row.name },
     plan,
     ownsDomainFor(sites, projectId),
   )

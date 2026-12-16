@@ -37,7 +37,7 @@ import {
 } from "@/lib/publish/site/env"
 import { normalizeSiteName, randomSuffix, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
 import { createOwnershipCheck, dnsResolveTxt, ownsDomainFor, type DomainOwnershipCheck } from "@/lib/publish/site/ownership"
-import { reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
+import { domainColumnsOf, reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
 import {
   type AttemptStage,
   checkIsDue,
@@ -683,7 +683,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
       outcome = await reconcileSiteDomains(
         sites.vercel,
         sites.config,
-        { vercelProjectId: going.vercelProjectId, name: going.name, customDomain: going.customDomain, pendingDomain: going.pendingDomain },
+        { ...domainColumnsOf(going), vercelProjectId: going.vercelProjectId, name: going.name },
         plan,
         ownsDomainFor(sites, row.projectId),
       )
