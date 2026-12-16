@@ -6,12 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { translatorFor } from "@/lib/i18n/server"
 import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
+import { BADGE_PATH } from "@/lib/publish/site/bundle"
 import type { PublishedSiteServices } from "@/lib/publish/site/env"
+import type { PlanId } from "@/lib/plans"
 import { parseStageToken, REDEPLOY_DAILY_LIMIT, STAGE_LEASE_MS, takesSnapshot, toSiteSummary } from "@/lib/publish/site/publish"
 import { PUBLISH_STALE_MS } from "@/lib/publish/site/store"
 import type { VercelSites } from "@/lib/publish/site/vercel"
 
-import { FREE_USER, SITE_PROJECT } from "./fixtures"
+import { FREE_USER, PRO_USER, SITE_PROJECT } from "./fixtures"
 import { CONFIG, ID, publisherHarness, START } from "./harness"
 
 const OLD_KEY = "sk-live-OLDVALUE1234567890abcd"
@@ -335,6 +337,122 @@ describe("falling back to a full publish", () => {
     const failed = (await c.store.get(ID))!
     expect(failed).toMatchObject({ status: "failed", liveUrl: c.live.liveUrl, envStale: true })
     expect(c.jobs.queue).toEqual([])
+  })
+})
+
+describe("the badge and the drafts (P8-R7, Ruling DRAFTS)", () => {
+  /** A site that went live on Pro without the badge, whose owner is then on Free, and whose credential then changes. */
+  async function liveWithoutBadge() {
+    let plan: PlanId = "pro"
+    let current = services(OLD_KEY)
+    const c = publisherHarness({ services: async () => current, ownerPlan: async () => plan })
+    c.seed({ badge: false })
+    await c.goLive(PRO_USER)
+    const live = (await c.store.get(ID))!
+    expect(live.liveFiles!.map((file) => file.file)).not.toContain(BADGE_PATH)
+    plan = "free"
+    current = services(NEW_KEY)
+    vi.mocked(c.deps.gate).mockClear()
+    vi.mocked(c.deps.openVm).mockClear()
+    const stored = c.deps.siteFiles
+    /** The owner edits the stored files after the live publish. */
+    const editDrafts = () => {
+      c.deps.siteFiles = async (projectId) => [...(await stored(projectId)), { path: "app/(marketing)/about/page.tsx", content: "export default function About() {\n  return <main>New</main>\n}\n" }]
+    }
+    return { ...c, live, editDrafts }
+  }
+
+  it("records a fingerprint of the stored files the publish shipped", async () => {
+    const c = await liveWithoutBadge()
+    expect(c.live.filesFingerprint).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it("publishes in full when the owner's plan shows the badge and the live files lack it", async () => {
+    const c = await liveWithoutBadge()
+    const begun = (await c.publisher.redeploy(ID))!
+    await c.settle()
+    expect(c.vercel.calls.createDeployment.filter((call) => call.meta.appxReason === "credentials")).toHaveLength(0)
+    expect(c.deps.gate).toHaveBeenCalledTimes(1)
+    const deployed = c.vercel.calls.createDeployment.at(-1)!
+    expect(deployed.meta.appxAttempt).toBe(begun.attemptId)
+    expect(deployed.files.map((file) => file.file)).toContain(BADGE_PATH)
+    expect(c.vercel.calls.upsertEnv.at(-1)!.vars.find((v) => v.key === "OPENAI_API_KEY")?.value).toBe(NEW_KEY)
+  })
+
+  it("doesn't publish drafts: when the stored files changed, it marks the env stale and ends, with nothing published", async () => {
+    const c = await liveWithoutBadge()
+    c.editDrafts()
+    const deployments = c.vercel.calls.createDeployment.length
+    const begun = (await c.publisher.redeploy(ID))!
+    await c.settle()
+    expect(c.deps.gate).not.toHaveBeenCalled()
+    expect(c.deps.openVm).not.toHaveBeenCalled()
+    expect(c.vercel.calls.createDeployment).toHaveLength(deployments)
+    const ended = (await c.store.get(ID))!
+    expect(ended).toMatchObject({ status: "failed", attemptId: begun.attemptId, liveUrl: c.live.liveUrl, envStale: true })
+    expect(ended.liveFiles).toEqual(c.live.liveFiles)
+    expect(failureText(ended.error, t)).toBe(text("sitePublishRedeployFailed"))
+    // No redeploy follows: the owner's next publish carries the env.
+    expect(c.jobs.queue).toEqual([])
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain(NEW_KEY)
+  })
+
+  it("doesn't publish drafts for the other fallbacks either: no record of the live files, or Vercel lost them", async () => {
+    for (const lose of [
+      (c: Awaited<ReturnType<typeof liveSite>>) => c.store.rows.set(ID, { ...c.store.rows.get(ID)!, liveFiles: null }),
+      (c: Awaited<ReturnType<typeof liveSite>>) => c.vercel.uploads.clear(),
+    ]) {
+      const c = await liveSite()
+      lose(c)
+      const stored = c.deps.siteFiles
+      c.deps.siteFiles = async (projectId) => [...(await stored(projectId)), { path: "app/(marketing)/about/page.tsx", content: "export default function About() {\n  return <main>New</main>\n}\n" }]
+      const deployments = c.vercel.calls.createDeployment.length
+      await c.publisher.redeploy(ID)
+      await c.settle()
+      expect(c.deps.gate).not.toHaveBeenCalled()
+      expect(c.vercel.calls.createDeployment).toHaveLength(deployments)
+      expect((await c.store.get(ID))!).toMatchObject({ status: "failed", liveUrl: c.live.liveUrl, envStale: true })
+      expect(c.jobs.queue).toEqual([])
+    }
+  })
+
+  it("counts the stored files as changed when no fingerprint was recorded", async () => {
+    const c = await liveSite()
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, liveFiles: null, filesFingerprint: null })
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.deps.gate).not.toHaveBeenCalled()
+    expect((await c.store.get(ID))!).toMatchObject({ status: "failed", envStale: true })
+  })
+
+  it("forgets the fingerprint when a publish fails or is stopped, since the live files aren't the ones it took", async () => {
+    const c = await liveSite()
+    vi.mocked(c.deps.gate).mockResolvedValue({ ok: false, step: "build", output: "Type error" } as never)
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    expect((await c.store.get(ID))!).toMatchObject({ status: "failed", filesFingerprint: null })
+
+    const stopped = await liveSite()
+    await stopped.publisher.start(SITE_PROJECT, FREE_USER)
+    await stopped.settle()
+    expect((await stopped.store.get(ID))!.filesFingerprint).toMatch(/^[0-9a-f]{64}$/)
+    await stopped.store.stopAttempt(ID)
+    expect((await stopped.store.get(ID))!.filesFingerprint).toBeNull()
+  })
+
+  it("redeploys the live files as before on Pro, or when they carry the badge", async () => {
+    const c = await liveWithoutBadge()
+    c.deps.ownerPlan = async () => "pro"
+    await c.publisher.redeploy(ID)
+    await c.settle()
+    expect(c.vercel.calls.createDeployment.filter((call) => call.meta.appxReason === "credentials")).toHaveLength(1)
+    expect(c.deps.gate).not.toHaveBeenCalled()
+
+    const free = await liveSite()
+    await free.publisher.redeploy(ID)
+    await free.settle()
+    expect(free.redeploys()).toHaveLength(1)
+    expect(free.deps.gate).not.toHaveBeenCalled()
   })
 })
 

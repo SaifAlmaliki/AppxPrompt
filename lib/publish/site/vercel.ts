@@ -1,12 +1,12 @@
 // The Vercel REST client for the sites team: one Vercel project per published website. It only ever uses the
 // token and team from SitesConfig. That team may be AppxPrompt's own, so before any request it refuses
 // AppxPrompt's own projects (`protectedProjects`), any project name that isn't a site's, AppxPrompt's own
-// address on the domain calls, and any reserved domain (`reservedDomainProblem`) on an add.
+// address on the domain calls, and any reserved domain (`reservedDomainProblem`) on every domain call but a remove.
 
 import { createHash } from "node:crypto"
 
 import type { SitesConfig } from "@/lib/publish/site/config"
-import { reservedDomainProblem, reservedDomainRoots } from "@/lib/publish/site/domains"
+import { apexOf, reservedDomainProblem, reservedDomainRoots, type VercelDomainConfig, type VercelProjectDomain } from "@/lib/publish/site/domains"
 import { RESERVED_SITE_NAMES } from "@/lib/publish/site/names"
 
 const BASE_URL = "https://api.vercel.com"
@@ -30,6 +30,21 @@ export class VercelError extends Error {
     this.code = code
   }
 }
+
+/**
+ * A domain another Vercel project has, or one this team may not use: an add answered 409 with the domain not on this
+ * project, or 403, or a verify answered `existing_project_domain` or `invalid_project`. The message names the route
+ * only, never the domain or the project.
+ */
+export class DomainInUseError extends VercelError {
+  constructor(method: string, route: string, status: number, code: string | null) {
+    super(method, route, status, code, "the domain is in use elsewhere")
+    this.name = "DomainInUseError"
+  }
+}
+
+/** What a domain redirects to, as a project domain's `redirect` and `redirectStatusCode`. */
+export type DomainRedirect = { to: string; statusCode: 308 }
 
 /**
  * Vercel refused a deployment because the team doesn't have some of the files it names by sha (`missing_files`).
@@ -86,7 +101,20 @@ export interface VercelSites {
   findDeploymentByMeta(projectId: string, key: string, value: string): Promise<string | null>
   buildLogTail(id: string, lines?: number): Promise<string>
   listDomains(projectId: string): Promise<string[]>
-  addDomain(projectId: string, domain: string): Promise<void>
+  /**
+   * Adds `domain` to the project, redirecting to `redirect.to` when given. One already on the project counts as
+   * added. Throws DomainInUseError when another project has it, or the team may not use it.
+   */
+  addDomain(projectId: string, domain: string, redirect?: DomainRedirect): Promise<VercelProjectDomain>
+  /** The domain as the project has it, or null when it isn't on the project. */
+  getProjectDomain(projectId: string, domain: string): Promise<VercelProjectDomain | null>
+  /**
+   * Asks Vercel to check the domain's verification challenge, and answers the domain as it is after: still unverified
+   * when the challenge isn't met yet. Throws DomainInUseError when another project has it.
+   */
+  verifyProjectDomain(projectId: string, domain: string): Promise<VercelProjectDomain>
+  /** How the domain's DNS points, as the project would be given it. */
+  getDomainConfig(domain: string, projectId: string): Promise<VercelDomainConfig>
   removeDomain(projectId: string, domain: string): Promise<void>
   deleteProject(idOrName: string): Promise<void>
 }
@@ -139,6 +167,40 @@ function unexpected(method: string, path: string, status: number, what: string):
   return new VercelError(method, path, status, "unexpected_response", what)
 }
 
+/** A verify's 400 codes that mean the domain is another project's, not that its challenge isn't met yet. */
+const VERIFY_IN_USE = new Set(["existing_project_domain", "invalid_project"])
+
+/** What a domain call sent, to keep out of its errors: longest first, so no part of one is left. */
+const sentValues = (...values: (string | undefined)[]) =>
+  [...new Set(values.filter((value): value is string => !!value))].sort((a, b) => b.length - a.length)
+
+/** A project domain from Vercel's answer. What it leaves out comes from the name asked for, or is unverified. */
+function projectDomainOf(data: unknown, asked: string): VercelProjectDomain {
+  const body = isRecord(data) ? data : {}
+  const name = typeof body.name === "string" && body.name ? body.name : asked
+  const apexName = typeof body.apexName === "string" && body.apexName ? body.apexName : apexOf(name)
+  const verification = (Array.isArray(body.verification) ? body.verification : []).flatMap((entry) =>
+    isRecord(entry) && typeof entry.type === "string" && typeof entry.domain === "string" && typeof entry.value === "string"
+      ? [{ type: entry.type, domain: entry.domain, value: entry.value, reason: typeof entry.reason === "string" ? entry.reason : "" }]
+      : [],
+  )
+  const redirect = typeof body.redirect === "string" && body.redirect ? body.redirect : null
+  return { name, apexName, verified: body.verified === true, redirect, verification }
+}
+
+/** A domain's configuration from Vercel's answer. Misconfigured unless it says otherwise. */
+function domainConfigOf(data: unknown): VercelDomainConfig {
+  const body = isRecord(data) ? data : {}
+  const ranked = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord).filter((entry) => typeof entry.rank === "number") : [])
+  return {
+    misconfigured: body.misconfigured !== false,
+    recommendedIPv4: ranked(body.recommendedIPv4).flatMap((entry) =>
+      Array.isArray(entry.value) ? [{ rank: entry.rank as number, value: entry.value.filter((ip): ip is string => typeof ip === "string") }] : [],
+    ),
+    recommendedCNAME: ranked(body.recommendedCNAME).flatMap((entry) => (typeof entry.value === "string" ? [{ rank: entry.rank as number, value: entry.value }] : [])),
+  }
+}
+
 /** `env` supplies the reserved domains (`reservedDomainRoots`), read on each add. */
 export function createVercelSites(
   config: SitesConfig,
@@ -168,16 +230,16 @@ export function createVercelSites(
   }
 
   /**
-   * Refuses AppxPrompt's own address. When `adding`, also refuses every reserved domain (`reservedDomainProblem`),
-   * except a site's own address that isn't itself one of the reserved names. Removing is left to the first check,
-   * so a domain that became reserved later can still be taken off.
+   * Refuses AppxPrompt's own address. When `strict`, on every domain call but a remove, also refuses every reserved
+   * domain (`reservedDomainProblem`), except a site's own address that isn't itself one of the reserved names.
+   * Removing is left to the first check, so a domain that became reserved later can still be taken off.
    */
-  function guardDomain(method: string, route: string, domain: string, adding = false) {
+  function guardDomain(method: string, route: string, domain: string, strict = false) {
     const name = domain.trim().toLowerCase().replace(/\.$/, "")
     if (ownAddresses.has(name)) {
       throw new VercelError(method, route, 0, "protected_domain", "refused before sending: it's AppxPrompt's own address")
     }
-    if (!adding || !reservedDomainProblem(name, config.domain, env)) return
+    if (!strict || !reservedDomainProblem(name, config.domain, env)) return
     if (isSiteHost(name) && !reservedDomainRoots(config.domain, env).includes(name)) return
     throw new VercelError(method, route, 0, "protected_domain", "refused before sending: it's a reserved domain")
   }
@@ -211,10 +273,13 @@ export function createVercelSites(
     return { status: response.status, ok: response.ok, data }
   }
 
-  /** Sends and throws a VercelError unless the answer is 2xx or one of `allow`. */
-  async function call(method: string, path: string, request: Request = {}, allow: number[] = []): Promise<Reply> {
+  /**
+   * Sends and throws a VercelError unless the answer is 2xx or one of `allow`. The error names `route`, which is the
+   * path unless the path holds a value that mustn't reach an error.
+   */
+  async function call(method: string, path: string, request: Request = {}, allow: number[] = [], route = path): Promise<Reply> {
     const reply = await send(method, path, request)
-    if (!reply.ok && !allow.includes(reply.status)) throw vercelError(method, path, reply, request.redact)
+    if (!reply.ok && !allow.includes(reply.status)) throw vercelError(method, route, reply, request.redact)
     return reply
   }
 
@@ -243,6 +308,15 @@ export function createVercelSites(
     const reply = await call("GET", path, { query: { limit: String(DOMAINS_LIMIT) } })
     const domains = isRecord(reply.data) && Array.isArray(reply.data.domains) ? reply.data.domains : []
     return domains.flatMap((domain) => (isRecord(domain) && typeof domain.name === "string" ? [domain.name] : []))
+  }
+
+  async function getProjectDomain(projectId: string, domain: string): Promise<VercelProjectDomain | null> {
+    const route = "/v9/projects/:project/domains/:domain"
+    guardProject("GET", route, projectId)
+    guardDomain("GET", route, domain, true)
+    const path = `/v9/projects/${segment(projectId)}/domains/${segment(domain)}`
+    const reply = await call("GET", path, { redact: sentValues(domain, projectId) }, [404], route)
+    return reply.status === 404 ? null : projectDomainOf(reply.data, domain)
   }
 
   return {
@@ -384,21 +458,62 @@ export function createVercelSites(
 
     listDomains,
 
-    async addDomain(projectId, domain) {
-      guardProject("POST", "/v10/projects/:project/domains", projectId)
-      guardDomain("POST", "/v10/projects/:project/domains", domain, true)
+    async addDomain(projectId, domain, redirect) {
+      const route = "/v10/projects/:project/domains"
+      guardProject("POST", route, projectId)
+      guardDomain("POST", route, domain, true)
+      if (redirect) guardDomain("POST", route, redirect.to, true)
       const path = `/v10/projects/${segment(projectId)}/domains`
-      const reply = await call("POST", path, { json: { name: domain } }, [400, 409])
-      if (reply.ok) return
-      const mine = await listDomains(projectId)
-      if (mine.some((name) => name.toLowerCase() === domain.toLowerCase())) return
-      throw vercelError("POST", path, reply)
+      const json = redirect ? { name: domain, redirect: redirect.to, redirectStatusCode: redirect.statusCode } : { name: domain }
+      const redact = sentValues(domain, redirect?.to, projectId)
+      const reply = await call("POST", path, { json, redact }, [400, 403, 409], route)
+      if (reply.ok) return projectDomainOf(reply.data, domain)
+      const refused = vercelError("POST", route, reply, redact)
+      if (reply.status === 403) throw new DomainInUseError("POST", route, reply.status, refused.code)
+      // A 409 or 400 may be Vercel saying the project has the domain already: it's added then.
+      const mine = await getProjectDomain(projectId, domain)
+      if (mine) return mine
+      if (reply.status === 409) throw new DomainInUseError("POST", route, reply.status, refused.code)
+      throw refused
+    },
+
+    getProjectDomain,
+
+    async verifyProjectDomain(projectId, domain) {
+      const route = "/v9/projects/:project/domains/:domain/verify"
+      guardProject("POST", route, projectId)
+      guardDomain("POST", route, domain, true)
+      const path = `/v9/projects/${segment(projectId)}/domains/${segment(domain)}/verify`
+      const redact = sentValues(domain, projectId)
+      const reply = await call("POST", path, { redact }, [400], route)
+      if (reply.ok) {
+        const answered = projectDomainOf(reply.data, domain)
+        // A verify's answer has no challenge list, which an unverified domain still needs.
+        return answered.verified ? answered : ((await getProjectDomain(projectId, domain)) ?? answered)
+      }
+      const refused = vercelError("POST", route, reply, redact)
+      if (refused.code && VERIFY_IN_USE.has(refused.code)) throw new DomainInUseError("POST", route, reply.status, refused.code)
+      // Any other 400 is a challenge that isn't met yet: the domain stays pending.
+      const current = await getProjectDomain(projectId, domain)
+      if (!current) throw refused
+      return current
+    },
+
+    async getDomainConfig(domain, projectId) {
+      const route = "/v6/domains/:domain/config"
+      guardProject("GET", route, projectId)
+      guardDomain("GET", route, domain, true)
+      const path = `/v6/domains/${segment(domain)}/config`
+      const reply = await call("GET", path, { query: { projectIdOrName: projectId }, redact: sentValues(domain, projectId) }, [], route)
+      return domainConfigOf(reply.data)
     },
 
     async removeDomain(projectId, domain) {
-      guardProject("DELETE", "/v9/projects/:project/domains/:domain", projectId)
-      guardDomain("DELETE", "/v9/projects/:project/domains/:domain", domain)
-      await call("DELETE", `/v9/projects/${segment(projectId)}/domains/${segment(domain)}`, {}, [404])
+      const route = "/v9/projects/:project/domains/:domain"
+      guardProject("DELETE", route, projectId)
+      guardDomain("DELETE", route, domain)
+      const path = `/v9/projects/${segment(projectId)}/domains/${segment(domain)}`
+      await call("DELETE", path, { redact: sentValues(domain, projectId) }, [404], route)
     },
 
     async deleteProject(idOrName) {

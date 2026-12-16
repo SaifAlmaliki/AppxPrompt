@@ -383,3 +383,38 @@ describe("dbSitePublishStore env_fingerprint", () => {
     expect(fake.state.values.at(-1)).toMatchObject({ envFingerprint: null })
   })
 })
+
+describe("dbSitePublishStore files_fingerprint (Ruling DRAFTS)", () => {
+  it("records the stored files the running attempt shipped, only while it holds its claimed stage", async () => {
+    expect(await dbSitePublishStore.recordFilesFingerprint("p1", "att-1", "e".repeat(64), { gateStep: "upload:0:0@1" })).toBeNull()
+    expect(fake.state.sets[0]).toMatchObject({ filesFingerprint: "e".repeat(64) })
+    expect(Object.keys(fake.state.sets[0]).sort()).toEqual(["filesFingerprint", "updatedAt"])
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."attempt_id" = $')
+    expect(fake.state.wheres[0]).toContain('"upload:0:0@1"')
+  })
+
+  it("forgets it when a publish fails, is stopped or the site is suspended, and keeps it when one goes live", async () => {
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0 })
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "failed", error: "e", errorOutput: null })
+    await dbSitePublishStore.stopAttempt("p1")
+    const [ready, failed, stopped] = fake.state.sets
+    expect(ready).not.toHaveProperty("filesFingerprint")
+    expect(failed).toMatchObject({ filesFingerprint: null })
+    expect(stopped).toMatchObject({ filesFingerprint: null })
+    fake.state.respond = (label) => (label === "insert site_publishes" ? [{ projectId: "p1" }] : [])
+    await dbSitePublishStore.suspend("p1", { by: 1, reason: null, at: T0 })
+    expect(fake.state.values.at(-1)).toMatchObject({ filesFingerprint: null })
+  })
+})
+
+describe("dbSitePublishStore going live after a downgrade (P8-R1)", () => {
+  it("clears the custom domain and its status in the same guarded write, only when asked", async () => {
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0, dropCustomDomain: true })
+    await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0 })
+    const [dropped, kept] = fake.state.sets
+    expect(dropped).toMatchObject({ status: "ready", customDomain: null, customDomainStatus: null })
+    expect(fake.state.wheres[0]).toContain('"site_publishes"."attempt_id" = $')
+    expect(kept).not.toHaveProperty("customDomain")
+    expect(kept).not.toHaveProperty("customDomainStatus")
+  })
+})

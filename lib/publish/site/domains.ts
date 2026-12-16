@@ -130,6 +130,21 @@ export function companionFor(domain: string, apexName: string): { name: string; 
   return null
 }
 
+/**
+ * A saved custom domain and its companion, worked out here with `apexOf`: the domain the owner chose is the
+ * primary, and its www or apex twin redirects to it. A subdomain other than www has none.
+ */
+export function customDomainPair(domain: string): { primary: string; companion: { name: string; redirectTo: string } | null } {
+  const primary = domain.trim().toLowerCase().replace(/\.$/, "")
+  return { primary, companion: companionFor(primary, apexOf(primary)) }
+}
+
+/** The custom domain and its companion's name, the ones a site holds on Vercel. */
+export function customDomainNames(domain: string): string[] {
+  const { primary, companion } = customDomainPair(domain)
+  return companion ? [primary, companion.name] : [primary]
+}
+
 /** `host` as DNS providers ask for it: "@" for the apex, otherwise the part before the apex. */
 export function relativeDnsName(host: string, apexName: string): string {
   if (host === apexName) return "@"

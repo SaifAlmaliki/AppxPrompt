@@ -14,7 +14,8 @@ import {
   stageIs,
   type SitePublishStore,
 } from "@/lib/publish/site/store"
-import { VercelMissingFilesError, type DeploymentState, type SiteDeploymentFile, type SiteEnvVar, type VercelSites } from "@/lib/publish/site/vercel"
+import { apexOf, type VercelProjectDomain } from "@/lib/publish/site/domains"
+import { VercelError, VercelMissingFilesError, type DeploymentState, type SiteDeploymentFile, type SiteEnvVar, type VercelSites } from "@/lib/publish/site/vercel"
 
 type VercelMethod = keyof VercelSites
 
@@ -39,7 +40,11 @@ export function fakeVercel() {
     findDeploymentByMeta: [] as [string, string, string][],
     buildLogTail: [] as string[],
     listDomains: [] as string[],
-    addDomain: [] as [string, string][],
+    /** `[projectId, domain]`, and the redirect's target third when it has one. */
+    addDomain: [] as ([string, string] | [string, string, string])[],
+    getProjectDomain: [] as [string, string][],
+    verifyProjectDomain: [] as [string, string][],
+    getDomainConfig: [] as [string, string][],
     removeDomain: [] as [string, string][],
     deleteProject: [] as string[],
   }
@@ -47,6 +52,10 @@ export function fakeVercel() {
   const projects = new Map<string, string>()
   /** Each project's domains, by project id. */
   const domains = new Map<string, string[]>()
+  /** Where a domain redirects, by `${projectId} ${domain}`. */
+  const redirects = new Map<string, string>()
+  /** Domains Vercel has verified for their project. Everything else is unverified, and misconfigured. */
+  const verified = new Set<string>()
   const deployments = new Map<string, FakeDeployment>()
   /** The team's files, by sha: what a deployment may name without sending it again. */
   const uploads = new Map<string, Buffer>()
@@ -62,6 +71,19 @@ export function fakeVercel() {
   const maybeFail = (method: VercelMethod) => {
     const queued = failures.get(method)
     if (queued && queued.length > 0) throw queued.shift()
+  }
+
+  const projectDomain = (projectId: string, domain: string): VercelProjectDomain | null => {
+    if (!(domains.get(projectId) ?? []).includes(domain)) return null
+    const apexName = apexOf(domain)
+    const isVerified = verified.has(domain)
+    return {
+      name: domain,
+      apexName,
+      verified: isVerified,
+      redirect: redirects.get(`${projectId} ${domain}`) ?? null,
+      verification: isVerified ? [] : [{ type: "TXT", domain: `_vercel.${apexName}`, value: `vc-domain-verify=${domain},fake`, reason: "pending_domain_verification" }],
+    }
   }
 
   const vercel: VercelSites = {
@@ -143,16 +165,36 @@ export function fakeVercel() {
       maybeFail("listDomains")
       return [...(domains.get(projectId) ?? [])]
     },
-    async addDomain(projectId, domain) {
-      calls.addDomain.push([projectId, domain])
+    async addDomain(projectId, domain, redirect) {
+      calls.addDomain.push(redirect ? [projectId, domain, redirect.to] : [projectId, domain])
       maybeFail("addDomain")
       const list = domains.get(projectId) ?? []
       if (!list.includes(domain)) domains.set(projectId, [...list, domain])
+      if (redirect) redirects.set(`${projectId} ${domain}`, redirect.to)
+      return projectDomain(projectId, domain)!
+    },
+    async getProjectDomain(projectId, domain) {
+      calls.getProjectDomain.push([projectId, domain])
+      maybeFail("getProjectDomain")
+      return projectDomain(projectId, domain)
+    },
+    async verifyProjectDomain(projectId, domain) {
+      calls.verifyProjectDomain.push([projectId, domain])
+      maybeFail("verifyProjectDomain")
+      const found = projectDomain(projectId, domain)
+      if (!found) throw new VercelError("POST", "/v9/projects/:project/domains/:domain/verify", 400, "domain_does_not_exist", null)
+      return found
+    },
+    async getDomainConfig(domain, projectId) {
+      calls.getDomainConfig.push([domain, projectId])
+      maybeFail("getDomainConfig")
+      return { misconfigured: !verified.has(domain), recommendedIPv4: [{ rank: 1, value: ["76.76.21.21"] }], recommendedCNAME: [{ rank: 1, value: "cname.vercel-dns.com." }] }
     },
     async removeDomain(projectId, domain) {
       calls.removeDomain.push([projectId, domain])
       maybeFail("removeDomain")
       domains.set(projectId, (domains.get(projectId) ?? []).filter((name) => name !== domain))
+      redirects.delete(`${projectId} ${domain}`)
     },
     async deleteProject(idOrName) {
       calls.deleteProject.push(idOrName)
@@ -166,6 +208,11 @@ export function fakeVercel() {
     calls,
     projects,
     domains,
+    redirects,
+    /** Vercel verifies `domain` for whichever project has it, and finds it pointed. */
+    verify(domain: string) {
+      verified.add(domain)
+    },
     deployments,
     uploads,
     envs,
@@ -266,6 +313,7 @@ export function blankSitePublish(projectId: string, now = new Date()): SitePubli
     uploadFiles: null,
     envStale: false,
     envFingerprint: null,
+    filesFingerprint: null,
     redeployDay: null,
     redeployCount: 0,
     createdAt: now,
@@ -345,6 +393,11 @@ export function memorySitePublishStore(): SitePublishStore & {
       if (!row || !stageIs(row, expect)) return null
       return upsert(projectId, { envFingerprint: fingerprint })
     },
+    async recordFilesFingerprint(projectId, attemptId, fingerprint, expect) {
+      const row = attempt(projectId, attemptId)
+      if (!row || !stageIs(row, expect)) return null
+      return upsert(projectId, { filesFingerprint: fingerprint })
+    },
     async clearEnvStale(projectId, attemptId, expect) {
       const row = attempt(projectId, attemptId)
       if (!row || !stageIs(row, expect)) return null
@@ -377,7 +430,15 @@ export function memorySitePublishStore(): SitePublishStore & {
     async stopAttempt(projectId) {
       const row = rows.get(projectId)
       if (row?.status !== "deploying") return
-      upsert(projectId, { status: row.liveUrl ? "ready" : "idle", attemptId: null, step: null, gateStep: null, deploymentId: null, envFingerprint: null })
+      upsert(projectId, {
+        status: row.liveUrl ? "ready" : "idle",
+        attemptId: null,
+        step: null,
+        gateStep: null,
+        deploymentId: null,
+        envFingerprint: null,
+        filesFingerprint: null,
+      })
     },
     async claimName(projectId, name, userId, at) {
       const current = rows.get(projectId)?.name ?? null
@@ -412,6 +473,7 @@ export function memorySitePublishStore(): SitePublishStore & {
         suspendedBy: by,
         suspendedReason: reason,
         envFingerprint: null,
+        filesFingerprint: null,
       })
     },
     async unsuspend(projectId) {

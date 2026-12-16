@@ -17,8 +17,9 @@ import { jobTimeoutSeconds, startJobRun } from "@/lib/jobs"
 import { isWebPlatform } from "@/lib/projects"
 import { PublishBlockedError } from "@/lib/publish/builds"
 import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
-import { isPublishedPath, PublishBundleError, publishedBinaryFiles, publishFiles } from "@/lib/publish/site/bundle"
+import { BADGE_PATH, isPublishedPath, PublishBundleError, publishedBinaryFiles, publishFiles, siteFilesFingerprint } from "@/lib/publish/site/bundle"
 import { siteHost, siteProjectName, sitePublishOpen, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
+import { customDomainNames } from "@/lib/publish/site/domains"
 import {
   EnvFileError,
   envRequirements,
@@ -431,6 +432,8 @@ export function createSitePublisher(deps: SitePublishDeps) {
     // By name, which the env calls take only when it's a site's: a variable the site no longer has goes.
     await syncSiteEnv(vercel, name, vars)
     if (!(await deps.store.recordEnvFingerprint(projectId, attemptId, siteEnvFingerprint(vars), { gateStep: run.claimed }))) return null
+    // What a redeploy that would publish in full compares the stored files with (`draftsChanged`).
+    if (!(await deps.store.recordFilesFingerprint(projectId, attemptId, siteFilesFingerprint(files), { gateStep: run.claimed }))) return null
 
     // A delivery that died after creating the deployment left it behind: it's adopted, never made twice.
     let deploymentId = await vercel.findDeploymentByMeta(vercelProjectId, "appxAttempt", attemptId)
@@ -488,7 +491,8 @@ export function createSitePublisher(deps: SitePublishDeps) {
    * A redeploy with new credentials: the env synced as the upload syncs it, then a production deployment of the live
    * files again, by their sha references (`live_files`), with no check, since they're the files that went live.
    * They're saved as the attempt's `upload_files` first, so going live keeps them live. When there's no record of
-   * them, or Vercel no longer has them, the attempt goes on as a full publish instead (`publishInstead`).
+   * them, they lack the badge the owner's plan shows (P8-R7), or Vercel no longer has them, the attempt goes on as a
+   * full publish instead (`publishInstead`).
    */
   async function redeployStage(run: Run): Promise<Next> {
     const { projectId, attemptId } = run
@@ -499,6 +503,10 @@ export function createSitePublisher(deps: SitePublishDeps) {
     // its claim and a Vercel call can't leave one behind. A live site always has it saved.
     const vercelProjectId = run.row.vercelProjectId
     if (!vercelProjectId) return publishInstead(run, "it has no Vercel project saved")
+    const ownerPlan = (await deps.ownerPlan(projectId)) ?? "free"
+    if (!PLANS[ownerPlan].removeBadge && !files.some((file) => file.file === BADGE_PATH)) {
+      return publishInstead(run, "its live files lack the badge its owner's plan shows")
+    }
     // The live files' lib/env.ts required nothing the publisher doesn't send when they went live.
     const vars = await deployEnv(run, [])
     if (!vars) return null
@@ -526,13 +534,25 @@ export function createSitePublisher(deps: SitePublishDeps) {
   }
 
   /**
+   * Whether the stored files differ from the ones the live site was published from (`files_fingerprint`). True when
+   * that can't be told: no fingerprint, since the publish that recorded it failed or stopped, or none ever did.
+   */
+  async function draftsChanged(run: Run): Promise<boolean> {
+    if (!run.row.filesFingerprint) return true
+    return siteFilesFingerprint(await deps.siteFiles(run.projectId)) !== run.row.filesFingerprint
+  }
+
+  /**
    * The redeploy goes on, in the same attempt, as a full publish from the check: the stored files, built again. Not
-   * while the agent is building, whose half-done files would go live: the redeploy fails, the change is kept
+   * while the agent is building, whose half-done files would go live, and not when the owner changed the stored files
+   * since the live publish, which would publish their drafts (Ruling DRAFTS): the redeploy fails, the change is kept
    * (`env_stale`), and the owner's next publish carries it.
    */
   async function publishInstead(run: Run, why: string): Promise<Next> {
-    if (await deps.agentBusy(run.projectId)) {
-      console.error(`The website of project ${run.projectId} wasn't redeployed with its new credentials: ${why}, and the agent is working on it.`)
+    const busy = await deps.agentBusy(run.projectId)
+    if (busy || (await draftsChanged(run))) {
+      const because = busy ? "the agent is working on it" : "its stored files changed since it went live"
+      console.error(`The website of project ${run.projectId} wasn't redeployed with its new credentials: ${why}, and ${because}.`)
       await deps.store.markEnvStale(run.projectId, { whileDeploying: false })
       return stopAfter(fail(run.projectId, run.attemptId, "sitePublishRedeployFailed", { expect: { gateStep: run.claimed }, followUp: false }))
     }
@@ -667,10 +687,10 @@ export function createSitePublisher(deps: SitePublishDeps) {
       if (failures + 1 >= MAX_LIVE_FAILURES) return (await fail(row.projectId, attemptId, "sitePublishNeverReached")) ?? deps.store.get(row.projectId)
       return (await deps.store.updateAttempt(row.projectId, attemptId, { gateStep: queued("live", now, failures + 1) })) ?? deps.store.get(row.projectId)
     }
-    const finished =
-      outcome === "in-use"
-        ? await fail(row.projectId, attemptId, "siteNameStillInUse")
-        : await finish(row.projectId, attemptId, { status: "ready", liveUrl: siteUrl(going.name, sites.config), publishedAt: new Date(now) })
+    // On a plan with no custom domain, reconciling has just taken it and its companion off: the row forgets it in the
+    // same guarded write that makes the site live (P8-R1).
+    const live = { status: "ready" as const, liveUrl: siteUrl(going.name, sites.config), publishedAt: new Date(now), dropCustomDomain: !PLANS[plan].customDomain }
+    const finished = outcome === "in-use" ? await fail(row.projectId, attemptId, "siteNameStillInUse") : await finish(row.projectId, attemptId, live)
     if (finished) return finished
     const current = await deps.store.get(row.projectId)
     // Suspended while the domains were moving: they come off again, as suspending took them off.
@@ -936,8 +956,9 @@ export function createSitePublisher(deps: SitePublishDeps) {
 
   /**
    * Takes the site offline: stops a running publish, so its next guarded write fails and it can't make the project
-   * again, then frees a suspended site's custom domain from the holding project and deletes its Vercel project, by
-   * name so a project whose id was never saved goes too. Deleting the row is the caller's (`releaseAndForget`).
+   * again, then frees a suspended site's custom domain and its companion from the holding project and deletes its
+   * Vercel project, by name so a project whose id was never saved goes too. Deleting the row is the caller's
+   * (`releaseAndForget`).
    */
   async function teardown(projectId: string): Promise<void> {
     const row = await deps.store.get(projectId)
@@ -947,7 +968,9 @@ export function createSitePublisher(deps: SitePublishDeps) {
       throw new Error("The sites team isn't configured, so the website's Vercel project can't be deleted.")
     }
     await deps.store.stopAttempt(projectId)
-    if (row?.status === "suspended" && row.customDomain) await sites.vercel.removeDomain(sites.config.holdingProject, row.customDomain)
+    if (row?.status === "suspended" && row.customDomain) {
+      for (const domain of customDomainNames(row.customDomain)) await sites.vercel.removeDomain(sites.config.holdingProject, domain)
+    }
     await sites.vercel.deleteProject(siteProjectName(projectId))
   }
 

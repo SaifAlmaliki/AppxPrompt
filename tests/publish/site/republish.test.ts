@@ -50,6 +50,36 @@ describe("startSystemPublish", () => {
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST])
   })
 
+  it("after a Pro → Free downgrade, going live removes the domain and its www, then forgets the domain (P8-R1)", async () => {
+    const c = publisherHarness({ ownerPlan: async () => "free" })
+    livePro(c, { customDomainStatus: "connected" })
+    c.vercel.domains.set("prj_1", [HOST, "physio.com", "www.physio.com"])
+    await c.publisher.startSystemPublish(ID)
+    await c.settle()
+    // Not before going live: the deployment that drops them must be READY first.
+    expect((await c.store.get(ID))!).toMatchObject({ customDomain: "physio.com", customDomainStatus: "connected" })
+    c.vercel.state((await c.store.get(ID))!.deploymentId!, "ready")
+    c.clock.advance(15_000)
+    const live = (await c.publisher.refresh(ID))!
+    expect(live).toMatchObject({ status: "ready", liveUrl: `https://${HOST}`, customDomain: null, customDomainStatus: null })
+    expect(c.vercel.domains.get("prj_1")).toEqual([HOST])
+    expect(c.vercel.calls.removeDomain).toEqual([
+      ["prj_1", "physio.com"],
+      ["prj_1", "www.physio.com"],
+    ])
+  })
+
+  it("on Pro, going live keeps the domain, its www and its status", async () => {
+    const c = publisherHarness({ ownerPlan: async () => "pro" })
+    livePro(c, { customDomainStatus: "connected" })
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    c.vercel.state((await c.store.get(ID))!.deploymentId!, "ready")
+    c.clock.advance(15_000)
+    expect(await c.publisher.refresh(ID)).toMatchObject({ status: "ready", customDomain: "physio.com", customDomainStatus: "connected" })
+    expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com", "www.physio.com"])
+  })
+
   it("republishes a live site whose last update failed", async () => {
     const c = publisherHarness({ ownerPlan: async () => "free" })
     livePro(c, { status: "failed" })

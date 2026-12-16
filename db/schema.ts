@@ -711,6 +711,12 @@ export const sitePublishes = pgTable(
      * change redeploys.
      */
     envFingerprint: text("env_fingerprint"),
+    /**
+     * `siteFilesFingerprint` of the stored files the last full publish shipped, so a redeploy that would have to
+     * publish in full can tell whether the owner changed them since (Ruling DRAFTS). Cleared when that publish fails,
+     * is stopped or the site is suspended: unknown, which counts as changed.
+     */
+    filesFingerprint: text("files_fingerprint"),
     /** The UTC day (YYYY-MM-DD) `redeployCount` counts. */
     redeployDay: date("redeploy_day"),
     redeployCount: integer("redeploy_count").default(0).notNull(),
@@ -720,7 +726,13 @@ export const sitePublishes = pgTable(
       .notNull()
       .$onUpdate(() => new Date()),
   },
-  (table) => [uniqueIndex("site_publishes_name_idx").on(table.name)]
+  (table) => [
+    uniqueIndex("site_publishes_name_idx").on(table.name),
+    // One site per custom domain, whatever its case (D5).
+    uniqueIndex("site_publishes_custom_domain_idx")
+      .on(sql`lower(custom_domain)`)
+      .where(sql`custom_domain is not null`),
+  ]
 );
 
 /**

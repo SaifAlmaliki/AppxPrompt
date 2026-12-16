@@ -32,7 +32,8 @@ const ATTEMPT_FIELDS = ["step", "gateStep", "deploymentId", "vercelProjectId"] a
 export type SitePublishAttemptPatch = Partial<Pick<SitePublish, (typeof ATTEMPT_FIELDS)[number]>>
 
 export type SitePublishOutcome =
-  | { status: "ready"; liveUrl: string; publishedAt: Date }
+  /** `dropCustomDomain`: the owner's plan has no custom domain, so going live took it off and forgets it (P8-R1). */
+  | { status: "ready"; liveUrl: string; publishedAt: Date; dropCustomDomain?: boolean }
   | { status: "failed"; error: string; errorOutput: string | null }
 
 export interface SitePublishStore {
@@ -53,12 +54,15 @@ export interface SitePublishStore {
   recordUploadFiles(projectId: string, attemptId: string, files: SiteDeploymentFile[], expect?: StageExpectation): Promise<SitePublish | null>
   /**
    * Ends the running publish `attemptId`, with the same guards, and clears `upload_files`. Ready, in the same write,
-   * makes them `live_files`. A failure leaves the live address and `live_files` as they were, and clears
-   * `env_fingerprint`: what it synced may not be what the live deployment runs with.
+   * makes them `live_files`, and with `dropCustomDomain` clears the custom domain and its status. A failure leaves the
+   * live address and `live_files` as they were, and clears `env_fingerprint` and `files_fingerprint`: what it synced
+   * and shipped may not be what the live deployment runs with.
    */
   finishAttempt(projectId: string, attemptId: string, outcome: SitePublishOutcome, expect?: StageExpectation): Promise<SitePublish | null>
   /** Saves `env_fingerprint`, what the running publish `attemptId` has just synced, with the same guards. */
   recordEnvFingerprint(projectId: string, attemptId: string, fingerprint: string, expect?: StageExpectation): Promise<SitePublish | null>
+  /** Saves `files_fingerprint`, the stored files the running publish `attemptId` is shipping, with the same guards. */
+  recordFilesFingerprint(projectId: string, attemptId: string, fingerprint: string, expect?: StageExpectation): Promise<SitePublish | null>
   /** Clears `env_stale` for the running publish `attemptId`, with the same guards, before it reads the env it syncs. */
   clearEnvStale(projectId: string, attemptId: string, expect?: StageExpectation): Promise<SitePublish | null>
   /**
@@ -162,20 +166,23 @@ export function clipErrorOutput(output: string | null): string | null {
 
 /**
  * The file manifests a finished publish sets: ready makes `uploaded` (the row's upload_files) the live ones. A
- * failure also forgets the env fingerprint, so the next credential change redeploys.
+ * failure also forgets the env and files fingerprints, so the next credential change redeploys, and a redeploy that
+ * would publish in full doesn't take the stored files for the live ones.
  */
 export function finishedFiles<T>(
   outcome: SitePublishOutcome,
   uploaded: T,
-): { liveFiles: T; uploadFiles: null } | { uploadFiles: null; envFingerprint: null } {
-  return outcome.status === "ready" ? { liveFiles: uploaded, uploadFiles: null } : { uploadFiles: null, envFingerprint: null }
+): { liveFiles: T; uploadFiles: null } | { uploadFiles: null; envFingerprint: null; filesFingerprint: null } {
+  return outcome.status === "ready" ? { liveFiles: uploaded, uploadFiles: null } : { uploadFiles: null, envFingerprint: null, filesFingerprint: null }
 }
 
 /** The columns a finished publish sets. */
 export function outcomeValues(outcome: SitePublishOutcome) {
-  return outcome.status === "ready"
-    ? { status: "ready" as const, step: null, gateStep: null, liveUrl: outcome.liveUrl, publishedAt: outcome.publishedAt, error: null, errorOutput: null }
-    : { status: "failed" as const, step: null, gateStep: null, error: outcome.error, errorOutput: clipErrorOutput(outcome.errorOutput) }
+  if (outcome.status === "failed") {
+    return { status: "failed" as const, step: null, gateStep: null, error: outcome.error, errorOutput: clipErrorOutput(outcome.errorOutput) }
+  }
+  const ready = { status: "ready" as const, step: null, gateStep: null, liveUrl: outcome.liveUrl, publishedAt: outcome.publishedAt, error: null, errorOutput: null }
+  return outcome.dropCustomDomain ? { ...ready, customDomain: null, customDomainStatus: null } : ready
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -309,6 +316,15 @@ export const dbSitePublishStore: SitePublishStore = {
     return row ?? null
   },
 
+  async recordFilesFingerprint(projectId, attemptId, fingerprint, expect) {
+    const [row] = await db
+      .update(sitePublishes)
+      .set({ filesFingerprint: fingerprint, updatedAt: new Date() })
+      .where(attemptIs(projectId, attemptId, expect))
+      .returning()
+    return row ?? null
+  },
+
   async clearEnvStale(projectId, attemptId, expect) {
     const [row] = await db
       .update(sitePublishes)
@@ -376,8 +392,9 @@ export const dbSitePublishStore: SitePublishStore = {
         step: null,
         gateStep: null,
         deploymentId: null,
-        // It may have synced an env the live deployment doesn't run with.
+        // It may have synced an env, and taken files, the live deployment doesn't run with.
         envFingerprint: null,
+        filesFingerprint: null,
         updatedAt: new Date(),
       })
       .where(and(eq(sitePublishes.projectId, projectId), eq(sitePublishes.status, "deploying")))
@@ -453,6 +470,7 @@ export const dbSitePublishStore: SitePublishStore = {
       suspendedBy: by,
       suspendedReason: reason,
       envFingerprint: null,
+      filesFingerprint: null,
       updatedAt: new Date(),
     }
     const [row] = await db

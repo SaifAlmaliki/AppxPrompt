@@ -23,7 +23,7 @@ import {
   type SitePublishDeps,
 } from "@/lib/publish/site/publish"
 import { PUBLISH_STALE_MS, publishDay } from "@/lib/publish/site/store"
-import { VercelError } from "@/lib/publish/site/vercel"
+import { DomainInUseError, VercelError } from "@/lib/publish/site/vercel"
 import { SERVER_KEY_NAME } from "@/lib/services/protocol"
 import { siteRuntimeSecrets } from "@/lib/site-sandbox/secrets"
 import { siteOwnerSecret } from "@/lib/site-sandbox/token"
@@ -915,7 +915,7 @@ describe("refresh", () => {
     await c.publisher.start(SITE_PROJECT, FREE_USER)
     await c.settle()
     c.vercel.state("dpl_1", "ready")
-    c.vercel.failNext("addDomain", new VercelError("POST", "/v10/projects/prj_1/domains", 409, "domain_taken", null))
+    c.vercel.failNext("addDomain", new DomainInUseError("POST", "/v10/projects/:project/domains", 409, "domain_taken"))
     const row = (await c.publisher.refresh(ID))!
     expect(row).toMatchObject({ status: "failed", liveUrl: null })
     expect(failureText(row.error, t)).toBe(text("siteNameStillInUse"))
@@ -1166,13 +1166,28 @@ describe("teardown", () => {
     expect(c.vercel.calls.deleteProject).toEqual([`site-${ID}`])
   })
 
-  it("frees a suspended site's custom domain from the holding project", async () => {
+  it("frees a suspended site's custom domain and its companion from the holding project", async () => {
     const c = setup()
     c.seed({ status: "suspended", customDomain: "physio.com", vercelProjectId: "prj_1" })
     await c.publisher.teardown(ID)
-    expect(c.vercel.calls.removeDomain).toEqual([["prj_holding", "physio.com"]])
+    expect(c.vercel.calls.removeDomain).toEqual([
+      ["prj_holding", "physio.com"],
+      ["prj_holding", "www.physio.com"],
+    ])
     expect(c.vercel.calls.deleteProject).toEqual([`site-${ID}`])
     expect(c.store.rows.has(ID)).toBe(true)
+  })
+
+  it("frees a www-primary pair, and a subdomain alone", async () => {
+    for (const [domain, freed] of [
+      ["www.physio.com", ["www.physio.com", "physio.com"]],
+      ["book.physio.com", ["book.physio.com"]],
+    ] as const) {
+      const c = setup()
+      c.seed({ status: "suspended", customDomain: domain, vercelProjectId: "prj_1" })
+      await c.publisher.teardown(ID)
+      expect(c.vercel.calls.removeDomain).toEqual(freed.map((name) => ["prj_holding", name]))
+    }
   })
 
   it("stops a running upload first, so it can't make the Vercel project again", async () => {

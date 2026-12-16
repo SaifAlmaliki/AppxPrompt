@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { siteProjectName, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
-import { VercelError, VercelMissingFilesError, createVercelSites, fileRef, isSiteProjectName } from "@/lib/publish/site/vercel"
+import { DomainInUseError, VercelError, VercelMissingFilesError, createVercelSites, fileRef, isSiteProjectName } from "@/lib/publish/site/vercel"
 
 const CONFIG: SitesConfig = {
   token: "sites_tok",
@@ -355,33 +355,54 @@ describe("domains", () => {
     expect(calls[0].body).toEqual({ name: "a.appxprompt.com" })
   })
 
-  it("treats a domain already on the project as added, and another project's as 409", async () => {
+  it("treats a domain already on the project as added, and another project's as in use", async () => {
     const conflict = { status: 409, json: { error: { code: "domain_already_in_use", message: "in use" } } }
+    const onProject = { status: 200, json: { name: "a.appxprompt.com", apexName: "appxprompt.com", verified: true } }
     const mine = fakeFetch({
       "POST /v10/projects/prj_1/domains": conflict,
-      "GET /v9/projects/prj_1/domains": { status: 200, json: { domains: [{ name: "a.appxprompt.com" }] } },
+      "GET /v9/projects/prj_1/domains/a.appxprompt.com": onProject,
     })
-    await expect(createVercelSites(CONFIG, mine.impl).addDomain("prj_1", "a.appxprompt.com")).resolves.toBeUndefined()
+    await expect(createVercelSites(CONFIG, mine.impl).addDomain("prj_1", "a.appxprompt.com")).resolves.toMatchObject({ name: "a.appxprompt.com", verified: true })
 
     const mineBadRequest = fakeFetch({
       "POST /v10/projects/prj_1/domains": { status: 400, json: { error: { code: "bad_request", message: "exists" } } },
-      "GET /v9/projects/prj_1/domains": { status: 200, json: { domains: [{ name: "a.appxprompt.com" }] } },
+      "GET /v9/projects/prj_1/domains/a.appxprompt.com": onProject,
     })
-    await expect(createVercelSites(CONFIG, mineBadRequest.impl).addDomain("prj_1", "a.appxprompt.com")).resolves.toBeUndefined()
+    await expect(createVercelSites(CONFIG, mineBadRequest.impl).addDomain("prj_1", "a.appxprompt.com")).resolves.toMatchObject({ name: "a.appxprompt.com" })
 
     const theirs = fakeFetch({
       "POST /v10/projects/prj_1/domains": conflict,
-      "GET /v9/projects/prj_1/domains": { status: 200, json: { domains: [] } },
+      "GET /v9/projects/prj_1/domains/a.appxprompt.com": notFound,
     })
     const error = await createVercelSites(CONFIG, theirs.impl).addDomain("prj_1", "a.appxprompt.com").catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(DomainInUseError)
     expect(error).toBeInstanceOf(VercelError)
     expect((error as VercelError).status).toBe(409)
     expect((error as VercelError).code).toBe("domain_already_in_use")
+
+    const badRequest = fakeFetch({
+      "POST /v10/projects/prj_1/domains": { status: 400, json: { error: { code: "invalid_domain", message: "bad" } } },
+      "GET /v9/projects/prj_1/domains/a.appxprompt.com": notFound,
+    })
+    const invalid = await createVercelSites(CONFIG, badRequest.impl).addDomain("prj_1", "a.appxprompt.com").catch((e: unknown) => e)
+    expect(invalid).toBeInstanceOf(VercelError)
+    expect(invalid).not.toBeInstanceOf(DomainInUseError)
+    expect((invalid as VercelError).status).toBe(400)
+  })
+
+  it("reads a 403 on an add as the domain being someone else's, without asking again", async () => {
+    const { impl, calls } = fakeFetch({ "POST /v10/projects/prj_1/domains": { status: 403, json: { error: { code: "forbidden" } } } })
+    const error = await createVercelSites(CONFIG, impl).addDomain("prj_1", "a.appxprompt.com").catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(DomainInUseError)
+    expect(error).toMatchObject({ status: 403 })
+    expect(calls).toHaveLength(1)
   })
 
   it("throws other failures to add a domain", async () => {
-    const { impl } = fakeFetch({ "POST /v10/projects/prj_1/domains": { status: 403, json: { error: { code: "forbidden" } } } })
-    await expect(createVercelSites(CONFIG, impl).addDomain("prj_1", "a.appxprompt.com")).rejects.toMatchObject({ status: 403 })
+    const { impl } = fakeFetch({ "POST /v10/projects/prj_1/domains": { status: 500, json: { error: { code: "internal" } } } })
+    const error = await createVercelSites(CONFIG, impl).addDomain("prj_1", "a.appxprompt.com").catch((e: unknown) => e)
+    expect(error).toMatchObject({ status: 500 })
+    expect(error).not.toBeInstanceOf(DomainInUseError)
   })
 
   it("ignores 404 when removing a domain or deleting a project", async () => {
@@ -408,6 +429,151 @@ describe("domains", () => {
   it("deletes a project (204)", async () => {
     const { impl } = fakeFetch({ "DELETE /v9/projects/site-11111111-1111-4111-8111-111111111111": { status: 204 } })
     await expect(createVercelSites(CONFIG, impl).deleteProject("site-11111111-1111-4111-8111-111111111111")).resolves.toBeUndefined()
+  })
+})
+
+describe("custom domains (P8-R4)", () => {
+  const PENDING = {
+    name: "www.physio.com",
+    apexName: "physio.com",
+    projectId: "prj_1",
+    verified: false,
+    redirect: "physio.com",
+    redirectStatusCode: 308,
+    verification: [{ type: "TXT", domain: "_vercel.physio.com", value: "vc-domain-verify=www.physio.com,abc", reason: "pending_domain_verification" }],
+  }
+  const DOMAIN = {
+    name: "www.physio.com",
+    apexName: "physio.com",
+    verified: false,
+    redirect: "physio.com",
+    verification: [{ type: "TXT", domain: "_vercel.physio.com", value: "vc-domain-verify=www.physio.com,abc", reason: "pending_domain_verification" }],
+  }
+
+  it("adds a domain that redirects with a 308, and answers what Vercel made of it", async () => {
+    const { impl, calls } = fakeFetch({ "POST /v10/projects/prj_1/domains": { status: 200, json: PENDING } })
+    const added = await createVercelSites(CONFIG, impl).addDomain("prj_1", "www.physio.com", { to: "physio.com", statusCode: 308 })
+    expect(calls[0].body).toEqual({ name: "www.physio.com", redirect: "physio.com", redirectStatusCode: 308 })
+    expect(new URL(calls[0].url).searchParams.get("teamId")).toBe("team_s")
+    expect(added).toEqual(DOMAIN)
+  })
+
+  it("adds a domain with no redirect, and fills in what an answer leaves out", async () => {
+    const { impl, calls } = fakeFetch({ "POST /v10/projects/prj_1/domains": { status: 200, json: {} } })
+    expect(await createVercelSites(CONFIG, impl).addDomain("prj_1", "book.physio.co.uk")).toEqual({
+      name: "book.physio.co.uk",
+      apexName: "physio.co.uk",
+      verified: false,
+      redirect: null,
+      verification: [],
+    })
+    expect(calls[0].body).toEqual({ name: "book.physio.co.uk" })
+  })
+
+  it("gets a project's domain, or null when it isn't on the project", async () => {
+    const { impl, calls } = fakeFetch({
+      "GET /v9/projects/prj_1/domains/www.physio.com": { status: 200, json: PENDING },
+      "GET /v9/projects/prj_1/domains/gone.physio.com": notFound,
+    })
+    const sites = createVercelSites(CONFIG, impl)
+    expect(await sites.getProjectDomain("prj_1", "www.physio.com")).toEqual(DOMAIN)
+    expect(await sites.getProjectDomain("prj_1", "gone.physio.com")).toBeNull()
+    expect(calls.map((call) => call.method)).toEqual(["GET", "GET"])
+  })
+
+  it("encodes the domain in the path", async () => {
+    const { impl, calls } = fakeFetch({ "GET /v9/projects/prj_1/domains/a%2Fb.physio.com": notFound })
+    expect(await createVercelSites(CONFIG, impl).getProjectDomain("prj_1", "a/b.physio.com")).toBeNull()
+    expect(calls[0].url).toContain("/v9/projects/prj_1/domains/a%2Fb.physio.com?")
+  })
+
+  it("verifies a domain", async () => {
+    const { impl, calls } = fakeFetch({ "POST /v9/projects/prj_1/domains/physio.com/verify": { status: 200, json: { name: "physio.com", apexName: "physio.com", verified: true } } })
+    expect(await createVercelSites(CONFIG, impl).verifyProjectDomain("prj_1", "physio.com")).toMatchObject({ name: "physio.com", verified: true })
+    expect(calls[0].method).toBe("POST")
+  })
+
+  it.each(["missing_txt_record", "txt_on_wrong_domain", "incorrect_txt_record", "txt_on_another_project", "bad_request"])(
+    "reads a 400 %s on a verify as still pending, and answers the domain as it is",
+    async (code) => {
+      const { impl, calls } = fakeFetch({
+        "POST /v9/projects/prj_1/domains/www.physio.com/verify": { status: 400, json: { error: { code, message: "not yet" } } },
+        "GET /v9/projects/prj_1/domains/www.physio.com": { status: 200, json: PENDING },
+      })
+      expect(await createVercelSites(CONFIG, impl).verifyProjectDomain("prj_1", "www.physio.com")).toEqual(DOMAIN)
+      expect(calls.map((call) => call.method)).toEqual(["POST", "GET"])
+    },
+  )
+
+  it.each(["existing_project_domain", "invalid_project"])("reads a 400 %s on a verify as the domain being another project's", async (code) => {
+    const { impl, calls } = fakeFetch({
+      "POST /v9/projects/prj_1/domains/physio.com/verify": { status: 400, json: { error: { code, message: "physio.com is on another project" } } },
+    })
+    const error = await createVercelSites(CONFIG, impl).verifyProjectDomain("prj_1", "physio.com").catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(DomainInUseError)
+    expect((error as DomainInUseError).code).toBe(code)
+    expect((error as Error).message).not.toContain("physio.com")
+    expect(calls).toHaveLength(1)
+  })
+
+  it("throws when a pending domain was removed during the verify", async () => {
+    const { impl } = fakeFetch({
+      "POST /v9/projects/prj_1/domains/physio.com/verify": { status: 400, json: { error: { code: "domain_does_not_exist" } } },
+      "GET /v9/projects/prj_1/domains/physio.com": notFound,
+    })
+    const error = await createVercelSites(CONFIG, impl).verifyProjectDomain("prj_1", "physio.com").catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(VercelError)
+    expect(error).not.toBeInstanceOf(DomainInUseError)
+    expect(error).toMatchObject({ status: 400, code: "domain_does_not_exist" })
+  })
+
+  it("reads a domain's configuration for the project it's on", async () => {
+    const { impl, calls } = fakeFetch({
+      "GET /v6/domains/physio.com/config": {
+        status: 200,
+        json: { configuredBy: null, acceptedChallenges: [], misconfigured: true, recommendedIPv4: [{ rank: 1, value: ["76.76.21.21"] }], recommendedCNAME: [{ rank: 1, value: "cname.vercel-dns.com." }] },
+      },
+    })
+    expect(await createVercelSites(CONFIG, impl).getDomainConfig("physio.com", "prj_1")).toEqual({
+      misconfigured: true,
+      recommendedIPv4: [{ rank: 1, value: ["76.76.21.21"] }],
+      recommendedCNAME: [{ rank: 1, value: "cname.vercel-dns.com." }],
+    })
+    const url = new URL(calls[0].url)
+    expect(url.searchParams.get("projectIdOrName")).toBe("prj_1")
+    expect(url.searchParams.get("teamId")).toBe("team_s")
+  })
+
+  it("reads a configuration answer it can't make sense of as misconfigured", async () => {
+    const { impl } = fakeFetch({ "GET /v6/domains/physio.com/config": { status: 200, json: { recommendedIPv4: "x" } } })
+    expect(await createVercelSites(CONFIG, impl).getDomainConfig("physio.com", "prj_1")).toEqual({ misconfigured: true, recommendedIPv4: [], recommendedCNAME: [] })
+  })
+
+  it("puts neither the domain, the redirect nor the project in an error, even when Vercel echoes them", async () => {
+    // Everything each call sent: its path, query and body.
+    const echo = (call: Call) => ({ status: 500, json: { error: { code: "internal", message: `failed for ${call.url} ${JSON.stringify(call.body ?? null)}` } } })
+    const { impl } = fakeFetch({
+      "POST /v10/projects/prj_1/domains": echo,
+      "GET /v9/projects/prj_1/domains/www.physio.com": echo,
+      "POST /v9/projects/prj_1/domains/www.physio.com/verify": echo,
+      "GET /v6/domains/www.physio.com/config": echo,
+      "DELETE /v9/projects/prj_1/domains/www.physio.com": echo,
+    })
+    const sites = createVercelSites(CONFIG, impl)
+    for (const act of [
+      () => sites.addDomain("prj_1", "www.physio.com", { to: "physio.com", statusCode: 308 }),
+      () => sites.getProjectDomain("prj_1", "www.physio.com"),
+      () => sites.verifyProjectDomain("prj_1", "www.physio.com"),
+      () => sites.getDomainConfig("www.physio.com", "prj_1"),
+      () => sites.removeDomain("prj_1", "www.physio.com"),
+    ]) {
+      const error = (await act().catch((e: unknown) => e)) as VercelError
+      expect(error).toBeInstanceOf(VercelError)
+      expect(error.status).toBe(500)
+      expect(error.message).not.toContain("physio")
+      expect(error.message).not.toContain("prj_1")
+      expect(error.message).not.toContain("sites_tok")
+    }
   })
 })
 
@@ -576,6 +742,10 @@ describe("AppxPrompt's own projects and addresses", () => {
     ["deleteProject by name", (s: ReturnType<typeof createVercelSites>) => s.deleteProject("appxprompt")],
     ["ensureProject", (s: ReturnType<typeof createVercelSites>) => s.ensureProject("appxprompt")],
     ["a protected id in another case", (s: ReturnType<typeof createVercelSites>) => s.listDomains("PRJ_Prod")],
+    ["addDomain with a redirect", (s: ReturnType<typeof createVercelSites>) => s.addDomain("prj_prod", "www.physio.com", { to: "physio.com", statusCode: 308 })],
+    ["getProjectDomain", (s: ReturnType<typeof createVercelSites>) => s.getProjectDomain("prj_prod", "physio.com")],
+    ["verifyProjectDomain", (s: ReturnType<typeof createVercelSites>) => s.verifyProjectDomain("prj_preview", "physio.com")],
+    ["getDomainConfig", (s: ReturnType<typeof createVercelSites>) => s.getDomainConfig("physio.com", "appxprompt")],
   ])("refuses %s on a protected project before any request, naming no value", async (_label, act) => {
     const error = await refused(act)
     expect(error.code).toBe("protected_project")
@@ -704,6 +874,25 @@ describe("AppxPrompt's own projects and addresses", () => {
       await sites.addDomain("prj_1", "a.appxprompt.com")
       await sites.addDomain("prj_h", "shop.example.com")
       expect(calls).toHaveLength(2)
+    })
+
+    it.each([
+      ["getProjectDomain", (s: ReturnType<typeof createVercelSites>, domain: string) => s.getProjectDomain("prj_1", domain)],
+      ["verifyProjectDomain", (s: ReturnType<typeof createVercelSites>, domain: string) => s.verifyProjectDomain("prj_1", domain)],
+      ["getDomainConfig", (s: ReturnType<typeof createVercelSites>, domain: string) => s.getDomainConfig(domain, "prj_1")],
+      ["addDomain's redirect", (s: ReturnType<typeof createVercelSites>, domain: string) => s.addDomain("prj_1", "www.physio.com", { to: domain, statusCode: 308 })],
+    ])("%s refuses a reserved domain or AppxPrompt's own address before any request", async (_label, act) => {
+      for (const domain of ["studio.appxprompt.io", "status.example.org", "mysite.vercel.app", "appxprompt.com", "www.appxprompt.com"]) {
+        const { impl, calls } = fakeFetch({})
+        const error = await act(createVercelSites(GUARDED, impl, ENV), domain).then(
+          () => null,
+          (e: unknown) => e,
+        )
+        expect(calls).toHaveLength(0)
+        expect(error).toBeInstanceOf(VercelError)
+        expect((error as VercelError).code).toBe("protected_domain")
+        expect((error as VercelError).message).not.toContain(domain)
+      }
     })
 
     it("leaves removing a domain to the own-address guard only", async () => {

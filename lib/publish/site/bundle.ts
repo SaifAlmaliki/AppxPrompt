@@ -1,6 +1,7 @@
 // The files a published website is built from: the site template with the project's files on top, minus everything
 // only the preview uses, with fresh hosts and, on Free, the "Made with AppxPrompt" badge. Server only.
 
+import { createHash } from "node:crypto"
 import path from "node:path"
 
 import { parse } from "@babel/parser"
@@ -14,6 +15,18 @@ import { isTemplateLeftover, siteTemplateBinaryFiles, siteTemplateFiles } from "
 import type { SitePlan } from "@/lib/site-protocol"
 
 export { BADGE_PATH, BADGE_TEXT }
+
+/**
+ * A digest of a project's stored site files, saved when a publish ships them (`files_fingerprint`), so a redeploy
+ * that would have to publish in full can tell whether the owner changed them since (Ruling DRAFTS): sha256 of the
+ * sorted [path, sha256 of the content] pairs.
+ */
+export function siteFilesFingerprint(files: readonly SiteFile[]): string {
+  const pairs = files
+    .map((file) => [file.path, createHash("sha256").update(file.content).digest("hex")] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return createHash("sha256").update(JSON.stringify(pairs)).digest("hex")
+}
 
 /** Stand-ins for preview-only modules that production code imports. None: production code lives outside appx/. */
 export const PUBLISH_STUBS: Record<string, string> = {}
