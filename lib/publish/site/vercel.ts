@@ -1,11 +1,13 @@
 // The Vercel REST client for the sites team: one Vercel project per published website. It only ever uses the
 // token and team from SitesConfig. That team may be AppxPrompt's own, so before any request it refuses
-// AppxPrompt's own projects (`protectedProjects`), any project name that isn't a site's, and AppxPrompt's own
-// address on the domain calls.
+// AppxPrompt's own projects (`protectedProjects`), any project name that isn't a site's, AppxPrompt's own
+// address on the domain calls, and any reserved domain (`reservedDomainProblem`) on an add.
 
 import { createHash } from "node:crypto"
 
 import type { SitesConfig } from "@/lib/publish/site/config"
+import { reservedDomainProblem, reservedDomainRoots } from "@/lib/publish/site/domains"
+import { RESERVED_SITE_NAMES } from "@/lib/publish/site/names"
 
 const BASE_URL = "https://api.vercel.com"
 const TIMEOUT_MS = 30_000
@@ -137,7 +139,12 @@ function unexpected(method: string, path: string, status: number, what: string):
   return new VercelError(method, path, status, "unexpected_response", what)
 }
 
-export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch = fetch): VercelSites {
+/** `env` supplies the reserved domains (`reservedDomainRoots`), read on each add. */
+export function createVercelSites(
+  config: SitesConfig,
+  fetchImpl: typeof fetch = fetch,
+  env: Record<string, string | undefined> = process.env,
+): VercelSites {
   const ownAddresses = new Set([config.domain, `www.${config.domain}`, `*.${config.domain}`])
 
   // Each refusal names the call by its route, never the project or domain it was given.
@@ -153,10 +160,26 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
     if (!isSiteProjectName(name)) throw new VercelError(method, route, 0, "protected_project", "refused before sending: not a site project's name")
   }
 
-  function guardDomain(method: string, route: string, domain: string) {
-    if (ownAddresses.has(domain.trim().toLowerCase().replace(/\.$/, ""))) {
+  /** A site's own address: one label, not a reserved site name, under the sites domain. */
+  function isSiteHost(name: string) {
+    if (!name.endsWith(`.${config.domain}`)) return false
+    const label = name.slice(0, -(config.domain.length + 1))
+    return /^[a-z0-9-]{1,63}$/.test(label) && !RESERVED_SITE_NAMES.has(label)
+  }
+
+  /**
+   * Refuses AppxPrompt's own address. When `adding`, also refuses every reserved domain (`reservedDomainProblem`),
+   * except a site's own address that isn't itself one of the reserved names. Removing is left to the first check,
+   * so a domain that became reserved later can still be taken off.
+   */
+  function guardDomain(method: string, route: string, domain: string, adding = false) {
+    const name = domain.trim().toLowerCase().replace(/\.$/, "")
+    if (ownAddresses.has(name)) {
       throw new VercelError(method, route, 0, "protected_domain", "refused before sending: it's AppxPrompt's own address")
     }
+    if (!adding || !reservedDomainProblem(name, config.domain, env)) return
+    if (isSiteHost(name) && !reservedDomainRoots(config.domain, env).includes(name)) return
+    throw new VercelError(method, route, 0, "protected_domain", "refused before sending: it's a reserved domain")
   }
 
   async function send(method: string, path: string, request: Request = {}): Promise<Reply> {
@@ -363,7 +386,7 @@ export function createVercelSites(config: SitesConfig, fetchImpl: typeof fetch =
 
     async addDomain(projectId, domain) {
       guardProject("POST", "/v10/projects/:project/domains", projectId)
-      guardDomain("POST", "/v10/projects/:project/domains", domain)
+      guardDomain("POST", "/v10/projects/:project/domains", domain, true)
       const path = `/v10/projects/${segment(projectId)}/domains`
       const reply = await call("POST", path, { json: { name: domain } }, [400, 409])
       if (reply.ok) return

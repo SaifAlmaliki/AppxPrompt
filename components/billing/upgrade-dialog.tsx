@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import * as React from "react"
-import { CheckIcon, CoinsIcon, FolderPlusIcon, LayersIcon, Loader2Icon, SmartphoneIcon, SparklesIcon, type LucideIcon } from "lucide-react"
+import { CheckIcon, CoinsIcon, FolderPlusIcon, GlobeIcon, LayersIcon, Loader2Icon, SmartphoneIcon, SparklesIcon, type LucideIcon } from "lucide-react"
 import { useFormatter, useTranslations } from "next-intl"
 
 import { useBrowserTimeZone } from "@/hooks/use-browser-time-zone"
@@ -17,6 +17,7 @@ const REASON_ICONS: Record<UpgradeReason, LucideIcon> = {
   credits: CoinsIcon,
   "native-publish": SmartphoneIcon,
   "remove-badge": SparklesIcon,
+  "custom-domain": GlobeIcon,
 }
 
 /** Sends the browser to a billing page from `/api/billing`. */

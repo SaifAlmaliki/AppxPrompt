@@ -832,6 +832,10 @@
       "title": "Remove the badge with Pro",
       "description": "On Free, published sites show a small \"Made with AppxPrompt\" link. Join Pro to turn it off."
     },
+    "custom-domain": {
+      "title": "Use your own domain with Pro",
+      "description": "Pro websites can live at a domain you own, like physioclinic.com, without the AppxPrompt badge. On Free, your site stays online at its appxprompt.com address."
+    },
     "highlightCredits": "{credits} every month",
     "alreadyPro": {
       "title": "You've used this month's credits",

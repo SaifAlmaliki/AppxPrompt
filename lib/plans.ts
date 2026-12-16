@@ -72,7 +72,7 @@ export function planLosesSiteFeatures(from: PlanId, to: PlanId): boolean {
 export const PRO_PRICE_LABEL = process.env.NEXT_PUBLIC_PRO_PRICE_LABEL || "$19"
 
 /** A limit the person ran into, which an upgrade prompt explains. API errors carry it as `code`. */
-export const UPGRADE_REASONS = ["projects", "screens", "credits", "native-publish", "remove-badge"] as const
+export const UPGRADE_REASONS = ["projects", "screens", "credits", "native-publish", "remove-badge", "custom-domain"] as const
 export type UpgradeReason = (typeof UPGRADE_REASONS)[number]
 
 export function isUpgradeReason(value: unknown): value is UpgradeReason {

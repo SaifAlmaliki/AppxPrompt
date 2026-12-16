@@ -832,6 +832,10 @@
       "title": "أزل الشارة مع Pro",
       "description": "تُظهر المواقع المنشورة في الخطة المجانية رابطًا صغيرًا «صُنع باستخدام AppxPrompt». انضم إلى Pro لإخفائه."
     },
+    "custom-domain": {
+      "title": "استخدم نطاقك الخاص مع Pro",
+      "description": "يمكن لمواقع Pro أن تعمل على نطاق تملكه، مثل physioclinic.com، دون شارة AppxPrompt. أما في الخطة المجانية فيبقى موقعك متاحًا على عنوانه في appxprompt.com."
+    },
     "highlightCredits": "{credits} كل شهر",
     "alreadyPro": {
       "title": "لقد استخدمت نقاط هذا الشهر",

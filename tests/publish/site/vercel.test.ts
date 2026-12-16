@@ -648,6 +648,71 @@ describe("AppxPrompt's own projects and addresses", () => {
     },
   )
 
+  describe("reserved domains (P8-R3)", () => {
+    const ENV = {
+      NEXT_PUBLIC_APP_URL: "https://studio.appxprompt.io",
+      APP_EXTRA_ORIGINS: "https://www.appxprompt-app.com",
+      APPXPROMPT_RESERVED_DOMAINS: "status.example.org",
+    }
+
+    async function refusedWith(env: Record<string, string>, domain: string, projectId = "prj_1") {
+      const { impl, calls } = fakeFetch({})
+      const error = await createVercelSites(GUARDED, impl, env).addDomain(projectId, domain).then(
+        () => null,
+        (e: unknown) => e,
+      )
+      expect(calls).toHaveLength(0)
+      expect(error).toBeInstanceOf(VercelError)
+      return error as VercelError
+    }
+
+    it.each([
+      "studio.appxprompt.io",
+      "appxprompt.io",
+      "x.appxprompt.io",
+      "www.appxprompt-app.com",
+      "appxprompt-app.com",
+      "status.example.org",
+      "a.status.example.org",
+      "mysite.vercel.app",
+      "a.b.appxprompt.com",
+      "api.appxprompt.com",
+      "WWW.AppxPrompt-App.com.",
+    ])("addDomain refuses %s before any request, naming no value", async (domain) => {
+      for (const projectId of ["prj_1", "prj_h"]) {
+        const error = await refusedWith(ENV, domain, projectId)
+        expect(error.code).toBe("protected_domain")
+        expect(error.message.toLowerCase()).not.toContain(domain.toLowerCase().replace(/\.$/, ""))
+      }
+    })
+
+    it("refuses an app host that looks like a site's own host", async () => {
+      const env = { NEXT_PUBLIC_APP_URL: "https://studio.appxprompt.com" }
+      expect((await refusedWith(env, "studio.appxprompt.com")).code).toBe("protected_domain")
+      const { impl, calls } = fakeFetch({ "POST /v10/projects/prj_1/domains": { status: 200, json: {} } })
+      await createVercelSites(GUARDED, impl, env).addDomain("prj_1", "my-site.appxprompt.com")
+      expect(calls).toHaveLength(1)
+    })
+
+    it("still adds a site's own host under an app on the same apex, and an unreserved custom domain", async () => {
+      const env = { NEXT_PUBLIC_APP_URL: "https://appxprompt.com", APP_EXTRA_ORIGINS: "https://www.appxprompt.com" }
+      const { impl, calls } = fakeFetch({
+        "POST /v10/projects/prj_1/domains": { status: 200, json: {} },
+        "POST /v10/projects/prj_h/domains": { status: 200, json: {} },
+      })
+      const sites = createVercelSites(GUARDED, impl, env)
+      await sites.addDomain("prj_1", "a.appxprompt.com")
+      await sites.addDomain("prj_h", "shop.example.com")
+      expect(calls).toHaveLength(2)
+    })
+
+    it("leaves removing a domain to the own-address guard only", async () => {
+      const { impl, calls } = fakeFetch({ "DELETE /v9/projects/prj_1/domains/status.example.org": { status: 200, json: {} } })
+      await createVercelSites(GUARDED, impl, ENV).removeDomain("prj_1", "status.example.org")
+      expect(calls).toHaveLength(1)
+    })
+  })
+
   it("still moves a site's own host and a custom domain", async () => {
     const { impl, calls } = fakeFetch({
       "POST /v10/projects/prj_1/domains": { status: 200, json: {} },
