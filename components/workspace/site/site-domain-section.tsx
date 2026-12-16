@@ -229,7 +229,7 @@ function Pending({ state, busy, onCheck }: { state: Shown; busy: boolean; onChec
 function RecordTable({ records }: { records: DnsRecord[] }) {
   const t = useTranslations("workspace.site.publish.domain")
   return (
-    <Table className="text-xs">
+    <Table className="table-fixed text-xs">
       <TableHeader>
         <TableRow>
           <TableHead scope="col" className="h-8 w-14 px-2 text-xs">
@@ -249,12 +249,12 @@ function RecordTable({ records }: { records: DnsRecord[] }) {
             <TableCell dir="ltr" className="px-2 font-mono text-xs">
               {record.type}
             </TableCell>
-            <TableCell dir="ltr" className="px-2 font-mono text-xs break-all">
+            <TableCell dir="ltr" className="whitespace-normal px-2 font-mono text-xs break-all">
               {record.name}
             </TableCell>
-            <TableCell className="px-2">
+            <TableCell className="whitespace-normal px-2">
               <div className="flex items-start justify-between gap-1">
-                <span dir="ltr" className="min-w-0 font-mono text-xs break-all">
+                <span dir="ltr" className="min-w-0 flex-1 font-mono text-xs break-all">
                   {record.value}
                 </span>
                 <CopyValueButton value={record.value} />
