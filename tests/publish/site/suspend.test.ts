@@ -43,8 +43,9 @@ const BY = { by: ADMIN.id, reason: "phishing" }
 /** A live Pro site with its own host and a custom domain, with its companion when it has one, on its Vercel project. */
 function liveSite(c: ReturnType<typeof publisherHarness>, customDomain = "physio.com") {
   c.seed({ status: "ready", name: "physio-clinic-x7k2", liveUrl: `https://${HOST}`, vercelProjectId: "prj_1", customDomain, badge: false })
-  const companion = customDomain === "physio.com" ? ["www.physio.com"] : customDomain === "www.physio.com" ? ["physio.com"] : []
-  c.vercel.domains.set("prj_1", [HOST, customDomain, ...companion])
+  const companion = customDomain === "physio.com" ? "www.physio.com" : customDomain === "www.physio.com" ? "physio.com" : null
+  c.vercel.domains.set("prj_1", [HOST, customDomain, ...(companion ? [companion] : [])])
+  if (companion) c.vercel.redirects.set(`prj_1 ${companion}`, customDomain)
 }
 
 /** Every store and Vercel call in order. */
@@ -104,11 +105,12 @@ describe("suspendSite", () => {
     liveSite(c)
     const order = recordOrder(c)
     const row = await suspendSite(c.deps, ID, BY)
+    // The www redirects to the apex, so it comes off first.
     expect(order).toEqual([
       ["suspend", ID],
       ["removeDomain", "prj_1", HOST],
-      ["removeDomain", "prj_1", "physio.com"],
       ["removeDomain", "prj_1", "www.physio.com"],
+      ["removeDomain", "prj_1", "physio.com"],
       ["addDomain", "prj_holding", "physio.com"],
       ["addDomain", "prj_holding", "www.physio.com"],
     ])
@@ -126,10 +128,26 @@ describe("suspendSite", () => {
     await suspendSite(www.deps, ID, BY)
     expect(www.vercel.domains.get("prj_holding")).toEqual(["www.physio.com", "physio.com"])
 
+    // The apex redirects to the www on the site's project, so it comes off there first.
+    expect(www.vercel.calls.removeDomain.filter(([project]) => project === "prj_1").map(([, domain]) => domain)).toEqual([HOST, "physio.com", "www.physio.com"])
+
     const sub = publisherHarness()
     liveSite(sub, "book.physio.com")
     await suspendSite(sub.deps, ID, BY)
     expect(sub.vercel.domains.get("prj_holding")).toEqual(["book.physio.com"])
+  })
+
+  it("parks and unparks a pending replacement's pair too (D4)", async () => {
+    const c = publisherHarness({ ownerPlan: async () => "pro" })
+    liveSite(c)
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, pendingDomain: "book.physio.co.uk" })
+    c.vercel.domains.set("prj_1", [...c.vercel.domains.get("prj_1")!, "book.physio.co.uk"])
+    await suspendSite(c.deps, ID, BY)
+    expect(c.vercel.domains.get("prj_1")).toEqual([])
+    expect(c.vercel.domains.get("prj_holding")).toEqual(["physio.com", "www.physio.com", "book.physio.co.uk"])
+    await unsuspendSite(c.deps, ID)
+    expect(c.vercel.domains.get("prj_holding")).toEqual([])
+    expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com", "www.physio.com", "book.physio.co.uk"])
   })
 
   it("parks what it can when another project holds the companion, and logs no domain", async () => {
@@ -233,8 +251,8 @@ describe("unsuspendSite", () => {
     const row = await unsuspendSite(c.deps, ID)
     expect(row).toMatchObject({ status: "ready", liveUrl: `https://${HOST}`, suspendedAt: null, suspendedBy: null, suspendedReason: null })
     expect(order.slice(0, 2)).toEqual([
-      ["removeDomain", "prj_holding", "physio.com"],
       ["removeDomain", "prj_holding", "www.physio.com"],
+      ["removeDomain", "prj_holding", "physio.com"],
     ])
     expect(c.vercel.domains.get("prj_holding")).toEqual([])
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com", "www.physio.com"])

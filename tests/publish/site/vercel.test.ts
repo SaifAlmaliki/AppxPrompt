@@ -342,11 +342,18 @@ describe("buildLogTail", () => {
 })
 
 describe("domains", () => {
-  it("lists the project's domain names", async () => {
+  it("lists the project's domains, each with what it redirects to", async () => {
     const { impl } = fakeFetch({
-      "GET /v9/projects/prj_1/domains": { status: 200, json: { domains: [{ name: "a.appxprompt.com" }, { name: "b.appxprompt.com" }] } },
+      "GET /v9/projects/prj_1/domains": {
+        status: 200,
+        json: { domains: [{ name: "a.appxprompt.com" }, { name: "physio.com", redirect: null }, { name: "www.physio.com", redirect: "physio.com", redirectStatusCode: 308 }] },
+      },
     })
-    await expect(createVercelSites(CONFIG, impl).listDomains("prj_1")).resolves.toEqual(["a.appxprompt.com", "b.appxprompt.com"])
+    await expect(createVercelSites(CONFIG, impl).listDomains("prj_1")).resolves.toEqual([
+      { name: "a.appxprompt.com", redirect: null },
+      { name: "physio.com", redirect: null },
+      { name: "www.physio.com", redirect: "physio.com" },
+    ])
   })
 
   it("adds a domain", async () => {
@@ -549,6 +556,31 @@ describe("custom domains (P8-R4)", () => {
     expect(await createVercelSites(CONFIG, impl).getDomainConfig("physio.com", "prj_1")).toEqual({ misconfigured: true, recommendedIPv4: [], recommendedCNAME: [] })
   })
 
+  it("sets a domain's redirect with a PATCH, or takes it off", async () => {
+    const { impl, calls } = fakeFetch({
+      "PATCH /v9/projects/prj_1/domains/www.physio.com": { status: 200, json: PENDING },
+      "PATCH /v9/projects/prj_1/domains/physio.com": { status: 200, json: { name: "physio.com", apexName: "physio.com", verified: true, redirect: null } },
+    })
+    const sites = createVercelSites(CONFIG, impl)
+    expect(await sites.updateDomainRedirect("prj_1", "www.physio.com", { to: "physio.com", statusCode: 308 })).toEqual(DOMAIN)
+    expect(await sites.updateDomainRedirect("prj_1", "physio.com", null)).toMatchObject({ name: "physio.com", redirect: null })
+    expect(calls.map((call) => [call.method, call.body])).toEqual([
+      ["PATCH", { redirect: "physio.com", redirectStatusCode: 308 }],
+      ["PATCH", { redirect: null, redirectStatusCode: null }],
+    ])
+    expect(new URL(calls[0].url).searchParams.get("teamId")).toBe("team_s")
+  })
+
+  it("encodes the domain in a PATCH's path, and throws its failures", async () => {
+    const { impl, calls } = fakeFetch({ "PATCH /v9/projects/prj_1/domains/a%2Fb.physio.com": notFound })
+    const error = await createVercelSites(CONFIG, impl).updateDomainRedirect("prj_1", "a/b.physio.com", null).catch((e: unknown) => e)
+    expect(calls[0].url).toContain("/v9/projects/prj_1/domains/a%2Fb.physio.com?")
+    expect(error).toBeInstanceOf(VercelError)
+    expect(error).toMatchObject({ status: 404 })
+    expect((error as Error).message).toContain("/v9/projects/:project/domains/:domain")
+    expect((error as Error).message).not.toContain("physio")
+  })
+
   it("puts neither the domain, the redirect nor the project in an error, even when Vercel echoes them", async () => {
     // Everything each call sent: its path, query and body.
     const echo = (call: Call) => ({ status: 500, json: { error: { code: "internal", message: `failed for ${call.url} ${JSON.stringify(call.body ?? null)}` } } })
@@ -558,6 +590,7 @@ describe("custom domains (P8-R4)", () => {
       "POST /v9/projects/prj_1/domains/www.physio.com/verify": echo,
       "GET /v6/domains/www.physio.com/config": echo,
       "DELETE /v9/projects/prj_1/domains/www.physio.com": echo,
+      "PATCH /v9/projects/prj_1/domains/www.physio.com": echo,
     })
     const sites = createVercelSites(CONFIG, impl)
     for (const act of [
@@ -566,6 +599,7 @@ describe("custom domains (P8-R4)", () => {
       () => sites.verifyProjectDomain("prj_1", "www.physio.com"),
       () => sites.getDomainConfig("www.physio.com", "prj_1"),
       () => sites.removeDomain("prj_1", "www.physio.com"),
+      () => sites.updateDomainRedirect("prj_1", "www.physio.com", { to: "physio.com", statusCode: 308 }),
     ]) {
       const error = (await act().catch((e: unknown) => e)) as VercelError
       expect(error).toBeInstanceOf(VercelError)
@@ -746,6 +780,7 @@ describe("AppxPrompt's own projects and addresses", () => {
     ["getProjectDomain", (s: ReturnType<typeof createVercelSites>) => s.getProjectDomain("prj_prod", "physio.com")],
     ["verifyProjectDomain", (s: ReturnType<typeof createVercelSites>) => s.verifyProjectDomain("prj_preview", "physio.com")],
     ["getDomainConfig", (s: ReturnType<typeof createVercelSites>) => s.getDomainConfig("physio.com", "appxprompt")],
+    ["updateDomainRedirect", (s: ReturnType<typeof createVercelSites>) => s.updateDomainRedirect("prj_prod", "www.physio.com", { to: "physio.com", statusCode: 308 })],
   ])("refuses %s on a protected project before any request, naming no value", async (_label, act) => {
     const error = await refused(act)
     expect(error.code).toBe("protected_project")
@@ -881,6 +916,8 @@ describe("AppxPrompt's own projects and addresses", () => {
       ["verifyProjectDomain", (s: ReturnType<typeof createVercelSites>, domain: string) => s.verifyProjectDomain("prj_1", domain)],
       ["getDomainConfig", (s: ReturnType<typeof createVercelSites>, domain: string) => s.getDomainConfig(domain, "prj_1")],
       ["addDomain's redirect", (s: ReturnType<typeof createVercelSites>, domain: string) => s.addDomain("prj_1", "www.physio.com", { to: domain, statusCode: 308 })],
+      ["updateDomainRedirect", (s: ReturnType<typeof createVercelSites>, domain: string) => s.updateDomainRedirect("prj_1", domain, null)],
+      ["updateDomainRedirect's redirect", (s: ReturnType<typeof createVercelSites>, domain: string) => s.updateDomainRedirect("prj_1", "www.physio.com", { to: domain, statusCode: 308 })],
     ])("%s refuses a reserved domain or AppxPrompt's own address before any request", async (_label, act) => {
       for (const domain of ["studio.appxprompt.io", "status.example.org", "mysite.vercel.app", "appxprompt.com", "www.appxprompt.com"]) {
         const { impl, calls } = fakeFetch({})

@@ -145,6 +145,51 @@ export function customDomainNames(domain: string): string[] {
   return companion ? [primary, companion.name] : [primary]
 }
 
+/**
+ * The site's custom domains: the connected one and, while it's being replaced (D4), the pending one, neither twice.
+ * Each brings its companion along wherever they're used.
+ */
+export function siteCustomDomains(row: CustomDomainRow): string[] {
+  const domains = [row.customDomain, row.pendingDomain].flatMap((domain) => (domain ? [customDomainPair(domain).primary] : []))
+  return [...new Set(domains)]
+}
+
+/** A domain on a project, and the domain it redirects to, if any. */
+export type DomainEntry = { name: string; redirect: string | null }
+
+/**
+ * `domains` in the order to remove them: a domain only once nothing left in the list redirects to it, so a
+ * redirect is always removed before its target. A cycle, which Vercel shouldn't allow, is broken anywhere.
+ */
+export function removalOrder<T extends DomainEntry>(domains: readonly T[]): T[] {
+  const left = [...domains]
+  const ordered: T[] = []
+  const target = (entry: DomainEntry) => entry.redirect?.toLowerCase() ?? null
+  while (left.length > 0) {
+    const free = left.findIndex((entry) => !left.some((other) => other !== entry && target(other) === entry.name.toLowerCase()))
+    ordered.push(...left.splice(free === -1 ? 0 : free, 1))
+  }
+  return ordered
+}
+
+/** The custom domain's pair in removal order: the companion, which redirects to the primary, first. */
+export function customDomainRemovalOrder(domain: string): string[] {
+  const { primary, companion } = customDomainPair(domain)
+  return companion ? [companion.name, primary] : [primary]
+}
+
+type CustomDomainRow = { customDomain: string | null; pendingDomain: string | null }
+
+/** The custom domains a suspended site parks on the holding project, each with its companion, primary first. */
+export function parkedDomains(row: CustomDomainRow): string[] {
+  return [...new Set(siteCustomDomains(row).flatMap(customDomainNames))]
+}
+
+/** The same, in the order they come off the holding project: each companion before its primary. */
+export function unparkOrder(row: CustomDomainRow): string[] {
+  return [...new Set(siteCustomDomains(row).flatMap(customDomainRemovalOrder))]
+}
+
 /** `host` as DNS providers ask for it: "@" for the apex, otherwise the part before the apex. */
 export function relativeDnsName(host: string, apexName: string): string {
   if (host === apexName) return "@"

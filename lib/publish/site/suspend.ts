@@ -7,7 +7,7 @@
 // deployment URLs.
 
 import type { SitePublish } from "@/db"
-import { customDomainNames } from "@/lib/publish/site/domains"
+import { parkedDomains, unparkOrder } from "@/lib/publish/site/domains"
 import type { SitePublishDeps, SiteSites } from "@/lib/publish/site/publish"
 import { reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
 import { DomainInUseError } from "@/lib/publish/site/vercel"
@@ -38,20 +38,19 @@ export async function suspendSite(deps: SuspendDeps, projectId: string, input: {
   const row = await deps.store.suspend(projectId, { ...input, at: new Date(deps.now()) })
   const { vercel, config } = sitesOf(deps)
   if (row.vercelProjectId) await removeSiteDomains(vercel, row.vercelProjectId)
-  if (row.customDomain) {
-    // Parked plainly, the companion too: the holding page answers both, so nothing on it redirects.
-    for (const domain of customDomainNames(row.customDomain)) {
-      try {
-        await vercel.addDomain(config.holdingProject, domain)
-      } catch (error) {
-        // Another project has it, so there's nothing to hold it against.
-        if (!(error instanceof DomainInUseError)) throw error
-        console.error(`Suspending the website of project ${projectId}: another Vercel project holds one of its custom domains.`)
-      }
+  // Parked plainly, each companion too: the holding page answers them all, so nothing on it redirects.
+  for (const domain of parkedDomains(row)) {
+    try {
+      await vercel.addDomain(config.holdingProject, domain)
+    } catch (error) {
+      // Another project has it, so there's nothing to hold it against.
+      if (!(error instanceof DomainInUseError)) throw error
+      console.error(`Suspending the website of project ${projectId}: another Vercel project holds one of its custom domains.`)
     }
   }
   return row
 }
+
 
 /**
  * Puts a suspended site back: its custom domain and companion leave the holding project, the row goes back to ready
@@ -63,13 +62,18 @@ export async function unsuspendSite(deps: SuspendDeps, projectId: string): Promi
   const { vercel, config } = sitesOf(deps)
   const before = await deps.store.get(projectId)
   if (!before) return null
-  if (before.status === "suspended" && before.customDomain) {
-    for (const domain of customDomainNames(before.customDomain)) await vercel.removeDomain(config.holdingProject, domain)
+  if (before.status === "suspended") {
+    for (const domain of unparkOrder(before)) await vercel.removeDomain(config.holdingProject, domain)
   }
   const row = (await deps.store.unsuspend(projectId)) ?? (await deps.store.get(projectId))
   if (row?.status !== "ready" || !row.vercelProjectId || !row.name) return row
   const plan = (await deps.ownerPlan(projectId)) ?? "free"
-  const outcome = await reconcileSiteDomains(vercel, config, { vercelProjectId: row.vercelProjectId, name: row.name, customDomain: row.customDomain }, plan)
+  const outcome = await reconcileSiteDomains(
+    vercel,
+    config,
+    { vercelProjectId: row.vercelProjectId, name: row.name, customDomain: row.customDomain, pendingDomain: row.pendingDomain },
+    plan,
+  )
   if (outcome === "in-use") console.error(`Restoring the website of project ${projectId}: another project holds one of its domains.`)
   return row
 }

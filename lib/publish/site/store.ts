@@ -32,7 +32,7 @@ const ATTEMPT_FIELDS = ["step", "gateStep", "deploymentId", "vercelProjectId"] a
 export type SitePublishAttemptPatch = Partial<Pick<SitePublish, (typeof ATTEMPT_FIELDS)[number]>>
 
 export type SitePublishOutcome =
-  /** `dropCustomDomain`: the owner's plan has no custom domain, so going live took it off and forgets it (P8-R1). */
+  /** `dropCustomDomain`: the owner's plan has no custom domain, so going live took them off and forgets them (P8-R1). */
   | { status: "ready"; liveUrl: string; publishedAt: Date; dropCustomDomain?: boolean }
   | { status: "failed"; error: string; errorOutput: string | null }
 
@@ -54,7 +54,8 @@ export interface SitePublishStore {
   recordUploadFiles(projectId: string, attemptId: string, files: SiteDeploymentFile[], expect?: StageExpectation): Promise<SitePublish | null>
   /**
    * Ends the running publish `attemptId`, with the same guards, and clears `upload_files`. Ready, in the same write,
-   * makes them `live_files`, and with `dropCustomDomain` clears the custom domain and its status. A failure leaves the
+   * makes them `live_files`, and with `dropCustomDomain` clears the custom domain, its status and a pending
+   * replacement. A failure leaves the
    * live address and `live_files` as they were, and clears `env_fingerprint` and `files_fingerprint`: what it synced
    * and shipped may not be what the live deployment runs with.
    */
@@ -182,7 +183,7 @@ export function outcomeValues(outcome: SitePublishOutcome) {
     return { status: "failed" as const, step: null, gateStep: null, error: outcome.error, errorOutput: clipErrorOutput(outcome.errorOutput) }
   }
   const ready = { status: "ready" as const, step: null, gateStep: null, liveUrl: outcome.liveUrl, publishedAt: outcome.publishedAt, error: null, errorOutput: null }
-  return outcome.dropCustomDomain ? { ...ready, customDomain: null, customDomainStatus: null } : ready
+  return outcome.dropCustomDomain ? { ...ready, customDomain: null, customDomainStatus: null, pendingDomain: null } : ready
 }
 
 function isUniqueViolation(error: unknown): boolean {

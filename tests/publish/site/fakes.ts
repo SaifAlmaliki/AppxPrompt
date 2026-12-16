@@ -45,6 +45,8 @@ export function fakeVercel() {
     getProjectDomain: [] as [string, string][],
     verifyProjectDomain: [] as [string, string][],
     getDomainConfig: [] as [string, string][],
+    /** `[projectId, domain, the redirect's target or null]`. */
+    updateDomainRedirect: [] as [string, string, string | null][],
     removeDomain: [] as [string, string][],
     deleteProject: [] as string[],
   }
@@ -163,7 +165,7 @@ export function fakeVercel() {
     async listDomains(projectId) {
       calls.listDomains.push(projectId)
       maybeFail("listDomains")
-      return [...(domains.get(projectId) ?? [])]
+      return (domains.get(projectId) ?? []).map((name) => ({ name, redirect: redirects.get(`${projectId} ${name}`) ?? null }))
     },
     async addDomain(projectId, domain, redirect) {
       calls.addDomain.push(redirect ? [projectId, domain, redirect.to] : [projectId, domain])
@@ -190,10 +192,24 @@ export function fakeVercel() {
       maybeFail("getDomainConfig")
       return { misconfigured: !verified.has(domain), recommendedIPv4: [{ rank: 1, value: ["76.76.21.21"] }], recommendedCNAME: [{ rank: 1, value: "cname.vercel-dns.com." }] }
     },
+    async updateDomainRedirect(projectId, domain, redirect) {
+      calls.updateDomainRedirect.push([projectId, domain, redirect?.to ?? null])
+      maybeFail("updateDomainRedirect")
+      if (!(domains.get(projectId) ?? []).includes(domain)) throw new VercelError("PATCH", "/v9/projects/:project/domains/:domain", 404, "not_found", null)
+      if (redirect) redirects.set(`${projectId} ${domain}`, redirect.to)
+      else redirects.delete(`${projectId} ${domain}`)
+      return projectDomain(projectId, domain)!
+    },
     async removeDomain(projectId, domain) {
       calls.removeDomain.push([projectId, domain])
       maybeFail("removeDomain")
-      domains.set(projectId, (domains.get(projectId) ?? []).filter((name) => name !== domain))
+      // Cautious: Vercel doesn't document refusing it, but this fake refuses to remove a domain another one on the
+      // project still redirects to, so every caller has to take the redirect off first.
+      const list = domains.get(projectId) ?? []
+      if (list.some((name) => name !== domain && redirects.get(`${projectId} ${name}`) === domain)) {
+        throw new VercelError("DELETE", "/v9/projects/:project/domains/:domain", 400, "domain_is_redirect_target", null)
+      }
+      domains.set(projectId, list.filter((name) => name !== domain))
       redirects.delete(`${projectId} ${domain}`)
     },
     async deleteProject(idOrName) {
@@ -303,6 +319,7 @@ export function blankSitePublish(projectId: string, now = new Date()): SitePubli
     badge: true,
     customDomain: null,
     customDomainStatus: null,
+    pendingDomain: null,
     startedAt: null,
     checkedAt: null,
     publishedAt: null,

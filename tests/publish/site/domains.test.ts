@@ -4,14 +4,56 @@ import { PLANS, isUpgradeReason } from "@/lib/plans"
 import {
   apexOf,
   companionFor,
+  customDomainRemovalOrder,
   dnsRecordsFor,
   domainStatus,
   normalizeCustomDomain,
+  parkedDomains,
   relativeDnsName,
+  removalOrder,
   reservedDomainProblem,
+  siteCustomDomains,
+  unparkOrder,
   type VercelDomainConfig,
   type VercelProjectDomain,
 } from "@/lib/publish/site/domains"
+
+describe("removal order", () => {
+  const names = (entries: { name: string }[]) => entries.map((entry) => entry.name)
+
+  it("puts each redirect before its target, along a chain, whatever case the redirect has", () => {
+    expect(
+      names(
+        removalOrder([
+          { name: "c.example.com", redirect: null },
+          { name: "b.example.com", redirect: "C.example.com" },
+          { name: "a.example.com", redirect: "b.example.com" },
+          { name: "other.example.org", redirect: null },
+        ]),
+      ),
+    ).toEqual(["a.example.com", "b.example.com", "c.example.com", "other.example.org"])
+  })
+
+  it("keeps everything once, even in a cycle", () => {
+    const ordered = removalOrder([
+      { name: "a.example.com", redirect: "b.example.com" },
+      { name: "b.example.com", redirect: "a.example.com" },
+    ])
+    expect(names(ordered).sort()).toEqual(["a.example.com", "b.example.com"])
+  })
+
+  it("takes a pair's companion off before its primary, and parks the connected and pending pairs", () => {
+    expect(customDomainRemovalOrder("physio.com")).toEqual(["www.physio.com", "physio.com"])
+    expect(customDomainRemovalOrder("www.physio.com")).toEqual(["physio.com", "www.physio.com"])
+    expect(customDomainRemovalOrder("book.physio.com")).toEqual(["book.physio.com"])
+    const row = { customDomain: "physio.com", pendingDomain: "Book.Physio.co.uk" }
+    expect(siteCustomDomains(row)).toEqual(["physio.com", "book.physio.co.uk"])
+    expect(parkedDomains(row)).toEqual(["physio.com", "www.physio.com", "book.physio.co.uk"])
+    expect(unparkOrder(row)).toEqual(["www.physio.com", "physio.com", "book.physio.co.uk"])
+    expect(parkedDomains({ customDomain: "physio.com", pendingDomain: "www.physio.com" })).toEqual(["physio.com", "www.physio.com"])
+    expect(parkedDomains({ customDomain: null, pendingDomain: null })).toEqual([])
+  })
+})
 
 const unverifiedApex: VercelProjectDomain = {
   name: "example.com",

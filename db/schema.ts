@@ -693,6 +693,11 @@ export const sitePublishes = pgTable(
     badge: boolean("badge").default(true).notNull(),
     customDomain: text("custom_domain"),
     customDomainStatus: text("custom_domain_status"),
+    /**
+     * A custom domain replacing `customDomain`, until it's connected (D4): the old pair keeps serving while both are
+     * on the project, and a publish keeps both. Connecting it moves it to `customDomain` and takes the old pair off.
+     */
+    pendingDomain: text("pending_domain"),
     startedAt: timestamp("started_at"),
     checkedAt: timestamp("checked_at"),
     publishedAt: timestamp("published_at"),
@@ -732,6 +737,9 @@ export const sitePublishes = pgTable(
     uniqueIndex("site_publishes_custom_domain_idx")
       .on(sql`lower(custom_domain)`)
       .where(sql`custom_domain is not null`),
+    uniqueIndex("site_publishes_pending_domain_idx")
+      .on(sql`lower(pending_domain)`)
+      .where(sql`pending_domain is not null`),
   ]
 );
 

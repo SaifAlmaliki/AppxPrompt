@@ -1170,21 +1170,23 @@ describe("teardown", () => {
     const c = setup()
     c.seed({ status: "suspended", customDomain: "physio.com", vercelProjectId: "prj_1" })
     await c.publisher.teardown(ID)
+    // The companion first, as it would redirect to the domain.
     expect(c.vercel.calls.removeDomain).toEqual([
-      ["prj_holding", "physio.com"],
       ["prj_holding", "www.physio.com"],
+      ["prj_holding", "physio.com"],
     ])
     expect(c.vercel.calls.deleteProject).toEqual([`site-${ID}`])
     expect(c.store.rows.has(ID)).toBe(true)
   })
 
-  it("frees a www-primary pair, and a subdomain alone", async () => {
-    for (const [domain, freed] of [
-      ["www.physio.com", ["www.physio.com", "physio.com"]],
-      ["book.physio.com", ["book.physio.com"]],
+  it("frees a www-primary pair apex first, a subdomain alone, and a pending replacement's pair too", async () => {
+    for (const [values, freed] of [
+      [{ customDomain: "www.physio.com" }, ["physio.com", "www.physio.com"]],
+      [{ customDomain: "book.physio.com" }, ["book.physio.com"]],
+      [{ customDomain: "physio.com", pendingDomain: "book.physio.co.uk" }, ["www.physio.com", "physio.com", "book.physio.co.uk"]],
     ] as const) {
       const c = setup()
-      c.seed({ status: "suspended", customDomain: domain, vercelProjectId: "prj_1" })
+      c.seed({ status: "suspended", vercelProjectId: "prj_1", ...values })
       await c.publisher.teardown(ID)
       expect(c.vercel.calls.removeDomain).toEqual(freed.map((name) => ["prj_holding", name]))
     }

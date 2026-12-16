@@ -6,7 +6,14 @@
 import { createHash } from "node:crypto"
 
 import type { SitesConfig } from "@/lib/publish/site/config"
-import { apexOf, reservedDomainProblem, reservedDomainRoots, type VercelDomainConfig, type VercelProjectDomain } from "@/lib/publish/site/domains"
+import {
+  apexOf,
+  reservedDomainProblem,
+  reservedDomainRoots,
+  type DomainEntry,
+  type VercelDomainConfig,
+  type VercelProjectDomain,
+} from "@/lib/publish/site/domains"
 import { RESERVED_SITE_NAMES } from "@/lib/publish/site/names"
 
 const BASE_URL = "https://api.vercel.com"
@@ -100,7 +107,8 @@ export interface VercelSites {
   getDeployment(id: string): Promise<{ state: DeploymentState; errorMessage: string | null }>
   findDeploymentByMeta(projectId: string, key: string, value: string): Promise<string | null>
   buildLogTail(id: string, lines?: number): Promise<string>
-  listDomains(projectId: string): Promise<string[]>
+  /** The project's domains, each with the domain it redirects to. */
+  listDomains(projectId: string): Promise<DomainEntry[]>
   /**
    * Adds `domain` to the project, redirecting to `redirect.to` when given. One already on the project counts as
    * added. Throws DomainInUseError when another project has it, or the team may not use it.
@@ -115,6 +123,8 @@ export interface VercelSites {
   verifyProjectDomain(projectId: string, domain: string): Promise<VercelProjectDomain>
   /** How the domain's DNS points, as the project would be given it. */
   getDomainConfig(domain: string, projectId: string): Promise<VercelDomainConfig>
+  /** Makes a domain already on the project redirect to `redirect.to`, or, with null, not redirect at all. */
+  updateDomainRedirect(projectId: string, domain: string, redirect: DomainRedirect | null): Promise<VercelProjectDomain>
   removeDomain(projectId: string, domain: string): Promise<void>
   deleteProject(idOrName: string): Promise<void>
 }
@@ -302,12 +312,16 @@ export function createVercelSites(
     return reply.status === 404 ? null : siteIdOf("GET", path, reply)
   }
 
-  async function listDomains(projectId: string): Promise<string[]> {
+  async function listDomains(projectId: string): Promise<DomainEntry[]> {
     guardProject("GET", "/v9/projects/:project/domains", projectId)
     const path = `/v9/projects/${segment(projectId)}/domains`
     const reply = await call("GET", path, { query: { limit: String(DOMAINS_LIMIT) } })
     const domains = isRecord(reply.data) && Array.isArray(reply.data.domains) ? reply.data.domains : []
-    return domains.flatMap((domain) => (isRecord(domain) && typeof domain.name === "string" ? [domain.name] : []))
+    return domains.flatMap((domain) =>
+      isRecord(domain) && typeof domain.name === "string"
+        ? [{ name: domain.name, redirect: typeof domain.redirect === "string" && domain.redirect ? domain.redirect : null }]
+        : [],
+    )
   }
 
   async function getProjectDomain(projectId: string, domain: string): Promise<VercelProjectDomain | null> {
@@ -506,6 +520,17 @@ export function createVercelSites(
       const path = `/v6/domains/${segment(domain)}/config`
       const reply = await call("GET", path, { query: { projectIdOrName: projectId }, redact: sentValues(domain, projectId) }, [], route)
       return domainConfigOf(reply.data)
+    },
+
+    async updateDomainRedirect(projectId, domain, redirect) {
+      const route = "/v9/projects/:project/domains/:domain"
+      guardProject("PATCH", route, projectId)
+      guardDomain("PATCH", route, domain, true)
+      if (redirect) guardDomain("PATCH", route, redirect.to, true)
+      const path = `/v9/projects/${segment(projectId)}/domains/${segment(domain)}`
+      const json = redirect ? { redirect: redirect.to, redirectStatusCode: redirect.statusCode } : { redirect: null, redirectStatusCode: null }
+      const reply = await call("PATCH", path, { json, redact: sentValues(domain, redirect?.to, projectId) }, [], route)
+      return projectDomainOf(reply.data, domain)
     },
 
     async removeDomain(projectId, domain) {

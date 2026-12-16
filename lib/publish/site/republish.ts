@@ -25,7 +25,8 @@ export const REPUBLISH_STATUSES = ["ready", "failed"] as const satisfies readonl
 /** A live site that hides the badge, or has a custom domain, when `plan` doesn't allow it. */
 export function republishEligible(row: SitePublish, plan: PlanId): boolean {
   if (!(REPUBLISH_STATUSES as readonly SitePublishStatus[]).includes(row.status) || !row.liveUrl) return false
-  return (!row.badge && !PLANS[plan].removeBadge) || (row.customDomain !== null && !PLANS[plan].customDomain)
+  const hasCustomDomain = row.customDomain !== null || row.pendingDomain !== null
+  return (!row.badge && !PLANS[plan].removeBadge) || (hasCustomDomain && !PLANS[plan].customDomain)
 }
 
 const productionRepublishDeps = (): RepublishDeps => ({
@@ -43,7 +44,7 @@ const productionRepublishDeps = (): RepublishDeps => ({
           eq(projects.userId, userId),
           inArray(sitePublishes.status, [...REPUBLISH_STATUSES]),
           isNotNull(sitePublishes.liveUrl),
-          or(eq(sitePublishes.badge, false), isNotNull(sitePublishes.customDomain)),
+          or(eq(sitePublishes.badge, false), isNotNull(sitePublishes.customDomain), isNotNull(sitePublishes.pendingDomain)),
         ),
       )
     return rows.map((row) => row.site)

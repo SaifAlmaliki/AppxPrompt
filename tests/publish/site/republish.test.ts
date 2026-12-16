@@ -52,20 +52,23 @@ describe("startSystemPublish", () => {
 
   it("after a Pro → Free downgrade, going live removes the domain and its www, then forgets the domain (P8-R1)", async () => {
     const c = publisherHarness({ ownerPlan: async () => "free" })
-    livePro(c, { customDomainStatus: "connected" })
-    c.vercel.domains.set("prj_1", [HOST, "physio.com", "www.physio.com"])
+    livePro(c, { customDomainStatus: "connected", pendingDomain: "book.physio.co.uk" })
+    c.vercel.domains.set("prj_1", [HOST, "physio.com", "www.physio.com", "book.physio.co.uk"])
+    c.vercel.redirects.set("prj_1 www.physio.com", "physio.com")
     await c.publisher.startSystemPublish(ID)
     await c.settle()
     // Not before going live: the deployment that drops them must be READY first.
-    expect((await c.store.get(ID))!).toMatchObject({ customDomain: "physio.com", customDomainStatus: "connected" })
+    expect((await c.store.get(ID))!).toMatchObject({ customDomain: "physio.com", customDomainStatus: "connected", pendingDomain: "book.physio.co.uk" })
     c.vercel.state((await c.store.get(ID))!.deploymentId!, "ready")
     c.clock.advance(15_000)
     const live = (await c.publisher.refresh(ID))!
-    expect(live).toMatchObject({ status: "ready", liveUrl: `https://${HOST}`, customDomain: null, customDomainStatus: null })
+    expect(live).toMatchObject({ status: "ready", liveUrl: `https://${HOST}`, customDomain: null, customDomainStatus: null, pendingDomain: null })
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST])
+    // The www redirects to the apex, so it comes off first.
     expect(c.vercel.calls.removeDomain).toEqual([
-      ["prj_1", "physio.com"],
       ["prj_1", "www.physio.com"],
+      ["prj_1", "physio.com"],
+      ["prj_1", "book.physio.co.uk"],
     ])
   })
 
@@ -132,6 +135,8 @@ describe("republishEligible", () => {
     expect(republishEligible(live({ badge: false }), "free")).toBe(true)
     expect(republishEligible(live({ customDomain: "physio.com" }), "free")).toBe(true)
     expect(republishEligible(live({ badge: false, customDomain: "physio.com" }), "free")).toBe(true)
+    expect(republishEligible(live({ pendingDomain: "physio.com" }), "free")).toBe(true)
+    expect(republishEligible(live({ pendingDomain: "physio.com" }), "pro")).toBe(false)
   })
 
   it("is a live site whose last update failed, since the live version is still the one without the badge", () => {

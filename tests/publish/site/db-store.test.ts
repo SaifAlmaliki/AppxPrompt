@@ -412,9 +412,10 @@ describe("dbSitePublishStore going live after a downgrade (P8-R1)", () => {
     await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0, dropCustomDomain: true })
     await dbSitePublishStore.finishAttempt("p1", "att-1", { status: "ready", liveUrl: "https://a.appxprompt.com", publishedAt: T0 })
     const [dropped, kept] = fake.state.sets
-    expect(dropped).toMatchObject({ status: "ready", customDomain: null, customDomainStatus: null })
+    expect(dropped).toMatchObject({ status: "ready", customDomain: null, customDomainStatus: null, pendingDomain: null })
     expect(fake.state.wheres[0]).toContain('"site_publishes"."attempt_id" = $')
     expect(kept).not.toHaveProperty("customDomain")
     expect(kept).not.toHaveProperty("customDomainStatus")
+    expect(kept).not.toHaveProperty("pendingDomain")
   })
 })

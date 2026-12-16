@@ -19,7 +19,7 @@ import { PublishBlockedError } from "@/lib/publish/builds"
 import { applicationFailure, failureText, storeFailure } from "@/lib/publish/errors"
 import { BADGE_PATH, isPublishedPath, PublishBundleError, publishedBinaryFiles, publishFiles, siteFilesFingerprint } from "@/lib/publish/site/bundle"
 import { siteHost, siteProjectName, sitePublishOpen, sitesConfig, type SitesConfig } from "@/lib/publish/site/config"
-import { customDomainNames } from "@/lib/publish/site/domains"
+import { unparkOrder } from "@/lib/publish/site/domains"
 import {
   EnvFileError,
   envRequirements,
@@ -675,7 +675,12 @@ export function createSitePublisher(deps: SitePublishDeps) {
     const plan = (await deps.ownerPlan(row.projectId)) ?? "free"
     let outcome: "done" | "in-use"
     try {
-      outcome = await reconcileSiteDomains(sites.vercel, sites.config, { vercelProjectId: going.vercelProjectId, name: going.name, customDomain: going.customDomain }, plan)
+      outcome = await reconcileSiteDomains(
+        sites.vercel,
+        sites.config,
+        { vercelProjectId: going.vercelProjectId, name: going.name, customDomain: going.customDomain, pendingDomain: going.pendingDomain },
+        plan,
+      )
     } catch (error) {
       logFailure(row.projectId, "its domains", error)
       // Vercel's side is tried again on every look, until the publish has run for PUBLISH_STALE_MS; anything else
@@ -956,7 +961,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
 
   /**
    * Takes the site offline: stops a running publish, so its next guarded write fails and it can't make the project
-   * again, then frees a suspended site's custom domain and its companion from the holding project and deletes its
+   * again, then frees a suspended site's custom domains and companions from the holding project and deletes its
    * Vercel project, by name so a project whose id was never saved goes too. Deleting the row is the caller's
    * (`releaseAndForget`).
    */
@@ -968,8 +973,8 @@ export function createSitePublisher(deps: SitePublishDeps) {
       throw new Error("The sites team isn't configured, so the website's Vercel project can't be deleted.")
     }
     await deps.store.stopAttempt(projectId)
-    if (row?.status === "suspended" && row.customDomain) {
-      for (const domain of customDomainNames(row.customDomain)) await sites.vercel.removeDomain(sites.config.holdingProject, domain)
+    if (row?.status === "suspended") {
+      for (const domain of unparkOrder(row)) await sites.vercel.removeDomain(sites.config.holdingProject, domain)
     }
     await sites.vercel.deleteProject(siteProjectName(projectId))
   }

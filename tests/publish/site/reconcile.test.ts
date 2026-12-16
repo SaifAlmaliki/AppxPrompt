@@ -7,7 +7,7 @@ import { DomainInUseError, VercelError } from "@/lib/publish/site/vercel"
 import { fakeVercel } from "./fakes"
 
 const CONFIG: SitesConfig = { token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_holding", shared: false, protectedProjects: new Set() }
-const ROW = { vercelProjectId: "prj_1", name: "physio-x7k2", customDomain: null }
+const ROW = { vercelProjectId: "prj_1", name: "physio-x7k2", customDomain: null, pendingDomain: null }
 
 describe("reconcileSiteDomains", () => {
   it("adds the site's host and removes the automatic and former domains", async () => {
@@ -56,18 +56,103 @@ describe("reconcileSiteDomains", () => {
 
     const free = fakeVercel()
     free.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+    free.redirects.set("prj_1 www.physio.com", "physio.com")
     await reconcileSiteDomains(free.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "free")
     expect(free.calls.addDomain).toEqual([])
-    expect(free.calls.removeDomain.map(([, domain]) => domain).sort()).toEqual(["physio.com", "www.physio.com"])
+    // The www redirects to the apex, so it comes off first.
+    expect(free.calls.removeDomain).toEqual([
+      ["prj_1", "www.physio.com"],
+      ["prj_1", "physio.com"],
+    ])
     expect(free.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com"])
+  })
+
+  it("removes each redirect before its target, whatever order Vercel lists them in", async () => {
+    for (const listed of [
+      ["physio.com", "www.physio.com", "physio-x7k2.appxprompt.com"],
+      ["www.physio.com", "physio.com", "physio-x7k2.appxprompt.com"],
+    ]) {
+      const vercel = fakeVercel()
+      vercel.domains.set("prj_1", listed)
+      vercel.redirects.set("prj_1 www.physio.com", "physio.com")
+      await reconcileSiteDomains(vercel.vercel, CONFIG, ROW, "pro")
+      expect(vercel.calls.removeDomain.map(([, domain]) => domain)).toEqual(["www.physio.com", "physio.com"])
+    }
+  })
+
+  it("removes a www-primary pair after a downgrade apex first, since the apex redirects to the www", async () => {
+    const vercel = fakeVercel()
+    vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "www.physio.com", "physio.com"])
+    vercel.redirects.set("prj_1 physio.com", "www.physio.com")
+    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "www.physio.com" }, "free")
+    expect(vercel.calls.removeDomain.map(([, domain]) => domain)).toEqual(["physio.com", "www.physio.com"])
+  })
+
+  it("fixes a companion already on the project with a missing or wrong redirect", async () => {
+    for (const redirect of [null, "old.example.org"]) {
+      const vercel = fakeVercel()
+      vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+      if (redirect) vercel.redirects.set("prj_1 www.physio.com", redirect)
+      await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro")
+      expect(vercel.calls.addDomain).toEqual([])
+      expect(vercel.calls.updateDomainRedirect).toEqual([["prj_1", "www.physio.com", "physio.com"]])
+      expect(vercel.redirects.get("prj_1 www.physio.com")).toBe("physio.com")
+      expect(vercel.calls.removeDomain).toEqual([])
+    }
+  })
+
+  it("takes the redirect off a primary that has one, as after the owner swapped apex and www", async () => {
+    const vercel = fakeVercel()
+    vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+    vercel.redirects.set("prj_1 www.physio.com", "physio.com")
+    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "www.physio.com" }, "pro")
+    expect(vercel.calls.updateDomainRedirect).toEqual([
+      ["prj_1", "www.physio.com", null],
+      ["prj_1", "physio.com", "www.physio.com"],
+    ])
+    expect(vercel.redirects.get("prj_1 physio.com")).toBe("www.physio.com")
+    expect(vercel.redirects.has("prj_1 www.physio.com")).toBe(false)
+  })
+
+  it("leaves a companion whose redirect is right as it is", async () => {
+    const vercel = fakeVercel()
+    vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+    vercel.redirects.set("prj_1 www.physio.com", "Physio.com")
+    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro")
+    expect(vercel.calls.updateDomainRedirect).toEqual([])
+  })
+
+  it("keeps a pending replacement (D4) and its companion beside the connected pair on Pro, and drops all four on Free", async () => {
+    const row = { ...ROW, customDomain: "physio.com", pendingDomain: "physioclinic.co.uk" }
+    expect(wantedSiteDomains(CONFIG, row, "pro").map((d) => [d.name, d.redirectTo ?? null])).toEqual([
+      ["physio-x7k2.appxprompt.com", null],
+      ["physio.com", null],
+      ["www.physio.com", "physio.com"],
+      ["physioclinic.co.uk", null],
+      ["www.physioclinic.co.uk", "physioclinic.co.uk"],
+    ])
+    const vercel = fakeVercel()
+    vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com", "physioclinic.co.uk", "www.physioclinic.co.uk"])
+    vercel.redirects.set("prj_1 www.physio.com", "physio.com")
+    vercel.redirects.set("prj_1 www.physioclinic.co.uk", "physioclinic.co.uk")
+    await reconcileSiteDomains(vercel.vercel, CONFIG, row, "pro")
+    expect(vercel.calls.removeDomain).toEqual([])
+    await reconcileSiteDomains(vercel.vercel, CONFIG, row, "free")
+    expect(vercel.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com"])
+  })
+
+  it("lets a pending www that replaces its own apex keep the connected pair's roles until it's connected", () => {
+    const row = { ...ROW, customDomain: "physio.com", pendingDomain: "www.physio.com" }
+    expect(wantedSiteDomains(CONFIG, row, "pro")).toEqual([{ name: "physio-x7k2.appxprompt.com" }, { name: "physio.com" }, { name: "www.physio.com", redirectTo: "physio.com" }])
   })
 
   it("keeps a www domain the owner chose, with the apex redirecting to it", async () => {
     const vercel = fakeVercel()
     vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "old.example.org"])
     expect(await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "WWW.Physio.com" }, "pro")).toBe("done")
-    // The apex is on the project already, so only the www is added.
+    // The apex is on the project already, so only the www is added, and the apex is made to redirect to it.
     expect(vercel.calls.addDomain).toEqual([["prj_1", "www.physio.com"]])
+    expect(vercel.calls.updateDomainRedirect).toEqual([["prj_1", "physio.com", "www.physio.com"]])
     expect(vercel.calls.removeDomain).toEqual([["prj_1", "old.example.org"]])
     expect(vercel.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
   })
