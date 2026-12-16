@@ -2153,7 +2153,8 @@
     "sitePublishRedeployFailed": "Your site couldn't be updated with its new service settings, so the version that was online stays online with the old ones. Publish again to use the new ones.",
     "siteDeleteFailed": "We couldn't take the website offline, so the project wasn't deleted. Try again.",
     "siteBadgeLocked": "Removing the badge is part of Pro.",
-    "siteCheckFailed": "Couldn't check on your site. Try again."
+    "siteCheckFailed": "Couldn't check on your site. Try again.",
+    "domainTooManyChanges": "You've changed this site's domain too many times today. Try again tomorrow."
   },
   "status": {
     "readingMessage": "Reading your message…",

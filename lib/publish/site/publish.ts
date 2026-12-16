@@ -36,6 +36,7 @@ import {
   type SiteEnvContext,
 } from "@/lib/publish/site/env"
 import { normalizeSiteName, randomSuffix, siteNameFor, siteNameProblem } from "@/lib/publish/site/names"
+import { createOwnershipCheck, dnsResolveTxt, ownsDomainFor, type DomainOwnershipCheck } from "@/lib/publish/site/ownership"
 import { reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
 import {
   type AttemptStage,
@@ -86,7 +87,11 @@ const UPLOAD_CONCURRENCY = 8
 const NAME_TRIES = 5
 const ENV_PATH = "lib/env.ts"
 
-export type SiteSites = { vercel: VercelSites; config: SitesConfig }
+/**
+ * `ownership`: AppxPrompt's own ownership check for a custom domain (P8-R2), which every add of one waits for.
+ * Without it, no custom domain is added; those already attached stay.
+ */
+export type SiteSites = { vercel: VercelSites; config: SitesConfig; ownership?: DomainOwnershipCheck }
 
 /** The gate's answer, or `vmLost` when the stored files couldn't be written into the VM: the VM is opened again. */
 export type SiteGateResult = GateResult | { ok: false; vmLost: true }
@@ -680,6 +685,7 @@ export function createSitePublisher(deps: SitePublishDeps) {
         sites.config,
         { vercelProjectId: going.vercelProjectId, name: going.name, customDomain: going.customDomain, pendingDomain: going.pendingDomain },
         plan,
+        ownsDomainFor(sites, row.projectId),
       )
     } catch (error) {
       logFailure(row.projectId, "its domains", error)
@@ -1012,7 +1018,7 @@ export function productionSiteDeps(): SitePublishDeps {
       const config = sitesConfig()
       if (!config) return null
       const key = [config.token, config.teamId, config.domain, config.holdingProject, [...config.protectedProjects].join(",")].join("\n")
-      if (sites?.key !== key) sites = { key, value: { config, vercel: createVercelSites(config) } }
+      if (sites?.key !== key) sites = { key, value: { config, vercel: createVercelSites(config), ownership: createOwnershipCheck(dnsResolveTxt) } }
       return sites.value
     },
     publishingAvailable: () => sitePublishOpen(),

@@ -14,6 +14,7 @@ import {
   stageIs,
   type SitePublishStore,
 } from "@/lib/publish/site/store"
+import type { SiteDomainStore } from "@/lib/publish/site/domain-service"
 import { apexOf, type VercelProjectDomain } from "@/lib/publish/site/domains"
 import { VercelError, VercelMissingFilesError, type DeploymentState, type SiteDeploymentFile, type SiteEnvVar, type VercelSites } from "@/lib/publish/site/vercel"
 
@@ -58,6 +59,8 @@ export function fakeVercel() {
   const redirects = new Map<string, string>()
   /** Domains Vercel has verified for their project. Everything else is unverified, and misconfigured. */
   const verified = new Set<string>()
+  /** Verified domains whose DNS still doesn't point at Vercel. */
+  const unpointed = new Set<string>()
   const deployments = new Map<string, FakeDeployment>()
   /** The team's files, by sha: what a deployment may name without sending it again. */
   const uploads = new Map<string, Buffer>()
@@ -190,7 +193,7 @@ export function fakeVercel() {
     async getDomainConfig(domain, projectId) {
       calls.getDomainConfig.push([domain, projectId])
       maybeFail("getDomainConfig")
-      return { misconfigured: !verified.has(domain), recommendedIPv4: [{ rank: 1, value: ["76.76.21.21"] }], recommendedCNAME: [{ rank: 1, value: "cname.vercel-dns.com." }] }
+      return { misconfigured: !verified.has(domain) || unpointed.has(domain), recommendedIPv4: [{ rank: 1, value: ["76.76.21.21"] }], recommendedCNAME: [{ rank: 1, value: "cname.vercel-dns.com." }] }
     },
     async updateDomainRedirect(projectId, domain, redirect) {
       calls.updateDomainRedirect.push([projectId, domain, redirect?.to ?? null])
@@ -228,6 +231,11 @@ export function fakeVercel() {
     /** Vercel verifies `domain` for whichever project has it, and finds it pointed. */
     verify(domain: string) {
       verified.add(domain)
+    },
+    /** Vercel has verified `domain`, but its DNS doesn't point at Vercel. */
+    misconfigure(domain: string) {
+      verified.add(domain)
+      unpointed.add(domain)
     },
     deployments,
     uploads,
@@ -335,6 +343,38 @@ export function blankSitePublish(projectId: string, now = new Date()): SitePubli
     redeployCount: 0,
     createdAt: now,
     updatedAt: now,
+  }
+}
+
+/**
+ * A SiteDomainStore over `rows`, with the database one's guards: a write applies only while both domain columns are
+ * what the caller read and the site isn't suspended, and each column is unique, case-insensitively, as 0028's
+ * indexes make it.
+ */
+export function memorySiteDomainStore(rows: Map<string, SitePublish>): SiteDomainStore {
+  const same = (a: string | null, b: string | null) => (a?.toLowerCase() ?? null) === (b?.toLowerCase() ?? null)
+  return {
+    async get(projectId) {
+      const row = rows.get(projectId)
+      return row ? { ...row } : null
+    },
+    async projectUsingDomain(domain, exceptProjectId) {
+      for (const row of rows.values()) {
+        if (row.projectId === exceptProjectId) continue
+        if (same(row.customDomain, domain) || same(row.pendingDomain, domain)) return row.projectId
+      }
+      return null
+    },
+    async updateDomains(projectId, expect, next) {
+      const row = rows.get(projectId)
+      if (!row || row.status === "suspended" || row.customDomain !== expect.customDomain || row.pendingDomain !== expect.pendingDomain) return "stale"
+      for (const other of rows.values()) {
+        if (other.projectId === projectId) continue
+        if ((next.customDomain && same(other.customDomain, next.customDomain)) || (next.pendingDomain && same(other.pendingDomain, next.pendingDomain))) return "in-use"
+      }
+      rows.set(projectId, { ...row, ...next, updatedAt: new Date() })
+      return "done"
+    },
   }
 }
 

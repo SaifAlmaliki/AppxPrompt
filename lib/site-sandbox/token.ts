@@ -61,6 +61,15 @@ export function createSiteOwnerToken(
   return `${payload}.${sign(siteOwnerSecret(projectId, target), `owner-link:${payload}`)}`
 }
 
+/**
+ * The token AppxPrompt's own ownership record for a custom domain carries (`_appxprompt.<domain>`). The same every
+ * time for a project and domain, so the owner can add the record before connecting. Public once it's in DNS: it only
+ * says this project may use this domain.
+ */
+export function siteDomainToken(projectId: string, domain: string) {
+  return sign(key(), `site-domain|${projectId}|${domain}`)
+}
+
 export function sitePreviewEnterUrl(domain: string, token: string, to = "/") {
   return `${domain}/appx-enter?t=${token}&to=${encodeURIComponent(to)}`
 }

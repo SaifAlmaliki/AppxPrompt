@@ -7,7 +7,8 @@
 // deployment URLs.
 
 import type { SitePublish } from "@/db"
-import { parkedDomains, unparkOrder } from "@/lib/publish/site/domains"
+import { customDomainNames, siteCustomDomains, unparkOrder } from "@/lib/publish/site/domains"
+import { ownsDomainFor, type OwnershipAnswer } from "@/lib/publish/site/ownership"
 import type { SitePublishDeps, SiteSites } from "@/lib/publish/site/publish"
 import { reconcileSiteDomains, removeSiteDomains } from "@/lib/publish/site/reconcile"
 import { DomainInUseError } from "@/lib/publish/site/vercel"
@@ -31,26 +32,43 @@ function sitesOf(deps: SuspendDeps): SiteSites {
 /**
  * Suspends the site: the row first, so publishing refuses straight away and a running publish's next guarded write
  * fails (going live is one of them, so its domains never come back). Then every domain comes off the site's project,
- * and its custom domain and companion go to the holding project. Works for a project never published too: its row is made
+ * and its custom domain and companion go to the holding project: a pair only when it was on the site's project or
+ * its ownership record matches (P8-R2). Works for a project never published too: its row is made
  * suspended. A Vercel error is thrown with the row left suspended; calling again finishes the job.
  */
 export async function suspendSite(deps: SuspendDeps, projectId: string, input: { by: number; reason: string | null }): Promise<SitePublish> {
   const row = await deps.store.suspend(projectId, { ...input, at: new Date(deps.now()) })
-  const { vercel, config } = sitesOf(deps)
-  if (row.vercelProjectId) await removeSiteDomains(vercel, row.vercelProjectId)
-  // Parked plainly, each companion too: the holding page answers them all, so nothing on it redirects.
-  for (const domain of parkedDomains(row)) {
-    try {
-      await vercel.addDomain(config.holdingProject, domain)
-    } catch (error) {
-      // Another project has it, so there's nothing to hold it against.
-      if (!(error instanceof DomainInUseError)) throw error
-      console.error(`Suspending the website of project ${projectId}: another Vercel project holds one of its custom domains.`)
+  const sites = sitesOf(deps)
+  const { vercel, config } = sites
+  const attached = new Set(row.vercelProjectId ? await removeSiteDomains(vercel, row.vercelProjectId) : [])
+  const parked = new Set<string>()
+  for (const primary of siteCustomDomains(row)) {
+    const names = customDomainNames(primary)
+    // Holding a pair is an add too (P8-R2): only one the site's project had, which was proved when it was added, or
+    // one whose ownership record matches now. A domain the owner typed but never proved isn't the site's to hold.
+    if (!names.some((name) => attached.has(name)) && (await ownershipOf(sites, projectId, primary)) !== "match") {
+      console.error(`Suspending the website of project ${projectId}: a custom domain it never proved is left unparked.`)
+      continue
+    }
+    // Parked plainly, each companion too: the holding page answers them all, so nothing on it redirects.
+    for (const domain of names) {
+      if (parked.has(domain)) continue
+      parked.add(domain)
+      try {
+        await vercel.addDomain(config.holdingProject, domain)
+      } catch (error) {
+        // Another project has it, so there's nothing to hold it against.
+        if (!(error instanceof DomainInUseError)) throw error
+        console.error(`Suspending the website of project ${projectId}: another Vercel project holds one of its custom domains.`)
+      }
     }
   }
   return row
 }
 
+async function ownershipOf(sites: SiteSites, projectId: string, primary: string): Promise<OwnershipAnswer> {
+  return (await ownsDomainFor(sites, projectId)?.(primary)) ?? "unknown"
+}
 
 /**
  * Puts a suspended site back: its custom domain and companion leave the holding project, the row goes back to ready
@@ -59,7 +77,8 @@ export async function suspendSite(deps: SuspendDeps, projectId: string, input: {
  * repeated.
  */
 export async function unsuspendSite(deps: SuspendDeps, projectId: string): Promise<SitePublish | null> {
-  const { vercel, config } = sitesOf(deps)
+  const sites = sitesOf(deps)
+  const { vercel, config } = sites
   const before = await deps.store.get(projectId)
   if (!before) return null
   if (before.status === "suspended") {
@@ -68,11 +87,13 @@ export async function unsuspendSite(deps: SuspendDeps, projectId: string): Promi
   const row = (await deps.store.unsuspend(projectId)) ?? (await deps.store.get(projectId))
   if (row?.status !== "ready" || !row.vercelProjectId || !row.name) return row
   const plan = (await deps.ownerPlan(projectId)) ?? "free"
+  // Every custom domain comes back only once its ownership record matches again (P8-R2).
   const outcome = await reconcileSiteDomains(
     vercel,
     config,
     { vercelProjectId: row.vercelProjectId, name: row.name, customDomain: row.customDomain, pendingDomain: row.pendingDomain },
     plan,
+    ownsDomainFor(sites, projectId),
   )
   if (outcome === "in-use") console.error(`Restoring the website of project ${projectId}: another project holds one of its domains.`)
   return row

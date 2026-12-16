@@ -5,6 +5,7 @@
 import type { SitePublish } from "@/db"
 import { siteHost, type SitesConfig } from "@/lib/publish/site/config"
 import { customDomainPair, removalOrder, siteCustomDomains } from "@/lib/publish/site/domains"
+import type { OwnershipAnswer } from "@/lib/publish/site/ownership"
 import { DomainInUseError, type VercelSites } from "@/lib/publish/site/vercel"
 import { PLANS, type PlanId } from "@/lib/plans"
 
@@ -45,6 +46,9 @@ async function ensureDomain(vercel: VercelSites, projectId: string, domain: Want
   if ((current?.toLowerCase() ?? null) !== (domain.redirectTo ?? null)) await vercel.updateDomainRedirect(projectId, domain.name, redirect)
 }
 
+/** Whether a custom domain's ownership record proves it's the site's: the site's `DomainOwnershipCheck`, bound to it. */
+export type OwnsDomain = (primary: string) => Promise<OwnershipAnswer>
+
 /**
  * Adds each wanted domain the project is missing and fixes a wanted domain's redirect, then removes every other one:
  * the automatic `<project>.vercel.app`, a former name's host, or a custom domain and its companion after a downgrade,
@@ -52,8 +56,18 @@ async function ensureDomain(vercel: VercelSites, projectId: string, domain: Want
  * "in-use" when another project still holds the site's host, in which case nothing is removed. Another project
  * holding a custom domain doesn't keep the site from going live: it's logged, and its companion, which would redirect
  * to it, isn't added. Safe to repeat.
+ *
+ * A custom domain, or its companion, that isn't on the project yet is added only when `owns` answers "match" for its
+ * pair (P8-R2), asked once per pair; without `owns`, or when DNS can't be asked, none is added. One already attached
+ * is kept either way, as wanted.
  */
-export async function reconcileSiteDomains(vercel: VercelSites, config: SitesConfig, row: ReconcileRow, plan: PlanId): Promise<"done" | "in-use"> {
+export async function reconcileSiteDomains(
+  vercel: VercelSites,
+  config: SitesConfig,
+  row: ReconcileRow,
+  plan: PlanId,
+  owns?: OwnsDomain,
+): Promise<"done" | "in-use"> {
   const [host, ...custom] = wantedSiteDomains(config, row, plan)
   const listed = await vercel.listDomains(row.vercelProjectId)
   /** Each listed domain's redirect target, or null, by lowercase name. */
@@ -64,10 +78,21 @@ export async function reconcileSiteDomains(vercel: VercelSites, config: SitesCon
     if (error instanceof DomainInUseError) return "in-use"
     throw error
   }
+  const answers = new Map<string, Promise<OwnershipAnswer>>()
+  const proven = (primary: string) => {
+    if (!answers.has(primary)) answers.set(primary, ownershipOf(owns, primary))
+    return answers.get(primary)!
+  }
   let skipped: string | null = null
+  let unproven = false
   for (const domain of custom) {
-    // The companion of a custom domain another project holds would redirect to a domain this one doesn't have.
+    // The companion of a custom domain another project holds, or not proven yet, would redirect to a domain this one doesn't have.
     if (domain.redirectTo && domain.redirectTo === skipped) continue
+    if (!has.has(domain.name) && (await proven(domain.redirectTo ?? domain.name)) !== "match") {
+      unproven = true
+      if (!domain.redirectTo) skipped = domain.name
+      continue
+    }
     try {
       await ensureDomain(vercel, row.vercelProjectId, domain, has.get(domain.name))
     } catch (error) {
@@ -76,6 +101,9 @@ export async function reconcileSiteDomains(vercel: VercelSites, config: SitesCon
       skipped = domain.name
     }
   }
+  if (unproven) {
+    console.error(`Publishing a website on Vercel project ${row.vercelProjectId}: a custom domain waits for its ownership record before it's added.`)
+  }
   const wanted = new Set([host, ...custom].map((domain) => domain.name))
   for (const domain of removalOrder(listed.filter((entry) => !wanted.has(entry.name.toLowerCase())))) {
     await vercel.removeDomain(row.vercelProjectId, domain.name)
@@ -83,7 +111,26 @@ export async function reconcileSiteDomains(vercel: VercelSites, config: SitesCon
   return "done"
 }
 
-/** Takes every domain off the site's project, each redirect before its target, so it has no public address at all. Safe to repeat. */
-export async function removeSiteDomains(vercel: VercelSites, vercelProjectId: string): Promise<void> {
-  for (const domain of removalOrder(await vercel.listDomains(vercelProjectId))) await vercel.removeDomain(vercelProjectId, domain.name)
+/** `owns`' answer, "unknown" without it or when it throws, which is logged by the error's name only. */
+async function ownershipOf(owns: OwnsDomain | undefined, primary: string): Promise<OwnershipAnswer> {
+  if (!owns) return "unknown"
+  try {
+    return await owns(primary)
+  } catch (error) {
+    console.error(`Checking a custom domain's ownership record failed (${error instanceof Error ? error.name : "unknown error"}).`)
+    return "unknown"
+  }
+}
+
+/**
+ * Takes every domain off the site's project, each redirect before its target, so it has no public address at all.
+ * Answers the names it took off, lowercase. Safe to repeat.
+ */
+export async function removeSiteDomains(vercel: VercelSites, vercelProjectId: string): Promise<string[]> {
+  const removed: string[] = []
+  for (const domain of removalOrder(await vercel.listDomains(vercelProjectId))) {
+    await vercel.removeDomain(vercelProjectId, domain.name)
+    removed.push(domain.name.toLowerCase())
+  }
+  return removed
 }

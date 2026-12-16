@@ -150,6 +150,24 @@ describe("suspendSite", () => {
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com", "www.physio.com", "book.physio.co.uk"])
   })
 
+  it("parks a pair only when it was on the site's project or its ownership record matches", async () => {
+    const c = publisherHarness({ ownerPlan: async () => "pro" })
+    liveSite(c)
+    // A replacement the owner typed but never proved: nothing of it is on the project.
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, pendingDomain: "book.physio.co.uk" })
+    c.ownership.answer = "missing"
+    await suspendSite(c.deps, ID, BY)
+    expect(c.vercel.domains.get("prj_holding")).toEqual(["physio.com", "www.physio.com"])
+    expect(c.ownership.asked).toEqual([[ID, "book.physio.co.uk"]])
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain("physio")
+
+    const proved = publisherHarness({ ownerPlan: async () => "pro" })
+    proved.seed({ status: "ready", name: "physio-clinic-x7k2", liveUrl: `https://${HOST}`, vercelProjectId: "prj_1", customDomain: "physio.com" })
+    proved.vercel.domains.set("prj_1", [HOST])
+    await suspendSite(proved.deps, ID, BY)
+    expect(proved.vercel.domains.get("prj_holding")).toEqual(["physio.com", "www.physio.com"])
+  })
+
   it("parks what it can when another project holds the companion, and logs no domain", async () => {
     const c = publisherHarness()
     liveSite(c)
@@ -271,6 +289,17 @@ describe("unsuspendSite", () => {
       expect(c.vercel.domains.get("prj_holding")).toEqual([])
       expect(c.vercel.domains.get("prj_1")).toEqual([HOST, ...wanted])
     }
+  })
+
+  it("adds the custom domains back only once AppxPrompt's ownership record matches again", async () => {
+    const c = publisherHarness({ ownerPlan: async () => "pro" })
+    liveSite(c)
+    await suspendSite(c.deps, ID, BY)
+    c.ownership.answer = "missing"
+    await unsuspendSite(c.deps, ID)
+    expect(c.vercel.domains.get("prj_holding")).toEqual([])
+    expect(c.vercel.domains.get("prj_1")).toEqual([HOST])
+    expect(c.ownership.asked.at(-1)).toEqual([ID, "physio.com"])
   })
 
   it("restores only the site's own host on a plan without custom domains", async () => {

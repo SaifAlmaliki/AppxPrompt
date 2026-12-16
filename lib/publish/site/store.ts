@@ -1,9 +1,11 @@
-// The only module that reads or writes the `site_publishes`, `released_site_names` and `site_publish_usage` tables. Server only.
+// The only module that reads or writes the `site_publishes`, `released_site_names` and `site_publish_usage` tables,
+// including the custom domain columns domain-service.ts changes (`dbSiteDomainStore`). Server only.
 
 import { and, eq, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm"
 
 import { db, releasedSiteNames, sitePublishUsage, sitePublishes, type ReleasedSiteName, type SitePublish } from "@/db"
 import { CHECK_EVERY_MS } from "@/lib/publish/builds"
+import type { SiteDomainStore } from "@/lib/publish/site/domain-service"
 import type { SiteDeploymentFile } from "@/lib/publish/site/vercel"
 import type { SitePublishStatus, SitePublishStep } from "@/lib/site-publish-protocol"
 
@@ -247,6 +249,54 @@ function attemptIs(projectId: string, attemptId: string, expect?: StageExpectati
   const running = and(eq(sitePublishes.projectId, projectId), eq(sitePublishes.attemptId, attemptId), eq(sitePublishes.status, "deploying"))
   if (!expect) return running
   return and(running, expect.gateStep === null ? isNull(sitePublishes.gateStep) : eq(sitePublishes.gateStep, expect.gateStep))
+}
+
+function columnIs(column: typeof sitePublishes.customDomain | typeof sitePublishes.pendingDomain, value: string | null) {
+  return value === null ? isNull(column) : eq(column, value)
+}
+
+/** The custom domain columns of `site_publishes`, for domain-service.ts. */
+export const dbSiteDomainStore: SiteDomainStore = {
+  async get(projectId) {
+    return dbSitePublishStore.get(projectId)
+  },
+
+  async projectUsingDomain(domain, exceptProjectId) {
+    const name = domain.trim().toLowerCase()
+    const [row] = await db
+      .select({ projectId: sitePublishes.projectId })
+      .from(sitePublishes)
+      .where(
+        and(
+          ne(sitePublishes.projectId, exceptProjectId),
+          or(sql`lower(${sitePublishes.customDomain}) = ${name}`, sql`lower(${sitePublishes.pendingDomain}) = ${name}`),
+        ),
+      )
+      .limit(1)
+    return row?.projectId ?? null
+  },
+
+  async updateDomains(projectId, expect, next) {
+    try {
+      const rows = await db
+        .update(sitePublishes)
+        .set({ customDomain: next.customDomain, customDomainStatus: next.customDomainStatus, pendingDomain: next.pendingDomain, updatedAt: new Date() })
+        .where(
+          and(
+            eq(sitePublishes.projectId, projectId),
+            columnIs(sitePublishes.customDomain, expect.customDomain),
+            columnIs(sitePublishes.pendingDomain, expect.pendingDomain),
+            ne(sitePublishes.status, "suspended"),
+          ),
+        )
+        .returning({ projectId: sitePublishes.projectId })
+      return rows.length > 0 ? "done" : "stale"
+    } catch (cause) {
+      // 0028's unique indexes: another site has the domain as its custom or pending one.
+      if (isUniqueViolation(cause)) return "in-use"
+      throw cause
+    }
+  },
 }
 
 export const dbSitePublishStore: SitePublishStore = {

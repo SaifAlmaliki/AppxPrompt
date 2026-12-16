@@ -72,7 +72,7 @@ function setup(over: Partial<SitePublishDeps> = {}) {
   const suffixes: string[] = []
   const deps: SitePublishDeps = {
     store,
-    sites: () => ({ vercel: vercel.vercel, config: CONFIG }),
+    sites: () => ({ vercel: vercel.vercel, config: CONFIG, ownership: async () => "match" as const }),
     publishingAvailable: () => true,
     loadProject: async () => SITE_PROJECT,
     siteFiles: async () => files.map((file) => ({ ...file })),

@@ -78,7 +78,7 @@ const fake = await vi.hoisted(async () => {
 
 vi.mock("@/db", async () => ({ ...(await vi.importActual<object>("@/db/schema")), db: fake.db }))
 
-import { dbSitePublishStore } from "@/lib/publish/site/store"
+import { dbSiteDomainStore, dbSitePublishStore } from "@/lib/publish/site/store"
 
 const T0 = new Date("2026-12-01T09:00:00.000Z")
 const lock = (name: string) => `execute select pg_advisory_xact_lock(hashtext('site-name:' || $1::text)) ${JSON.stringify([name])}`
@@ -417,5 +417,41 @@ describe("dbSitePublishStore going live after a downgrade (P8-R1)", () => {
     expect(kept).not.toHaveProperty("customDomain")
     expect(kept).not.toHaveProperty("customDomainStatus")
     expect(kept).not.toHaveProperty("pendingDomain")
+  })
+})
+
+describe("dbSiteDomainStore", () => {
+  it("finds another project with the domain as its custom or pending one, case-insensitively", async () => {
+    respond({ "select site_publishes": [{ projectId: "p2" }] })
+    expect(await dbSiteDomainStore.projectUsingDomain("Physio.com", "p1")).toBe("p2")
+    const where = fake.state.wheres.at(-1)!
+    expect(where).toContain('lower("site_publishes"."custom_domain")')
+    expect(where).toContain('lower("site_publishes"."pending_domain")')
+    expect(where).toContain('"site_publishes"."project_id" <> $')
+    expect(where).toContain('"physio.com"')
+    respond({ "select site_publishes": [] })
+    expect(await dbSiteDomainStore.projectUsingDomain("physio.com", "p1")).toBeNull()
+  })
+
+  it("writes the domain columns only while both are what was read and the site isn't suspended", async () => {
+    respond({ "update site_publishes": [{ projectId: "p1" }] })
+    const next = { customDomain: "physio.com", customDomainStatus: "verifying-ownership", pendingDomain: null }
+    expect(await dbSiteDomainStore.updateDomains("p1", { customDomain: null, pendingDomain: null }, next)).toBe("done")
+    expect(fake.state.sets.at(-1)).toMatchObject(next)
+    const where = fake.state.wheres.at(-1)!
+    expect(where).toContain('"site_publishes"."custom_domain" is null')
+    expect(where).toContain('"site_publishes"."pending_domain" is null')
+    expect(where).toContain('"site_publishes"."status" <> $')
+
+    await dbSiteDomainStore.updateDomains("p1", { customDomain: "physio.com", pendingDomain: "book.physio.org" }, next)
+    expect(fake.state.wheres.at(-1)).toContain('"site_publishes"."custom_domain" = $')
+    expect(fake.state.wheres.at(-1)).toContain('"site_publishes"."pending_domain" = $')
+
+    respond({ "update site_publishes": [] })
+    expect(await dbSiteDomainStore.updateDomains("p1", { customDomain: null, pendingDomain: null }, next)).toBe("stale")
+    respond({ "update site_publishes": unique() })
+    expect(await dbSiteDomainStore.updateDomains("p1", { customDomain: null, pendingDomain: null }, next)).toBe("in-use")
+    respond({ "update site_publishes": new Error("connection reset") })
+    await expect(dbSiteDomainStore.updateDomains("p1", { customDomain: null, pendingDomain: null }, next)).rejects.toThrow("connection reset")
   })
 })

@@ -5,6 +5,7 @@ import { vi } from "vitest"
 import type { SitePublish } from "@/db/schema"
 import type { SiteFile } from "@/lib/generated-site/files"
 import type { SitesConfig } from "@/lib/publish/site/config"
+import type { OwnershipAnswer } from "@/lib/publish/site/ownership"
 import { createSitePublisher, type SitePublishDeps } from "@/lib/publish/site/publish"
 
 import { blankSitePublish, fakeClock, fakeJobs, fakeVercel, memorySitePublishStore } from "./fakes"
@@ -32,9 +33,18 @@ export function publisherHarness(over: Partial<SitePublishDeps> = {}) {
   const vercel = fakeVercel()
   const clock = fakeClock(START)
   const jobs = fakeJobs(clock)
+  /** What AppxPrompt's ownership check answers for every custom domain. */
+  const ownership = { answer: "match" as OwnershipAnswer, asked: [] as [string, string][] }
   const deps: SitePublishDeps = {
     store,
-    sites: () => ({ vercel: vercel.vercel, config: CONFIG }),
+    sites: () => ({
+      vercel: vercel.vercel,
+      config: CONFIG,
+      ownership: async (projectId, primary) => {
+        ownership.asked.push([projectId, primary])
+        return ownership.answer
+      },
+    }),
     publishingAvailable: () => true,
     loadProject: async () => SITE_PROJECT,
     siteFiles: async () => [{ ...HOME }],
@@ -65,5 +75,5 @@ export function publisherHarness(over: Partial<SitePublishDeps> = {}) {
     clock.advance(15_000)
     return live!
   }
-  return { store, vercel, clock, jobs, deps, publisher, settle, seed, goLive }
+  return { store, vercel, clock, jobs, deps, publisher, settle, seed, goLive, ownership }
 }

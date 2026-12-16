@@ -8,6 +8,8 @@ import { fakeVercel } from "./fakes"
 
 const CONFIG: SitesConfig = { token: "t", teamId: "team", domain: "appxprompt.com", holdingProject: "prj_holding", shared: false, protectedProjects: new Set() }
 const ROW = { vercelProjectId: "prj_1", name: "physio-x7k2", customDomain: null, pendingDomain: null }
+/** AppxPrompt's ownership record matches for every custom domain. */
+const OWNED = async () => "match" as const
 
 describe("reconcileSiteDomains", () => {
   it("adds the site's host and removes the automatic and former domains", async () => {
@@ -45,7 +47,7 @@ describe("reconcileSiteDomains", () => {
   it("keeps a Pro site's apex domain with its www, which redirects to it, and drops both after a downgrade", async () => {
     const pro = fakeVercel()
     pro.domains.set("prj_1", ["physio-x7k2.appxprompt.com"])
-    await reconcileSiteDomains(pro.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro")
+    await reconcileSiteDomains(pro.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro", OWNED)
     expect(pro.calls.addDomain).toEqual([
       ["prj_1", "physio.com"],
       ["prj_1", "www.physio.com", "physio.com"],
@@ -149,7 +151,7 @@ describe("reconcileSiteDomains", () => {
   it("keeps a www domain the owner chose, with the apex redirecting to it", async () => {
     const vercel = fakeVercel()
     vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "old.example.org"])
-    expect(await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "WWW.Physio.com" }, "pro")).toBe("done")
+    expect(await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "WWW.Physio.com" }, "pro", OWNED)).toBe("done")
     // The apex is on the project already, so only the www is added, and the apex is made to redirect to it.
     expect(vercel.calls.addDomain).toEqual([["prj_1", "www.physio.com"]])
     expect(vercel.calls.updateDomainRedirect).toEqual([["prj_1", "physio.com", "www.physio.com"]])
@@ -160,7 +162,7 @@ describe("reconcileSiteDomains", () => {
   it("adds the apex with its redirect when the owner chose the www", async () => {
     const vercel = fakeVercel()
     vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com"])
-    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "www.physio.co.uk" }, "pro")
+    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "www.physio.co.uk" }, "pro", OWNED)
     expect(vercel.calls.addDomain).toEqual([
       ["prj_1", "www.physio.co.uk"],
       ["prj_1", "physio.co.uk", "www.physio.co.uk"],
@@ -170,7 +172,7 @@ describe("reconcileSiteDomains", () => {
   it("keeps a subdomain alone, with no companion", async () => {
     const vercel = fakeVercel()
     vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "www.physio.com"])
-    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "book.physio.com" }, "pro")
+    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "book.physio.com" }, "pro", OWNED)
     expect(vercel.calls.addDomain).toEqual([["prj_1", "book.physio.com"]])
     expect(vercel.calls.removeDomain).toEqual([["prj_1", "www.physio.com"]])
     expect(vercel.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com", "book.physio.com"])
@@ -205,10 +207,70 @@ describe("reconcileSiteDomains", () => {
         if (domain === "physio.com") throw new DomainInUseError("POST", "/v10/projects/:project/domains", 409, "domain_taken")
         return add(id, domain, redirect)
       }
-      expect(await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro")).toBe("done")
+      expect(await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro", OWNED)).toBe("done")
       // Its www would redirect to a domain the project doesn't have, so it isn't tried.
       expect(vercel.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com"])
       expect(errorLog).toHaveBeenCalled()
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("physio.com")
+    } finally {
+      errorLog.mockRestore()
+    }
+  })
+
+  it("adds a custom domain only once AppxPrompt's ownership record matches, asking once per pair", async () => {
+    for (const answer of ["missing", "unknown"] as const) {
+      const vercel = fakeVercel()
+      vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com"])
+      const owns = vi.fn(async () => answer)
+      expect(await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com", pendingDomain: "book.physio.org" }, "pro", owns)).toBe("done")
+      expect(vercel.calls.addDomain).toEqual([])
+      expect(owns.mock.calls).toEqual([["physio.com"], ["book.physio.org"]])
+    }
+    const vercel = fakeVercel()
+    vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com"])
+    const owns = vi.fn(async () => "match" as const)
+    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro", owns)
+    expect(owns.mock.calls).toEqual([["physio.com"]])
+    expect(vercel.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+  })
+
+  it("without a way to check ownership, adds no custom domain but keeps the ones attached", async () => {
+    const vercel = fakeVercel()
+    vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+    vercel.redirects.set("prj_1 www.physio.com", "physio.com")
+    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com", pendingDomain: "book.physio.org" }, "pro")
+    expect(vercel.calls.addDomain).toEqual([])
+    expect(vercel.calls.removeDomain).toEqual([])
+    expect(vercel.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+  })
+
+  it("keeps an attached primary without asking, and adds its missing companion only with the record", async () => {
+    const vercel = fakeVercel()
+    vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com"])
+    const owns = vi.fn(async () => "missing" as const)
+    await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro", owns)
+    expect(vercel.calls.addDomain).toEqual([])
+    expect(owns.mock.calls).toEqual([["physio.com"]])
+    expect(vercel.domains.get("prj_1")).toEqual(["physio-x7k2.appxprompt.com", "physio.com"])
+
+    const attached = fakeVercel()
+    attached.domains.set("prj_1", ["physio-x7k2.appxprompt.com", "physio.com", "www.physio.com"])
+    attached.redirects.set("prj_1 www.physio.com", "physio.com")
+    const never = vi.fn(async () => "missing" as const)
+    await reconcileSiteDomains(attached.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro", never)
+    expect(never).not.toHaveBeenCalled()
+  })
+
+  it("counts an ownership check that throws as unknown, and logs no domain", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const vercel = fakeVercel()
+      vercel.domains.set("prj_1", ["physio-x7k2.appxprompt.com"])
+      const owns = async () => {
+        throw new Error("CLOUDHIKE_ENCRYPTION_KEY is not set for physio.com")
+      }
+      expect(await reconcileSiteDomains(vercel.vercel, CONFIG, { ...ROW, customDomain: "physio.com" }, "pro", owns)).toBe("done")
+      expect(vercel.calls.addDomain).toEqual([])
       expect(JSON.stringify(errorLog.mock.calls)).not.toContain("physio.com")
     } finally {
       errorLog.mockRestore()

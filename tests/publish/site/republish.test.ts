@@ -83,6 +83,23 @@ describe("startSystemPublish", () => {
     expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com", "www.physio.com"])
   })
 
+  it("on Pro, going live adds a missing companion or pending domain only with AppxPrompt's ownership record", async () => {
+    const c = publisherHarness({ ownerPlan: async () => "pro" })
+    livePro(c, { customDomainStatus: "connected", pendingDomain: "book.physio.co.uk" })
+    c.ownership.answer = "missing"
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.settle()
+    c.vercel.state((await c.store.get(ID))!.deploymentId!, "ready")
+    c.clock.advance(15_000)
+    expect(await c.publisher.refresh(ID)).toMatchObject({ status: "ready", customDomain: "physio.com", pendingDomain: "book.physio.co.uk" })
+    // The attached apex stays; nothing new is added.
+    expect(c.vercel.domains.get("prj_1")).toEqual([HOST, "physio.com"])
+    expect(c.ownership.asked).toEqual([
+      [ID, "physio.com"],
+      [ID, "book.physio.co.uk"],
+    ])
+  })
+
   it("republishes a live site whose last update failed", async () => {
     const c = publisherHarness({ ownerPlan: async () => "free" })
     livePro(c, { status: "failed" })
