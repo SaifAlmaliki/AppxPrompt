@@ -259,6 +259,23 @@ describe("SitePublishDialog", () => {
     expect(dialog().textContent).not.toContain("Your last version is still online.")
   })
 
+  it("keeps Your domain when a publish fails and the last version is still online", async () => {
+    const site = summary({ status: "failed", error: "It failed." })
+    await mount().render(dialogOf(fakeHook({ available: true, site })))
+    await flush()
+    expect(dialog().textContent).toContain("Your last version is still online.")
+    expect(dialog().textContent).toContain("Your own domain is part of Pro.")
+  })
+
+  it("keeps Your domain while a live site is publishing again", async () => {
+    await mount().render(
+      dialogOf(fakeHook({ available: true, site: summary({ status: "deploying", step: "building" }) }))
+    )
+    await flush()
+    expect(dialog().querySelector('[aria-current="step"]')?.textContent).toBe("Building")
+    expect(dialog().textContent).toContain("Your own domain is part of Pro.")
+  })
+
   it("says a site was taken down, with no buttons and no settings", async () => {
     await mount().render(dialogOf(fakeHook({ available: true, site: summary({ status: "suspended" }) })))
     expect(dialog().textContent).toContain("This site has been taken down")

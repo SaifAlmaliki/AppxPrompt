@@ -149,6 +149,7 @@ export function SitePublishDialog({
     body = (
       <>
         <PublishSteps current={starting && site?.status !== "deploying" ? 0 : Math.max(0, stepIndex(site?.step ?? null))} />
+        {site?.url && <SiteDomainSection projectId={projectId} plan={plan} published={published} open={open} />}
         <p className="text-xs leading-relaxed text-muted-foreground">{t("closeHint")}</p>
         <ActionError error={error} />
       </>
@@ -161,6 +162,7 @@ export function SitePublishDialog({
           <span dir="auto" className="min-w-0 wrap-break-word">{site.error}</span>
         </p>
         {site.url && <LiveCard url={site.url} label={t("stillOnline")} publishedAt={site.publishedAt} tone="muted" />}
+        {site.url && <SiteDomainSection projectId={projectId} plan={plan} published={published} open={open} />}
         {site.buildOutput && <BuildOutput output={site.buildOutput} chatBusy={chatBusy} onFixIt={fixIt} />}
         <ActionError error={error} />
         <Button className={PRIMARY} onClick={start}>
