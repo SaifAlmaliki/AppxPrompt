@@ -15,6 +15,9 @@
 - **Real backend.** Connect CloudHike to give an app its own database, sign-in, and storage.
 - **Test on a phone.** Scan a QR code to run the app in Expo Go, with live updates.
 - **Own your code.** Download a complete Expo project as a ZIP, or push it to GitHub.
+- **Build and host websites.** Choose Website, confirm a page plan, preview the site, and publish it at `name.appxprompt.com`.
+- **Custom domains on Pro.** Connect a domain you own. On Free the site stays at `name.appxprompt.com`, with the badge on.
+- **Own a website's code.** Download the Next.js project as a ZIP, or push it to GitHub.
 - **Publish.** Export `.aab`, `.apk`, and `.ipa` files, or publish a website, through your own Expo account.
 - **Share.** Share a project with someone by email, or make it public on the home page.
 - **Free and Pro plans.** Plan limits and usage credits, with subscriptions through Stripe.
@@ -48,6 +51,8 @@ Six specialized agents share the work. Generated code runs in a sandboxed frame,
 | Database | PostgreSQL, Drizzle ORM |
 | Auth, storage, and jobs | CloudHike |
 | Generated apps | Expo, React Native, `react-native-web` for the preview, Expo Snack for phones |
+| Generated sites | Next.js 16, Tailwind CSS 4, shadcn/ui, Biome, and Vitest, on [next-starter](https://github.com/Skolaczk/next-starter) |
+| Hosting websites | Vercel |
 | Images | ImageKit |
 | Publishing | Expo Application Services (EAS) for apps, and Vercel (AppxPrompt's own team by default) for websites |
 | Payments | Stripe |
@@ -110,6 +115,30 @@ Open [http://localhost:3000](http://localhost:3000).
 | `SITES_DOMAIN`, `SITES_HOLDING_PROJECT`, `APPXPROMPT_VERCEL_PROJECTS` | Publishing websites, on AppxPrompt's own Vercel team by default. See "Hosting customer websites" below |
 | `SITES_VERCEL_TEAM_ID`, `SITES_VERCEL_TOKEN` | Optional: a separate Vercel team for published websites. Each falls back to `VERCEL_TEAM_ID` / `VERCEL_TOKEN`. The token also manages each site's environment variables (its service credentials) |
 | `SITE_ADMIN_USERS` | User ids that may suspend and restore published websites, e.g. `12,40`. Empty means nobody |
+
+**Websites.** One line each. The longer notes above still apply.
+
+| Variable | Used for |
+|---|---|
+| `NEXT_PUBLIC_APP_URL` | This site's public https address. Publishing a website needs it |
+| `CLOUDHIKE_ENCRYPTION_KEY` | Encrypts stored tokens. Publishing websites needs it |
+| `SANDBOX_PROVIDER` | `vercel` runs website previews in a Vercel Sandbox |
+| `SANDBOX_ALLOWED_USERS` | User ids that may start a preview, comma-separated. Empty means everyone |
+| `VERCEL_TEAM_ID` | AppxPrompt's Vercel team, for sandboxes |
+| `VERCEL_PROJECT_ID` | AppxPrompt's Vercel project, for sandboxes |
+| `VERCEL_TOKEN` | Token for AppxPrompt's team, for sandboxes |
+| `SITE_TEMPLATE_SNAPSHOT_ID` | The template snapshot a website preview starts from |
+| `SITE_PREVIEW_MAX_RUNNING` | Most website previews running at once. Defaults to 100 |
+| `SITES_DOMAIN` | Published sites are served at `<name>.<SITES_DOMAIN>`. Defaults to `appxprompt.com` |
+| `SITES_VERCEL_TEAM_ID` | Optional Vercel team for published websites. Falls back to `VERCEL_TEAM_ID` |
+| `SITES_VERCEL_TOKEN` | Token for that team. Falls back to `VERCEL_TOKEN` |
+| `SITE_ADMIN_USERS` | User ids that may suspend and restore published websites. Empty means nobody |
+| `GITHUB_CLIENT_ID` | GitHub OAuth client id, for Push to GitHub |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret, for Push to GitHub |
+| `IMAGEKIT_ENABLED` | Turns AI images on |
+| `IMAGEKIT_PRIVATE_KEY` | ImageKit private key for AI images |
+| `IMAGEKIT_URL_ENDPOINT` | ImageKit URL endpoint for AI images |
+| `WEB_PROJECTS` | `1` shows the Website choice and turns on live previews. Needs `SANDBOX_PROVIDER=vercel` |
 
 Publishing doesn't need a server-side Expo key, because each person connects their own Expo access token.
 
@@ -228,6 +257,21 @@ Publishing also needs:
 
 Until all of that is set, the Publish dialog says "Publishing websites isn't set up on this server yet." The end-to-end check and the production cookie audit are the owner checklist in "Website publishing (phase 6)" in [docs/app-builder-roadmap.md](docs/app-builder-roadmap.md). Server functions on websites (`APP_INTEGRATIONS=1`) have their own checklist in "Website server functions (phase 7)".
 
+### Deploying websites
+
+Apply every `drizzle/*.sql` from `0021` upward, in numeric order, **before** deploying the code. Confirm the order against `drizzle/meta/_journal.json`. The files in that range today are:
+
+1. `drizzle/0021_optimal_maria_hill.sql`
+2. `drizzle/0022_far_gorilla_man.sql`
+3. `drizzle/0023_lame_power_man.sql`
+4. `drizzle/0024_eager_ares.sql`
+5. `drizzle/0025_hard_true_believers.sql`
+6. `drizzle/0026_superb_micromax.sql`
+7. `drizzle/0027_happy_karnak.sql`
+8. `drizzle/0028_closed_swarm.sql`
+
+`0028` is in that range and has not been applied yet.
+
 ## Project structure
 
 ```text
@@ -243,11 +287,15 @@ components/
 lib/
   agent/             AI agents, prompts, and build steps
   generated-app/     Turns an agent's output into an Expo project
+  generated-site/    The files a generated website is built from, including its export
+  site-sandbox/      Live preview VMs for websites
   cloudhike/         Backends for generated apps
   publish/           Native builds and web publishing through Expo, and websites through Vercel
+  publish/site/      Publishing a website, its domain, and its badge
   github/            Push to GitHub
   billing/           Credits and Stripe
 preview-runtime/     Runs generated apps in the browser
+site-template/       The Next.js project a generated website starts from
 messages/            English and Arabic interface text
 i18n/                Locale detection, formats, and request config
 db/                  Database schema
@@ -261,9 +309,12 @@ docs/                Project documentation
 |---|---|---|
 | Projects | 2 | Unlimited |
 | Screens per project | 5 | 10 |
+| Pages per website | 5 | 10 |
 | Credits | 100, one time, never expire | 1,000 a month, unused credits expire at renewal |
 | Android and iOS builds | No | Yes |
 | Web publishing, ZIP, and GitHub | Yes | Yes |
+| "Made with AppxPrompt" badge | On | Optional |
+| Custom domain | No | Yes |
 
 A new screen costs 10 credits, a round of changes costs 5, and an AI image in edit mode costs 1. Chatting, planning, and switching themes are free. All limits are set in [lib/plans.ts](lib/plans.ts).
 

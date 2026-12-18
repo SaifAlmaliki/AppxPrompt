@@ -27,6 +27,8 @@
 
 - **Website projects, phase 7: server functions.** A website gets server routes (`app/api/<id>/route.ts`) for forms, bookings, payments and outside services. They're written by the website server builder, checked statically, tried once as a dry run in the preview VM, and published with the site. Their credentials reach the preview VM on stdin and the live site as sensitive Vercel variables, and a credential change redeploys the live site. Failures land in Activity with Fix it. See "Website server functions (phase 7)" below. Migration 0027 must be applied first, after 0024 to 0026.
 
+- **Website projects, phase 8: custom domains and export.** A Pro site can use the owner's domain, and a website exports as a Next.js project. Launch is still the checklist, and it is not done. See "Custom domains, export and launch (phase 8)" below.
+
 - **Publish.** The Publish button exports `.aab`, `.apk`, or `.ipa` files. Nothing builds on Vercel, see "How publishing works" below.
 
 ## How plans and credits work
@@ -228,7 +230,7 @@
 - **The workspace** (`components/workspace/site/`). It uses the mobile shell: chat, canvas, and a Preview, Code and Activity panel, with the mobile layout's three-way switcher on small screens. The chat shows the plan card and the build's statuses (designing, writing, checking, fixing, reviewing, polishing) along with the file being written.
   - **The live code view** (`lib/site-code-follow.ts`). It follows each file as it streams, keeps showing the last file written between files, and lands on the saved code at the end.
   - **The canvas** (`lib/site-canvas.ts`). Each page is one 1280-px desktop frame, scaled into a fitted grid with the column count that gives the largest zoom. Labels keep their size on screen. A page shows its wireframe until it's done, and then the live page. Only frames in view load.
-  - **Header buttons** that are still "coming soon": Connect Backend (Phase 5), Services & keys (Phase 7), Publish (Phase 6), and Export's Download ZIP and Push to GitHub (Phase 8). Share works now.
+  - **Header buttons** that are still "coming soon": Connect Backend (Phase 5), Services & keys (Phase 7), and Publish (Phase 6). Download ZIP and Push to GitHub work now. Share works now.
   - **Project cards** say Website or Mobile app.
   - **The preview VM** starts only once the build has written the shell, so the interview starts none, and builds follow `SANDBOX_ALLOWED_USERS` like the preview does.
 - **Phase 3 limits.**
@@ -552,10 +554,20 @@ Not run yet. It needs migrations 0024 to 0027 applied, a public https AppxPrompt
   - [ ] Searching the VM's logs and the Vercel runtime logs for the Stripe key finds nothing.
 - [ ] **Mobile:** a mobile project's preview, Activity and publish are unchanged.
 
+## Custom domains, export and launch (phase 8)
+
+- **Custom domains** (`lib/publish/site/domains.ts`, the Publish dialog). Pro only. After the site is published, the owner adds the domain under Your domain. The dialog shows a table of DNS records. A TXT record appears when Vercel asks for one, and Check again reads the current state. DNS can take up to 48 hours. An apex also connects `www` with a 308 redirect to the name the owner typed. A subdomain stays alone.
+- **A downgrade to Free.** The domain stays until the next publish. That publish removes the domain and turns the "Made with AppxPrompt" badge back on.
+- **Export** (`lib/generated-site/export.ts`). A website downloads as a Next.js project: the site's files, a README, a names-only `.env.example` (no values), and `.github/workflows/ci.yml`. The export omits `appx/`. Credential values are never written. Run it with `npm install`, copy `.env.example` to `.env.local`, then `npm run dev`.
+- **GitHub without the workflow scope.** The push still goes through. The CI file is left out, and the done view says how to add it (reconnect GitHub, which asks for the extra permission).
+- **Limits** (`lib/plans.ts`). Free: 5 pages, the badge stays on, no custom domain, and 45 minutes of preview a day (the same cap per project and per person). Pro: 10 pages, the badge is optional, a custom domain, 3 hours of preview per project and 5 hours per person a day.
+- **Launch.** Not done. It is the Task 13 checklist in [the phase 8 plan](superpowers/plans/2026-12-05-web-apps-phase-8-domains-export-launch.md). `drizzle/0028_closed_swarm.sql` is in the migrations from `0021` upward and has not been applied yet.
+
 ## Remaining
 
-- **Website server functions: the owner checklist and Phase 8.** See "Owner checklist (phase 7)" and "Deferred to Phase 8" under "Website server functions (phase 7)".
-- **Website publishing: the owner checklist and Phase 8 hardening.** See "Owner checklist" and "Deferred to Phase 8" under "Website publishing (phase 6)".
+- **Website server functions: the owner checklist, and the Phase 6 and 7 hardening.** See "Owner checklist (phase 7)". The hardening still to do is "Deferred to Phase 8 (hardening)" under "Website publishing (phase 6)" and "Deferred to Phase 8" under "Website server functions (phase 7)".
+- **Website publishing: the owner checklist.** See "Owner checklist" under "Website publishing (phase 6)".
+- **Launch.** Websites are not on for everyone. Launch is still the Task 13 checklist named above, and it is not done.
 - **Per-user daily sandbox cap and a platform-wide concurrency ceiling.** Today only the per-project caps above exist. Build these before opening server functions to many owners, and run the first production test as a normal user while watching sandbox usage in Vercel.
 - **Phase 4: AI agents inside generated apps** (Agent tab, instructions the owner edits and end users can't see). See `docs/superpowers/plans/2026-11-23-integrations-phase-4-agents.md`.
 - **Phase 5: publishing to the owner's own EAS Hosting**, so published apps call their own servers with the owner's keys. Published apps don't run server functions until then. See `docs/superpowers/plans/2026-11-23-integrations-phase-5-publishing.md`.

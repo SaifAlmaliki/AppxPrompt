@@ -7,7 +7,7 @@ import { LightbulbIcon } from "lucide-react"
 import { Logo } from "@/components/home/logo"
 import { SignInDialogProvider } from "@/components/home/sign-in-dialog"
 import { SiteHeader } from "@/components/home/site-header"
-import { MAX_ASSETS } from "@/lib/projects"
+import { type DocSectionId, docSectionIds } from "@/lib/docs-sections"
 import {
   EDIT_CREDITS,
   FREE_SIGNUP_CREDITS,
@@ -16,31 +16,16 @@ import {
   PRO_MONTHLY_CREDITS,
   SCREEN_CREDITS,
 } from "@/lib/plans"
+import { MAX_ASSETS } from "@/lib/projects"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("meta.docs")
   return {
     title: t("title"),
-    description: t("description"),
+    description: webProjectsEnabled() ? t("descriptionWeb") : t("description"),
   }
 }
-
-const SECTION_IDS = [
-  "getting-started",
-  "writing-prompts",
-  "planning",
-  "building",
-  "editing",
-  "themes",
-  "phone",
-  "backend",
-  "export",
-  "publish",
-  "sharing",
-  "credits",
-] as const
-
-type SectionId = (typeof SECTION_IDS)[number]
 
 const TAGS = {
   strong: (chunks: React.ReactNode) => <strong>{chunks}</strong>,
@@ -61,24 +46,31 @@ const TAGS = {
 }
 
 export default async function DocsPage() {
+  const webProjects = webProjectsEnabled()
+  const sectionIds = docSectionIds(webProjects)
   const t = await getTranslations("docs")
   const tHome = await getTranslations("home")
   const tPlans = await getTranslations("plans")
   const tCommon = await getTranslations("common")
   const tComposer = await getTranslations("composer")
+  const tPlatforms = await getTranslations("platforms")
   const tShared = await getTranslations("projects.shared")
   const tThemes = await getTranslations("themes")
   const tHeader = await getTranslations("workspace.header")
   const tQr = await getTranslations("expoQr")
   const tPublish = await getTranslations("publish.web")
+  const tSite = await getTranslations("workspace.site")
   const tShare = await getTranslations("share")
   const format = await getFormatter()
+  const freePreviewMinutes = PLANS.free.sitePreviewDailyMs.project / 60_000
+  const proPreviewProjectHours = PLANS.pro.sitePreviewDailyMs.project / 3_600_000
+  const proPreviewUserHours = PLANS.pro.sitePreviewDailyMs.user / 3_600_000
 
   const r = (key: Parameters<typeof t.rich>[0], values: Record<string, React.ReactNode | number> = {}) =>
     t.rich(key, { ...TAGS, ...values })
   const n = (value: number) => format.number(value, "integer")
 
-  const content: Record<SectionId, React.ReactNode> = {
+  const content: Record<DocSectionId, React.ReactNode> = {
     "getting-started": (
       <>
         <p>{t("getting-started.p1")}</p>
@@ -90,6 +82,33 @@ export default async function DocsPage() {
           <li>{t("getting-started.step5")}</li>
         </Steps>
         <p>{t("getting-started.p2")}</p>
+      </>
+    ),
+    websites: (
+      <>
+        <p>
+          {r("websites.p1", {
+            website: tPlatforms("web"),
+            freePages: PLANS.free.maxScreens,
+            proPages: PLANS.pro.maxScreens,
+          })}
+        </p>
+        <p>
+          {r("websites.p2", {
+            desktop: tSite("device.desktop"),
+            tablet: tSite("device.tablet"),
+            phone: tSite("device.phone"),
+          })}
+        </p>
+        <p>{t("websites.p3")}</p>
+        <p>{r("websites.p4")}</p>
+        <p>
+          {t("websites.preview", {
+            freeMinutes: freePreviewMinutes,
+            proProjectHours: proPreviewProjectHours,
+            proUserHours: proPreviewUserHours,
+          })}
+        </p>
       </>
     ),
     "writing-prompts": (
@@ -167,6 +186,7 @@ export default async function DocsPage() {
         <ul>
           <li>{r("export.item1", { download: tHeader("downloadZip") })}</li>
           <li>{r("export.item2", { push: tHeader("pushGitHub") })}</li>
+          {webProjects ? <li>{r("export.item3")}</li> : null}
         </ul>
       </>
     ),
@@ -183,6 +203,20 @@ export default async function DocsPage() {
           <li>{r("publish.item3")}</li>
         </ul>
         <p>{t("publish.p4")}</p>
+      </>
+    ),
+    domains: (
+      <>
+        <p>
+          {t("domains.p1", {
+            pro: tPlans("pro.name"),
+            publish: tSite("publish.button"),
+            domain: tSite("publish.domain.title"),
+          })}
+        </p>
+        <p>{r("domains.p2", { check: tSite("publish.domain.checkAgain") })}</p>
+        <p>{r("domains.p3")}</p>
+        <p>{t("domains.p4", { free: tPlans("free.name") })}</p>
       </>
     ),
     sharing: (
@@ -235,6 +269,13 @@ export default async function DocsPage() {
                 <td className="px-4 py-2.5">{t("credits.table.no")}</td>
                 <td className="px-4 py-2.5">{t("credits.table.yes")}</td>
               </tr>
+              {webProjects ? (
+                <tr>
+                  <td className="px-4 py-2.5">{t("credits.table.domain")}</td>
+                  <td className="px-4 py-2.5">{t(PLANS.free.customDomain ? "credits.table.yes" : "credits.table.no")}</td>
+                  <td className="px-4 py-2.5">{t(PLANS.pro.customDomain ? "credits.table.yes" : "credits.table.no")}</td>
+                </tr>
+              ) : null}
             </tbody>
           </table>
         </div>
@@ -271,7 +312,7 @@ export default async function DocsPage() {
           <div className="lg:grid lg:grid-cols-[13rem_1fr] lg:gap-12">
             <nav aria-label={t("nav")} className="hidden lg:block">
               <ul className="sticky top-28 space-y-0.5 text-sm">
-                {SECTION_IDS.map((id) => (
+                {sectionIds.map((id) => (
                   <li key={id}>
                     <a
                       href={`#${id}`}
@@ -285,7 +326,7 @@ export default async function DocsPage() {
             </nav>
 
             <article className="min-w-0 max-w-3xl space-y-14">
-              {SECTION_IDS.map((id) => (
+              {sectionIds.map((id) => (
                 <section key={id} id={id} aria-labelledby={`${id}-title`} className="scroll-mt-28">
                   <h2 id={`${id}-title`} className="text-2xl font-semibold tracking-tight">
                     {t(`${id}.title`)}

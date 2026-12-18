@@ -21,7 +21,8 @@
     },
     "docs": {
       "title": "الوثائق — AppxPrompt",
-      "description": "تعرّف على كيفية تخطيط تطبيق جوال وبنائه وتعديله واختباره ونشره باستخدام AppxPrompt، من أول طلب لك حتى متاجر التطبيقات."
+      "description": "تعرّف على كيفية تخطيط تطبيق جوال وبنائه وتعديله واختباره ونشره باستخدام AppxPrompt، من أول طلب لك حتى متاجر التطبيقات.",
+      "descriptionWeb": "تعرّف على كيفية تخطيط تطبيق جوال أو موقع وبنائه وتعديله واختباره ونشره باستخدام AppxPrompt، من أول طلب لك حتى نطاقك الخاص."
     },
     "billing": {
       "title": "الاستخدام والفوترة — AppxPrompt",
@@ -592,6 +593,14 @@
       "step5": "جرّبه على هاتفك، أو نزّل الشيفرة، أو انشره.",
       "p2": "تحتاج إلى حساب مجاني لإنشاء مشروع. إذا كتبت طلبك أولًا فسيُحفظ أثناء تسجيلك، ويبدأ مشروعك فور دخولك."
     },
+    "websites": {
+      "title": "بناء موقع",
+      "p1": "اختر <strong>{website}</strong> بجانب مربع الطلب في الصفحة الرئيسية. يقترح الوكيل خطة صفحات، ولا يُبنى شيء ولا تُستهلك نقاط حتى تؤكّدها. تسمح الخطة المجانية بما يصل إلى {freePages, plural, zero {{freePages, number, integer} صفحة} one {صفحة واحدة} two {صفحتين} few {{freePages, number, integer} صفحات} many {{freePages, number, integer} صفحة} other {{freePages, number, integer} صفحة}}، وتسمح خطة Pro بما يصل إلى {proPages, plural, zero {{proPages, number, integer} صفحة} one {صفحة واحدة} two {صفحتين} few {{proPages, number, integer} صفحات} many {{proPages, number, integer} صفحة} other {{proPages, number, integer} صفحة}}.",
+      "p2": "المعاينة إطار متصفح. بدّلها بين <strong>{desktop}</strong> و<strong>{tablet}</strong> و<strong>{phone}</strong>.",
+      "p3": "عدّل الموقع بالمحادثة، أو انقر على عنصر في المعاينة لتغييره.",
+      "p4": "انشره على <code>name.appxprompt.com</code>. في الخطة المجانية تبقى شارة «صُنع باستخدام AppxPrompt» ظاهرة. في Pro يمكنك إخفاء الشارة.",
+      "preview": "يجوز أن تعمل المعاينة المباشرة لمدة {freeMinutes, plural, zero {{freeMinutes, number, integer} دقيقة} one {دقيقة واحدة} two {دقيقتين} few {{freeMinutes, number, integer} دقائق} many {{freeMinutes, number, integer} دقيقة} other {{freeMinutes, number, integer} دقيقة}} في اليوم على الخطة المجانية. في Pro يجوز أن تعمل لمدة {proProjectHours, plural, zero {{proProjectHours, number, integer} ساعة} one {ساعة واحدة} two {ساعتين} few {{proProjectHours, number, integer} ساعات} many {{proProjectHours, number, integer} ساعة} other {{proProjectHours, number, integer} ساعة}} لكل مشروع و{proUserHours, plural, zero {{proUserHours, number, integer} ساعة} one {ساعة واحدة} two {ساعتين} few {{proUserHours, number, integer} ساعات} many {{proUserHours, number, integer} ساعة} other {{proUserHours, number, integer} ساعة}} لكل شخص في اليوم."
+    },
     "writing-prompts": {
       "title": "اكتب طلبًا جيدًا",
       "p1": "يسألك الوكيل عمّا تغفله، لكن الطلب الواضح يوصلك إلى نسخة أولى جيدة بسرعة أكبر. اذكر:",
@@ -646,7 +655,8 @@
       "title": "تصدير الشيفرة",
       "p1": "الشيفرة ملكك. افتح قائمة <strong>{button}</strong> في رأس مساحة العمل:",
       "item1": "يمنحك <strong>{download}</strong> مشروع Expo كاملًا. شغّل الأمر <code>npm install</code> ثم الأمر <code>npx expo start</code>، ثم امسح رمز QR بتطبيق Expo Go. ويتضمن ملف README المرفق التفاصيل.",
-      "item2": "يربط <strong>{push}</strong> حسابك على GitHub ويدفع الشيفرة إلى مستودع تختاره. يذهب أول دفع إلى مستودع فارغ إلى فرعه الافتراضي. وتذهب كل عملية دفع أخرى إلى فرع جديد باسم <code>appxprompt/…</code>، فلا يُكتب فوق أي شيء موجود مسبقًا على GitHub."
+      "item2": "يربط <strong>{push}</strong> حسابك على GitHub ويدفع الشيفرة إلى مستودع تختاره. يذهب أول دفع إلى مستودع فارغ إلى فرعه الافتراضي. وتذهب كل عملية دفع أخرى إلى فرع جديد باسم <code>appxprompt/…</code>، فلا يُكتب فوق أي شيء موجود مسبقًا على GitHub.",
+      "item3": "يُنزَّل الموقع كمشروع Next.js. شغّل <code>npm install</code>، وانسخ <code>.env.example</code> إلى <code>.env.local</code>، ثم شغّل <code>npm run dev</code>. يتضمن الدفع إلى GitHub سير عمل للتكامل المستمر. الاتصال دون صلاحية <code>workflow</code> ما زال يدفع الشيفرة، من دون ملف التكامل المستمر، وتوضح شاشة الانتهاء كيفية إضافته."
     },
     "publish": {
       "title": "نشر تطبيقك",
@@ -659,6 +669,13 @@
       "item2": "<file>.apk</file> لتثبيته مباشرة على هواتف Android.",
       "item3": "<file>.ipa</file> لرفعه إلى App Store.",
       "p4": "يُعدّ توقيع Android نيابةً عنك. أما بناء iOS فيحتاج إلى بيانات اعتماد مطوّر Apple في Expo، ويرشدك مربع الحوار إلى ذلك إن كانت مفقودة. أبقِ مربع الحوار مفتوحًا لمتابعة تقدّم البناء."
+    },
+    "domains": {
+      "title": "نطاقك الخاص",
+      "p1": "نطاقك الخاص جزء من {pro}. بعد نشر الموقع، أضف النطاق في {publish}، ضمن «{domain}».",
+      "p2": "يعرض مربع الحوار جدول سجلات DNS التي تنشئها عند الجهة التي اشتريت منها النطاق. عندما يطلب سجل <code>TXT</code>، أضف ذلك السجل أيضًا، ثم اختر {check}. قد تستغرق تغييرات DNS ما يصل إلى 48 ساعة.",
+      "p3": "النطاق المجرد، مثل <code>example.com</code>، يربط أيضًا <code>www</code> مع إعادة توجيه <code>308</code> إلى الاسم الذي كتبته. أما النطاق الفرعي، مثل <code>book.example.com</code>، فيبقى وحده.",
+      "p4": "إذا انتقلت إلى الخطة {free}، يبقى النطاق حتى النشر التالي. يزيل ذلك النشر النطاق ويعيد الشارة."
     },
     "sharing": {
       "title": "المشاركة والعرض",
@@ -677,6 +694,7 @@
         "proCredits": "{count, number, integer} شهريًا",
         "publishing": "النشر على الويب وZIP وGitHub",
         "native": "بناءات Android وiOS",
+        "domain": "نطاق مخصص للمواقع",
         "yes": "نعم",
         "no": "لا"
       },

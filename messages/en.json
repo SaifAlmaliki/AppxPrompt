@@ -21,7 +21,8 @@
     },
     "docs": {
       "title": "Docs — AppxPrompt",
-      "description": "Learn how to plan, build, edit, test, and publish a mobile app with AppxPrompt, from your first prompt to the app stores."
+      "description": "Learn how to plan, build, edit, test, and publish a mobile app with AppxPrompt, from your first prompt to the app stores.",
+      "descriptionWeb": "Learn how to plan, build, edit, test, and publish a mobile app or a website with AppxPrompt, from your first prompt to your own domain."
     },
     "billing": {
       "title": "Usage & billing — AppxPrompt",
@@ -592,6 +593,14 @@
       "step5": "Try it on your phone, download the code, or publish it.",
       "p2": "You need a free account to create a project. If you write a prompt first, it's kept while you sign up, and your project starts as soon as you're in."
     },
+    "websites": {
+      "title": "Build a website",
+      "p1": "Choose <strong>{website}</strong> beside the prompt on the home page. The agent proposes a page plan, and nothing is built, and no credits are used, until you confirm it. Free allows up to {freePages, plural, one {# page} other {# pages}}, and Pro up to {proPages, plural, one {# page} other {# pages}}.",
+      "p2": "The preview is a browser frame. Switch it between <strong>{desktop}</strong>, <strong>{tablet}</strong>, and <strong>{phone}</strong>.",
+      "p3": "Change the site by chatting, or click an element in the preview to edit it.",
+      "p4": "Publish it to <code>name.appxprompt.com</code>. On Free the \"Made with AppxPrompt\" badge stays on. On Pro you can turn the badge off.",
+      "preview": "The live preview may run for {freeMinutes, plural, one {# minute} other {# minutes}} a day on Free. On Pro it may run for {proProjectHours, plural, one {# hour} other {# hours}} per project and {proUserHours, plural, one {# hour} other {# hours}} per person a day."
+    },
     "writing-prompts": {
       "title": "Write a good prompt",
       "p1": "The agent asks about anything you leave out, but a clear prompt gets you to a good first version faster. Mention:",
@@ -646,7 +655,8 @@
       "title": "Export your code",
       "p1": "The code is yours. Open the <strong>{button}</strong> menu in the workspace header:",
       "item1": "<strong>{download}</strong> gives you a complete Expo project. Run <code>npm install</code> and <code>npx expo start</code>, then scan the QR code with Expo Go. The included README has the details.",
-      "item2": "<strong>{push}</strong> connects your GitHub account and pushes to a repository you choose. The first push to an empty repository goes to its default branch. Every other push goes to a new <code>appxprompt/…</code> branch, so nothing already on GitHub is overwritten."
+      "item2": "<strong>{push}</strong> connects your GitHub account and pushes to a repository you choose. The first push to an empty repository goes to its default branch. Every other push goes to a new <code>appxprompt/…</code> branch, so nothing already on GitHub is overwritten.",
+      "item3": "A website downloads as a Next.js project. Run <code>npm install</code>, copy <code>.env.example</code> to <code>.env.local</code>, then run <code>npm run dev</code>. Push to GitHub includes a CI workflow. A connection without the <code>workflow</code> scope still pushes, without that file, and the done view says how to add it."
     },
     "publish": {
       "title": "Publish your app",
@@ -659,6 +669,13 @@
       "item2": "<file>.apk</file> to install directly on Android phones.",
       "item3": "<file>.ipa</file> to upload to the App Store.",
       "p4": "Android signing is set up for you. iOS builds need your Apple developer credentials in Expo, and the dialog walks you through it if they're missing. Keep the dialog open to follow a build's progress."
+    },
+    "domains": {
+      "title": "Your own domain",
+      "p1": "A custom domain is part of {pro}. After the site is published, add the domain in {publish}, under {domain}.",
+      "p2": "The dialog shows a table of the DNS records to create where you bought the domain. When it asks for a <code>TXT</code> record, add that record too, then choose {check}. DNS changes can take up to 48 hours.",
+      "p3": "An apex, such as <code>example.com</code>, also connects <code>www</code> with a <code>308</code> redirect to the name you typed. A subdomain, such as <code>book.example.com</code>, stays alone.",
+      "p4": "If you move to the {free} plan, the domain stays until the next publish. That publish removes it and adds the badge back."
     },
     "sharing": {
       "title": "Share and showcase",
@@ -677,6 +694,7 @@
         "proCredits": "{count, number, integer} a month",
         "publishing": "Web publishing, ZIP, and GitHub",
         "native": "Android and iOS builds",
+        "domain": "Custom domain for websites",
         "yes": "Yes",
         "no": "No"
       },
