@@ -377,7 +377,7 @@
   - The 30-minute stale bound is close to the worst healthy run (a slow VM start plus three gate retries plus a long Vercel build), so a rare slow publish could be failed.
   - Also noted: a Vercel deployment that stays `building` forever has no bound of its own, and uploads could skip the files Vercel already has, which would ease the daily upload cap.
 - **Owner decision pending: the Next.js security upgrade.** The installed Next 16.4.3 reports a known vulnerability and recommends `next upgrade --agent=security`. Until then, `npm run build` stops on that notice every other run, and the retry passes. It wasn't upgraded in this phase.
-- **Not built yet.** Custom domains (the `custom_domain` columns, the reconcile and the downgrade republish already allow for them), the redirects from an old `SITES_DOMAIN`, and file uploads on websites.
+- **Not built yet.** The redirects from an old `SITES_DOMAIN`, and file uploads on websites.
 
 ### Cookie audit (Step 4)
 
