@@ -6,6 +6,9 @@ const withNextIntl = createNextIntlPlugin("./i18n/request.ts");
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  experimental: {
+    agentUpgrade: "security",
+  },
   // Dev only: lets the app be opened through an ngrok tunnel (see JOBS_PUBLIC_URL).
   allowedDevOrigins: ["*.ngrok-free.app", "*.ngrok-free.dev"],
   // The sandbox runner reads this file at runtime, and publishing a website reads the site template
