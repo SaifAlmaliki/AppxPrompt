@@ -8,7 +8,7 @@ import { newProjectSeed } from "@/lib/generated-site/sample-site"
 import { putSiteFiles } from "@/lib/generated-site/store"
 import { detectChatLanguage } from "@/lib/i18n/chat-language"
 import { errorResponse, serverT, type ErrorKey, type ErrorValues } from "@/lib/i18n/server"
-import { LAST_EDITED, SUMMARY_COLUMNS, toProjectSummary } from "@/lib/project-summaries"
+import { LAST_EDITED, SUMMARY_COLUMNS, summaryLiveUrls, toProjectSummary } from "@/lib/project-summaries"
 import {
   isAcceptedAsset,
   MAX_ASSET_SIZE,
@@ -37,8 +37,9 @@ export async function GET() {
     .where(eq(projects.userId, user.id))
     .orderBy(desc(LAST_EDITED))
 
+  const urls = await summaryLiveUrls(rows)
   return NextResponse.json({
-    projects: rows.map((row) => toProjectSummary({ ...row, tagline: row.tagline ?? row.prompt }, "owner", null)),
+    projects: rows.map((row) => toProjectSummary({ ...row, tagline: row.tagline ?? row.prompt, liveUrl: urls.get(row.id) ?? null }, "owner", null)),
   })
 }
 

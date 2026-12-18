@@ -418,15 +418,33 @@ export function siteAppOrigin(): string | undefined {
 }
 
 /**
+ * Plain https origins from a comma-separated list, such as APP_EXTRA_ORIGINS. A path, a credential, another scheme
+ * or a local address adds nothing, and the value itself is never copied out.
+ */
+function plainHttpsOrigins(raw: string | undefined): string[] {
+  const origins: string[] = []
+  for (const entry of (raw ?? "").split(",")) {
+    const trimmed = entry.trim()
+    if (!trimmed) continue
+    const url = httpsUrl(trimmed)
+    if (!url || url.origin !== trimmed.replace(/\/$/, "")) continue
+    if (url.hostname === "localhost" || url.hostname === "127.0.0.1") continue
+    origins.push(url.origin)
+  }
+  return origins
+}
+
+/**
  * The content of lib/site-hosts.json, from AppxPrompt's own settings and the site's backend: the browser calls
  * AppxPrompt's data API and, once the site has one, CloudHike Auth. A published site (`publish`) never lets a local
- * AppxPrompt frame it.
+ * AppxPrompt frame it, and may also be framed by each plain https origin in APP_EXTRA_ORIGINS.
  */
 export function siteHostsFile(backend?: SiteBackend | null, options: { publish?: boolean } = {}): string {
   const app = siteAppOrigin()
   const localApp = options.publish ? undefined : localHttpOrigin(process.env.NEXT_PUBLIC_APP_URL)
+  const extras = options.publish ? plainHttpsOrigins(process.env.APP_EXTRA_ORIGINS) : []
   const auth = httpsUrl(backend?.authUrl ?? undefined)?.origin
-  const hosts: SiteHosts = { images: siteImageHosts(), connect: list([app, auth]), frameAncestors: list([app, localApp]) }
+  const hosts: SiteHosts = { images: siteImageHosts(), connect: list([app, auth]), frameAncestors: list([app, localApp, ...extras]) }
   const sorted = { connect: hosts.connect, frameAncestors: hosts.frameAncestors, images: hosts.images }
   return JSON.stringify(sorted, null, 2) + "\n"
 }

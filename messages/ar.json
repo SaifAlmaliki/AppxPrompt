@@ -165,7 +165,8 @@
       "preview": "معاينة {name}",
       "website": "موقع ويب",
       "mobileApp": "تطبيق جوال",
-      "noSitePreview": "يظهر موقعك هنا بعد بنائه"
+      "noSitePreview": "يظهر موقعك هنا بعد بنائه",
+      "siteFrameTitle": "موقع {name}"
     },
     "menu": {
       "actions": "إجراءات {name}",

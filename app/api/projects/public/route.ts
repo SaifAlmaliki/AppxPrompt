@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm"
 
 import { db, projects, users } from "@/db"
 import { serverT } from "@/lib/i18n/server"
-import { HAS_PREVIEW, LAST_EDITED, SUMMARY_COLUMNS, toProjectSummary } from "@/lib/project-summaries"
+import { HAS_PREVIEW, LAST_EDITED, SUMMARY_COLUMNS, summaryLiveUrls, toProjectSummary } from "@/lib/project-summaries"
 
 // Making a project private has to take it off the list right away.
 export const dynamic = "force-dynamic"
@@ -26,8 +26,9 @@ export async function GET() {
     .orderBy(desc(LAST_EDITED))
     .limit(MAX_LISTED)
 
+  const urls = await summaryLiveUrls(rows)
   return NextResponse.json(
-    { projects: rows.map((row) => toProjectSummary(row, "viewer", authorName(row.ownerName, fallbackName))) },
+    { projects: rows.map((row) => toProjectSummary({ ...row, liveUrl: urls.get(row.id) ?? null }, "viewer", authorName(row.ownerName, fallbackName))) },
     { headers: { "Cache-Control": "no-store" } }
   )
 }

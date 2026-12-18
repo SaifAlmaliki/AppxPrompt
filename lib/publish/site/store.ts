@@ -169,6 +169,25 @@ export function clipErrorOutput(output: string | null): string | null {
 }
 
 /**
+ * Live addresses of the websites in `projectIds`, keyed by project. A row with `suspendedAt` set is left out, so a
+ * taken-down site has no address here and its card shows page sketches. An empty list reads nothing.
+ */
+export async function liveUrls(projectIds: string[]): Promise<Map<string, string>> {
+  const ids = [...new Set(projectIds)]
+  if (ids.length === 0) return new Map()
+  const rows = await db
+    .select({ projectId: sitePublishes.projectId, liveUrl: sitePublishes.liveUrl, suspendedAt: sitePublishes.suspendedAt })
+    .from(sitePublishes)
+    .where(and(inArray(sitePublishes.projectId, ids), isNull(sitePublishes.suspendedAt)))
+  const urls = new Map<string, string>()
+  for (const row of rows) {
+    if (row.suspendedAt || !row.liveUrl) continue
+    urls.set(row.projectId, row.liveUrl)
+  }
+  return urls
+}
+
+/**
  * The file manifests a finished publish sets: ready makes `uploaded` (the row's upload_files) the live ones. A
  * failure also forgets the env and files fingerprints, so the next credential change redeploys, and a redeploy that
  * would publish in full doesn't take the stored files for the live ones.

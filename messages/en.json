@@ -165,7 +165,8 @@
       "preview": "{name} preview",
       "website": "Website",
       "mobileApp": "Mobile app",
-      "noSitePreview": "Your website appears here once it's built"
+      "noSitePreview": "Your website appears here once it's built",
+      "siteFrameTitle": "{name} website"
     },
     "menu": {
       "actions": "Actions for {name}",

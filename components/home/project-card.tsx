@@ -80,7 +80,7 @@ export const ProjectCard = React.forwardRef<
         />
         <div aria-hidden className="absolute -bottom-12 -start-8 size-32 rounded-full bg-white/60 blur-xl" />
         {isSite ? (
-          <SiteCardFrame name={project.name} initials={initials(project.name)} built={project.status === "ready"} />
+          <SiteCardFrame name={project.name} initials={initials(project.name)} built={project.status === "ready"} site={project.site} />
         ) : (
           <div className="relative mt-7 aspect-[9/19] w-40 shrink-0 overflow-hidden rounded-[1.75rem] border-[5px] border-neutral-900 bg-white shadow-xl shadow-black/15 transition-transform duration-500 group-hover:-translate-y-2">
             <CardScreen project={project} state={state} running={running} />

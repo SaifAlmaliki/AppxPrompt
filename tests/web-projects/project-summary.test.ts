@@ -54,7 +54,8 @@ describe("home project cards", () => {
 
   it("draws a website in a browser frame that never opens a VM", () => {
     expect(card).toContain("<SiteCardFrame")
-    expect(frame).not.toMatch(/useProjectPreview|site-preview["'`]|useSitePreview\(|<iframe/)
+    expect(frame).not.toMatch(/useProjectPreview|site-preview["'`]|useSitePreview\(|vercel\.run/)
+    expect(frame).toContain('sandbox=""')
     expect(frame).toContain('<PageWireframe kind="marketing"')
   })
 

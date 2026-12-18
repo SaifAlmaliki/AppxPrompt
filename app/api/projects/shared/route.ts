@@ -3,7 +3,7 @@ import { desc, eq } from "drizzle-orm"
 
 import { db, projectShares, projects, users } from "@/db"
 import { errorResponse } from "@/lib/i18n/server"
-import { SUMMARY_COLUMNS, toProjectSummary } from "@/lib/project-summaries"
+import { SUMMARY_COLUMNS, summaryLiveUrls, toProjectSummary } from "@/lib/project-summaries"
 import { getCurrentUser } from "@/lib/session"
 
 /** The projects other people have shared with the signed-in person. */
@@ -19,7 +19,8 @@ export async function GET() {
     .where(eq(projectShares.userId, user.id))
     .orderBy(desc(projectShares.createdAt))
 
+  const urls = await summaryLiveUrls(rows)
   return NextResponse.json({
-    projects: rows.map((row) => toProjectSummary(row, "viewer", row.ownerName || row.ownerEmail)),
+    projects: rows.map((row) => toProjectSummary({ ...row, liveUrl: urls.get(row.id) ?? null }, "viewer", row.ownerName || row.ownerEmail)),
   })
 }

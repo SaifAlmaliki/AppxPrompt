@@ -1,7 +1,7 @@
 // Project rules shared by the composer (client) and the projects API (server).
 
 import type { AppPlan } from "@/lib/agent-protocol"
-import type { SitePlan } from "@/lib/site-protocol"
+import type { PageKind, SitePlan } from "@/lib/site-protocol"
 
 export const MOBILE_PLATFORMS = ["ios-android", "ios", "android"] as const
 export type MobilePlatform = (typeof MOBILE_PLATFORMS)[number]
@@ -68,6 +68,14 @@ export type ProjectSummary = {
   role: "owner" | "viewer"
   /** Who made it, for projects that aren't the person's own. */
   owner: string | null
+  /**
+   * A website's card face. Set only for a web project: the address that's online, unless the publish was taken
+   * down, and the first pages of its plan. Absent on a mobile project.
+   */
+  site?: {
+    liveUrl: string | null
+    pages: { name: string; kind: PageKind }[]
+  }
 }
 
 export const MAX_PROMPT_LENGTH = 5000
