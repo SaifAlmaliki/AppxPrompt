@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   jobTimeoutSeconds: vi.fn(() => 300),
   activeBuild: vi.fn(),
   sync: vi.fn(),
+  list: vi.fn(),
+  remove: vi.fn(),
   openForBuild: vi.fn(),
   runGateStep: vi.fn(),
   listSiteFiles: vi.fn(),
@@ -21,7 +23,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/jobs", () => ({ startJobRun: mocks.startJobRun, jobTimeoutSeconds: mocks.jobTimeoutSeconds }))
 vi.mock("@/lib/agent/builds", () => ({ activeBuild: mocks.activeBuild }))
-vi.mock("@/lib/site-sandbox/runner", () => ({ getSiteRunner: () => ({ sync: mocks.sync, openForBuild: mocks.openForBuild }) }))
+vi.mock("@/lib/site-sandbox/runner", () => ({
+  getSiteRunner: () => ({ sync: mocks.sync, list: mocks.list, remove: mocks.remove, openForBuild: mocks.openForBuild }),
+}))
 vi.mock("@/lib/agent/web/quality-gate", () => ({ runGateStep: mocks.runGateStep }))
 vi.mock("@/lib/generated-site/store", () => ({ listSiteFiles: mocks.listSiteFiles }))
 vi.mock("@/lib/generated-site/refresh", () => ({ refreshGeneratedSiteFiles: mocks.refreshGeneratedSiteFiles }))
@@ -66,11 +70,13 @@ const ATTEMPT = "22222222-2222-4222-8222-222222222222"
 const SITES = { SITES_VERCEL_TOKEN: "t", SITES_VERCEL_TEAM_ID: "team", SITES_HOLDING_PROJECT: "prj_h" }
 
 beforeEach(() => {
-  for (const mock of [mocks.startJobRun, mocks.activeBuild, mocks.sync, mocks.openForBuild, mocks.runGateStep, mocks.listSiteFiles]) mock.mockReset()
+  for (const mock of [mocks.startJobRun, mocks.activeBuild, mocks.sync, mocks.list, mocks.remove, mocks.openForBuild, mocks.runGateStep, mocks.listSiteFiles]) mock.mockReset()
   mocks.jobTimeoutSeconds.mockReturnValue(300)
   mocks.startJobRun.mockResolvedValue("run_1")
   mocks.listSiteFiles.mockResolvedValue([{ path: "app/page.tsx", content: "x" }])
   mocks.sync.mockResolvedValue(true)
+  mocks.list.mockResolvedValue([])
+  mocks.remove.mockResolvedValue(true)
   mocks.runGateStep.mockResolvedValue({ ok: true })
   mocks.selects = []
   for (const [key, value] of Object.entries(SITES)) vi.stubEnv(key, value)
@@ -120,6 +126,17 @@ describe("productionSiteDeps", () => {
     expect(mocks.startJobRun.mock.calls[1][0].timeoutSeconds).toBe(120)
   })
 
+  it("queues a look as its own delivery, a lease later", async () => {
+    await productionSiteDeps().enqueue(ID, ATTEMPT, STAGE_LEASE_MS, true)
+    expect(mocks.startJobRun).toHaveBeenCalledWith({
+      path: "/api/jobs/site-publish",
+      body: { projectId: ID, attemptId: ATTEMPT, look: true },
+      retries: expect.any(Number),
+      delaySeconds: STAGE_LEASE_MS / 1000,
+      timeoutSeconds: SITE_PUBLISH_MAX_DURATION_S,
+    })
+  })
+
   it("lets a Jobs error carry its status", async () => {
     const error = Object.assign(new Error("CloudHike Jobs answered 429"), { status: 429 })
     mocks.startJobRun.mockRejectedValue(error)
@@ -134,6 +151,34 @@ describe("productionSiteDeps", () => {
     expect(mocks.sync).toHaveBeenCalledWith(ID, [{ path: "app/page.tsx", content: "x" }])
     expect(mocks.runGateStep).toHaveBeenCalledWith(ID, "build", { build: true, plan: SITE_PLAN })
     expect(order).toEqual(["sync", "gate"])
+  })
+
+  it("removes a safe site file the VM still has when the store and the template don't, before the build", async () => {
+    const order: string[] = []
+    mocks.list.mockResolvedValue([
+      "app/page.tsx",
+      "app/layout.tsx",
+      "app/globals.css",
+      "components/old-hero.tsx",
+      "lib/utils.ts",
+      "appx/launcher.mjs",
+      "node_modules/left/index.js",
+      ".next/server/page.js",
+    ])
+    mocks.sync.mockImplementation(async () => (order.push("sync"), true))
+    mocks.remove.mockImplementation(async () => (order.push("remove"), true))
+    mocks.runGateStep.mockImplementation(async () => (order.push("gate"), { ok: true }))
+    expect(await productionSiteDeps().gate(ID, SITE_PLAN)).toEqual({ ok: true })
+    expect(mocks.sync).toHaveBeenCalledWith(ID, [{ path: "app/page.tsx", content: "x" }])
+    expect(mocks.remove).toHaveBeenCalledWith(ID, ["components/old-hero.tsx"])
+    expect(order).toEqual(["sync", "remove", "gate"])
+  })
+
+  it("says the VM was lost when a stale file can't be removed, and does not build", async () => {
+    mocks.list.mockResolvedValue(["components/old-hero.tsx"])
+    mocks.remove.mockResolvedValue(false)
+    expect(await productionSiteDeps().gate(ID, SITE_PLAN)).toEqual({ ok: false, vmLost: true })
+    expect(mocks.runGateStep).not.toHaveBeenCalled()
   })
 
   it("says the VM was lost when it can't take the files, so the publish opens it again", async () => {

@@ -4,13 +4,14 @@ const mocks = vi.hoisted(() => ({
   verified: true,
   webOn: true,
   advance: vi.fn(),
+  refresh: vi.fn(),
 }))
 
 vi.mock("@/lib/jobs", () => ({ verifyJobSignature: () => mocks.verified }))
 vi.mock("@/lib/web-projects/flags", () => ({ webProjectsEnabled: () => mocks.webOn }))
 vi.mock("@/lib/publish/site/publish", () => ({
   SITE_PUBLISH_MAX_DURATION_S: 300,
-  productionSitePublisher: () => ({ advance: mocks.advance }),
+  productionSitePublisher: () => ({ advance: mocks.advance, refresh: mocks.refresh }),
 }))
 
 import { maxDuration, POST } from "@/app/api/jobs/site-publish/route"
@@ -32,6 +33,8 @@ beforeEach(() => {
   mocks.webOn = true
   mocks.advance.mockReset()
   mocks.advance.mockResolvedValue(undefined)
+  mocks.refresh.mockReset()
+  mocks.refresh.mockResolvedValue(null)
 })
 
 describe("POST /api/jobs/site-publish", () => {
@@ -39,6 +42,14 @@ describe("POST /api/jobs/site-publish", () => {
     const response = await post({ projectId: PROJECT, attemptId: ATTEMPT })
     expect(response.status).toBe(200)
     expect(mocks.advance).toHaveBeenCalledWith(PROJECT, ATTEMPT)
+    expect(mocks.refresh).not.toHaveBeenCalled()
+  })
+
+  it("a look calls refresh and does not run the stage", async () => {
+    const response = await post({ projectId: PROJECT, attemptId: ATTEMPT, look: true })
+    expect(response.status).toBe(200)
+    expect(mocks.refresh).toHaveBeenCalledWith(PROJECT)
+    expect(mocks.advance).not.toHaveBeenCalled()
   })
 
   it("401 without CloudHike's signature", async () => {

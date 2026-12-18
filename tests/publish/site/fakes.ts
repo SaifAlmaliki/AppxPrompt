@@ -287,22 +287,29 @@ export function fakeClock(start: number) {
   }
 }
 
-export type QueuedJob = { projectId: string; attemptId: string; delayMs: number }
+export type QueuedJob = { projectId: string; attemptId: string; delayMs: number; look?: true }
 
 /** CloudHike Jobs in memory: `drain` delivers each queued job in turn, moving the clock on by its delay first. */
 export function fakeJobs(clock: { advance(ms: number): void }) {
   const queue: QueuedJob[] = []
   const delivered: QueuedJob[] = []
+  /** Looks queued when a stage is claimed. Drain sets them aside: delivering one would run refresh, not the stage. */
+  const looks: QueuedJob[] = []
   return {
     queue,
     delivered,
-    async enqueue(projectId: string, attemptId: string, delayMs = 0) {
-      queue.push({ projectId, attemptId, delayMs })
+    looks,
+    async enqueue(projectId: string, attemptId: string, delayMs = 0, look = false) {
+      queue.push(look ? { projectId, attemptId, delayMs, look: true } : { projectId, attemptId, delayMs })
     },
     async drain(advance: (projectId: string, attemptId: string) => Promise<void>, max = 500) {
       for (let i = 0; queue.length > 0; i++) {
         if (i >= max) throw new Error("The Jobs queue never emptied")
         const job = queue.shift()!
+        if (job.look) {
+          looks.push(job)
+          continue
+        }
         delivered.push(job)
         clock.advance(job.delayMs)
         await advance(job.projectId, job.attemptId)

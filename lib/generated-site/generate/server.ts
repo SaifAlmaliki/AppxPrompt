@@ -82,7 +82,7 @@ ${server}  },
 }
 
 export type SiteServerMessages = Record<
-  "failed" | "tooLong" | "tooMany" | "taken" | "badInput" | "notConnected" | "signIn" | "forbidden",
+  "failed" | "tooLong" | "tooMany" | "busy" | "taken" | "badInput" | "notConnected" | "signIn" | "forbidden",
   string
 >
 
@@ -92,6 +92,7 @@ export const SITE_SERVER_MESSAGES: Record<SiteLocale, SiteServerMessages> = {
     failed: "Something went wrong. Try again.",
     tooLong: "This took too long. Try again.",
     tooMany: "Too many tries. Wait a minute and try again.",
+    busy: "This form is busy because the site is getting a lot of submissions. Wait a minute.",
     taken: "That was just taken. Choose another.",
     badInput: "Some details are missing or wrong.",
     notConnected: "This isn't set up yet.",
@@ -102,6 +103,7 @@ export const SITE_SERVER_MESSAGES: Record<SiteLocale, SiteServerMessages> = {
     failed: "حدث خطأ ما. حاول مرة أخرى.",
     tooLong: "استغرق هذا وقتًا طويلًا. حاول مرة أخرى.",
     tooMany: "محاولات كثيرة. انتظر دقيقة ثم حاول مرة أخرى.",
+    busy: "هذا النموذج مشغول لأن الموقع يستقبل الكثير من الطلبات. انتظر دقيقة.",
     taken: "تم حجز هذا للتو. اختر غيره.",
     badInput: "بعض التفاصيل ناقصة أو غير صحيحة.",
     notConnected: "هذه الميزة غير مُعدّة بعد.",

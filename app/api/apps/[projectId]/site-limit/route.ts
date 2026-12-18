@@ -51,8 +51,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const serverKey = request.headers.get(SERVER_KEY_HEADER)
   if (!serverKey || !(await verifyServerKey(projectId, serverKey))) return json({ message: "This server key isn't valid." }, 401)
 
-  // The site's server shares the gateway's per-key allowance. The site's kit takes this 429 as a refusal.
-  if (isRateLimited(projectId, "server")) return json({ message: "Too many requests. Try again in a minute." }, 429, { "retry-after": "60" })
+  // The site's server shares the gateway's per-key allowance. This 429 is the whole site's, not this visitor's form
+  // limit: `busy` is what the kit shows as the form being busy, rather than the visitor having tried too many times.
+  if (isRateLimited(projectId, "server")) return json({ busy: true }, 429, { "retry-after": "60" })
 
   const text = await readCapped(request)
   const limitRequest = text === null ? null : readLimitRequest(parse(text))

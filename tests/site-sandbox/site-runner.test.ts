@@ -272,6 +272,31 @@ describe("sync", () => {
   })
 })
 
+describe("list", () => {
+  it("names the safe site files on the VM, and not appx, node_modules, .next or a template-owned file", async () => {
+    const t = setup()
+    await startRunning(t)
+    const handle = [...t.handles.values()][0]
+    handle.sitePaths = [
+      "app/page.tsx",
+      "app/(marketing)/services/page.tsx",
+      "appx/launcher.mjs",
+      "node_modules/next/package.json",
+      ".next/server/page.js",
+      "lib/utils.ts",
+    ]
+    expect(await t.runner.list(P)).toEqual(["app/(marketing)/services/page.tsx", "app/page.tsx"])
+    const before = handle.commands.length
+    expect(await t.runner.sync(P, [{ path: "app/page.tsx", content: "export default function Page() { return null }" }])).toBe(true)
+    expect(handle.commands.slice(before).map((run) => run.cmd)).not.toContain("rm")
+  })
+
+  it("answers null when no VM is running", async () => {
+    const t = setup()
+    expect(await t.runner.list(P)).toBeNull()
+  })
+})
+
 describe("remove", () => {
   it("remove deletes under site/ and refuses ../x", async () => {
     const t = setup()

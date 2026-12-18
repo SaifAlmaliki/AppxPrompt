@@ -19,6 +19,11 @@ export interface SiteRunner {
   /** Writes the files into the running VM. False when no VM is running. */
   sync(projectId: string, files: SiteFile[]): Promise<boolean>
   /**
+   * The safe site paths (`isSafeSitePath`) on the running VM, sorted. Null when no VM is running. Never names
+   * `appx/`, `node_modules` or `.next`: those folders are not walked.
+   */
+  list(projectId: string): Promise<string[] | null>
+  /**
    * Deletes the site's files at `paths` from the running VM, as `rm -f`. Throws TypeError, before anything runs, for a
    * path a site may not have. False when no VM is running or rm failed.
    */
@@ -195,6 +200,7 @@ function checkRm(args: string[]) {
 const disabledRunner: SiteRunner = {
   open: async () => ({ state: "unavailable" }),
   sync: async () => false,
+  list: async () => null,
   remove: async (_projectId, paths) => {
     checkSiteRemovePaths(paths)
     return false
@@ -230,6 +236,7 @@ export function lazySiteRunner(factory: () => Promise<SiteRunner>): SiteRunner {
   return {
     open: async (input) => (await load())?.open(input) ?? { state: "unavailable" },
     sync: async (projectId, files) => (await load())?.sync(projectId, files) ?? false,
+    list: async (projectId) => (await load())?.list(projectId) ?? null,
     remove: async (projectId, paths) => (await load() ?? disabledRunner).remove(projectId, paths),
     stop: async (projectId) => {
       await (await load())?.stop(projectId)

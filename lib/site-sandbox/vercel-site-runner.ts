@@ -37,6 +37,8 @@ const PREVIEW_COOKIE = "appx_preview"
 const SANDBOX_HOME = "/vercel/sandbox"
 const SITE_PREFIX = "site/"
 const SITE_DIR = `${SANDBOX_HOME}/site`
+/** The folders a site's own files live in, the same roots `isSafeSitePath` allows. `appx/`, `node_modules` and `.next` are not among them. */
+const SITE_SOURCE_ROOTS = ["app", "components", "lib", "server", "public", "data"] as const
 /** Generated from AppxPrompt's settings at every start, over whatever copy the project has stored. */
 const SITE_HOSTS_PATH = "lib/site-hosts.json"
 /** The platform kills a command this long after exec's own timeout, in case the signal doesn't reach it. */
@@ -68,6 +70,7 @@ export type SiteSandboxHandle = {
   name: string
   domain(port: number): string
   writeFiles(files: { path: string; content: Buffer }[]): Promise<void>
+  readdir(path: string, options: { withFileTypes: true }): Promise<Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>>
   runCommand(params: SiteDetachedRun): Promise<unknown>
   runCommand(params: SiteWaitedRun): Promise<SiteCommandResult>
   extendTimeout(ms: number): Promise<void>
@@ -114,6 +117,28 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * unless `raw`: only `format` writes them as stored, for Biome, and stamps them again after. Absolute, because a VM
  * started from the snapshot resolves relative writes against /vercel rather than SANDBOX_HOME.
  */
+/** Safe site paths on the VM, sorted. A missing folder is skipped. Dot names and `node_modules` are not walked. */
+async function listSafeSitePaths(handle: SiteSandboxHandle): Promise<string[]> {
+  const found: string[] = []
+  const walk = async (relative: string) => {
+    let entries: Awaited<ReturnType<SiteSandboxHandle["readdir"]>>
+    try {
+      entries = await handle.readdir(`${SITE_DIR}/${relative}`, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name === "" || entry.name.startsWith(".") || entry.name === "node_modules") continue
+      const next = `${relative}/${entry.name}`
+      if (entry.isDirectory()) await walk(next)
+      else if (entry.isFile() && isSafeSitePath(next)) found.push(next)
+    }
+  }
+  for (const root of SITE_SOURCE_ROOTS) await walk(root)
+  found.sort()
+  return found
+}
+
 function siteWrites(files: SiteFile[], { raw = false } = {}) {
   const safe = files.filter((file) => isSafeSitePath(file.path))
   return (raw ? safe : previewSiteFiles(safe)).map((file) => ({
@@ -580,6 +605,16 @@ export function createSiteRunner(deps: SiteRunnerDeps): SiteRunner {
       }
     },
 
+    async list(projectId) {
+      const running = runningOf(await state.get(projectId).catch(() => null))
+      if (!running) return null
+      try {
+        return await listSafeSitePaths(await sdk.get(running.sandboxId))
+      } catch {
+        return null
+      }
+    },
+
     async remove(projectId, paths) {
       checkSiteRemovePaths(paths)
       if (!runningOf(await state.get(projectId).catch(() => null))) return false
@@ -858,6 +893,7 @@ export async function createProductionSiteRunner(): Promise<SiteRunner> {
     name: sandbox.name,
     domain: (port) => sandbox.domain(port),
     writeFiles: (files) => sandbox.writeFiles(files),
+    readdir: (dir, options) => sandbox.fs.readdir(dir, options),
     runCommand: ((params: SiteDetachedRun | SiteWaitedRun) =>
       params.detached ? sandbox.runCommand(params) : sandbox.runCommand(params)) as SiteSandboxHandle["runCommand"],
     extendTimeout: (ms) => sandbox.extendTimeout(ms),

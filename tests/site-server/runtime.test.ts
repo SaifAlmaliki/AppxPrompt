@@ -24,6 +24,7 @@ const MESSAGES = {
   failed: "Something went wrong. Try again.",
   tooLong: "This took too long. Try again.",
   tooMany: "Too many tries. Wait a minute and try again.",
+  busy: "This form is busy because the site is getting a lot of submissions. Wait a minute.",
   taken: "That was just taken. Choose another.",
   badInput: "Some details are missing or wrong.",
   notConnected: "This isn't set up yet.",
@@ -476,6 +477,23 @@ describe("readForm", () => {
     const res = await form(kit, handler)(jsonReq("/api/contact", { email: "a@b.c", website: "" }), {})
     expect(res.status).toBe(200)
     expect(handler).toHaveBeenCalledWith({ email: "a@b.c" })
+  })
+
+  it("shows a project-wide limiter refusal as the site being busy, and the visitor's own refusal as tooMany", async () => {
+    const projectWide = setup({
+      reply: (url) => (url.endsWith("/site-limit") ? Response.json({ busy: true }, { status: 429, headers: { "retry-after": "60" } }) : undefined),
+    })
+    const busy = await form(projectWide.kit)(jsonReq("/api/contact", { email: "a@b.c" }, { "x-real-ip": IP }), {})
+    expect(busy.status).toBe(429)
+    const busyBody = (await busy.json()) as { error: { message: string } }
+    expect(busyBody.error.message).toBe(MESSAGES.busy)
+    expect(busyBody.error.message).not.toBe(MESSAGES.tooMany)
+
+    const own = setup({
+      reply: (url) => (url.endsWith("/site-limit") ? Response.json({ allowed: false, retryAfterSeconds: 42 }) : undefined),
+    })
+    const personal = await form(own.kit)(jsonReq("/api/contact", { email: "a@b.c" }, { "x-real-ip": IP }), {})
+    expect((await personal.json()) as { error: { message: string } }).toEqual({ error: { code: "rate_limited", message: MESSAGES.tooMany } })
   })
 
   it("rate-limits a form", async () => {

@@ -124,6 +124,8 @@ export type FakeHandle = SiteSandboxHandle & {
   deletes: number
   extended: number[]
   writes: { path: string; content: string }[][]
+  /** Site-relative paths a long-lived VM still has, for `list`. */
+  sitePaths: string[]
   /** The launcher's detached run. */
   runArgs: Record<string, unknown> | null
   /** Every run the runner waited on (exec). */
@@ -200,6 +202,7 @@ export function setup(
         deletes: 0,
         extended: [],
         writes: [],
+        sitePaths: [],
         runArgs: null,
         commands: [],
         healthy: !options.neverHealthy,
@@ -207,6 +210,23 @@ export function setup(
         domain: () => `https://${name}.vercel.run`,
         async writeFiles(list) {
           fake.writes.push(list.map((file) => ({ path: file.path, content: Buffer.from(file.content).toString("utf8") })))
+        },
+        async readdir(dir: string) {
+          const root = "/vercel/sandbox/site/"
+          if (!dir.startsWith(root)) return []
+          const rel = dir.slice(root.length).replace(/\/$/, "")
+          const prefix = rel ? `${rel}/` : ""
+          const names = new Map<string, boolean>()
+          for (const path of fake.sitePaths) {
+            if (!path.startsWith(prefix)) continue
+            const rest = path.slice(prefix.length)
+            if (!rest) continue
+            const slash = rest.indexOf("/")
+            const name = slash === -1 ? rest : rest.slice(0, slash)
+            if (!name) continue
+            names.set(name, (names.get(name) ?? false) || slash !== -1)
+          }
+          return [...names].map(([name, isDir]) => ({ name, isDirectory: () => isDir, isFile: () => !isDir }))
         },
         async runCommand(params: SiteDetachedRun | SiteWaitedRun) {
           if (params.detached) {

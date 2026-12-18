@@ -22,6 +22,7 @@ import {
   ServiceNotConnected,
   SITE_ERROR_STATUS,
   SignInRequired,
+  SiteBusy,
   SiteError,
   type SiteErrorCode,
 } from "./errors"
@@ -53,7 +54,7 @@ const MAX_SCHEMA_MESSAGE_LENGTH = 200
 const DEFAULT_RETRY_AFTER_SECONDS = 60
 
 export type SiteMessages = Record<
-  "failed" | "tooLong" | "tooMany" | "taken" | "badInput" | "notConnected" | "signIn" | "forbidden",
+  "failed" | "tooLong" | "tooMany" | "busy" | "taken" | "badInput" | "notConnected" | "signIn" | "forbidden",
   string
 >
 
@@ -369,6 +370,8 @@ export function createServerKit(config: ServerKitConfig) {
     if (error instanceof SignInRequired) return coded("sign_in", messages.signIn)
     if (error instanceof Forbidden) return coded("forbidden", messages.forbidden)
     if (error instanceof Conflict) return coded("conflict", messages.taken, { field: error.field })
+    if (error instanceof SiteBusy)
+      return coded("rate_limited", messages.busy, { headers: { "retry-after": String(error.retryAfterSeconds) } })
     if (error instanceof RateLimited)
       return coded("rate_limited", messages.tooMany, { headers: { "retry-after": String(error.retryAfterSeconds) } })
     if (error instanceof BadRequest) return coded("bad_request", error.message)
@@ -532,8 +535,9 @@ export function createServerKit(config: ServerKitConfig) {
   }
 
   // Asks AppxPrompt whether this visitor may send the form again. Only the IP hashed with the server key is sent.
-  // Only a refusal (allowed: false, or a 429) refuses. Anything else the limiter does (no answer, a timeout, a 5xx or
-  // another 4xx) lets the form through: a rotated server key or a limiter bug must not block every lead.
+  // Only a refusal (allowed: false, or a 429) refuses. A 429 whose body says `busy` is the whole site's allowance,
+  // not this visitor's own limit. Anything else the limiter does (no answer, a timeout, a 5xx or another 4xx) lets
+  // the form through: a rotated server key or a limiter bug must not block every lead.
   async function takeLimit(request: Request, limit: FormLimit): Promise<void> {
     const ip = clientIp(request)
     const endpoint = appEndpoint("site-limit")
@@ -556,8 +560,15 @@ export function createServerKit(config: ServerKitConfig) {
     }
     finished?.({ host, status: response.status })
     if (response.status === 429) {
-      await response.body?.cancel().catch(() => {})
-      throw new RateLimited(retryAfterOf(response.headers.get("retry-after")))
+      let busy = false
+      try {
+        const body = (await response.json()) as { busy?: unknown }
+        busy = body?.busy === true
+      } catch {
+        busy = false
+      }
+      const retry = retryAfterOf(response.headers.get("retry-after"))
+      throw busy ? new SiteBusy(retry) : new RateLimited(retry)
     }
     // Also a 400, 401 or 404: the limiter couldn't decide, which isn't a refusal.
     if (!response.ok) {

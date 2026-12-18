@@ -707,6 +707,27 @@ describe("stage claims", () => {
     expect(c.vercel.calls.createDeployment).toHaveLength(1)
   })
 
+  it("queues a look a lease after a claim, which recovers a died delivery without starting the next stage", async () => {
+    const c = setup()
+    const row = await c.publisher.start(SITE_PROJECT, FREE_USER)
+    await c.publisher.advance(ID, row.attemptId!)
+    // The stage has moved on and its token is fresh, so the look leaves it.
+    const moved = (await c.store.get(ID))!.gateStep
+    expect(parseStageToken(moved)).toMatchObject({ stage: "build", claimed: false })
+    expect(c.jobs.queue).toContainEqual({ projectId: ID, attemptId: row.attemptId, delayMs: STAGE_LEASE_MS, look: true })
+    await c.publisher.refresh(ID)
+    expect((await c.store.get(ID))!.gateStep).toBe(moved)
+    expect(c.deps.gate).not.toHaveBeenCalled()
+
+    // The delivery died holding the build claim. The look queues that stage again and does not run it.
+    c.store.rows.set(ID, { ...c.store.rows.get(ID)!, gateStep: `build:0:0@${c.clock.now() - STAGE_LEASE_MS}` })
+    c.jobs.queue.length = 0
+    const recovered = await c.publisher.refresh(ID)
+    expect(parseStageToken(recovered!.gateStep)).toMatchObject({ stage: "build", kicks: 1, claimed: false })
+    expect(c.deps.gate).not.toHaveBeenCalled()
+    expect(c.jobs.queue).toEqual([{ projectId: ID, attemptId: row.attemptId, delayMs: 0 }])
+  })
+
   it("never moves a claimed stage backwards from a delivery that lost its claim", async () => {
     const c = setup()
     const row = await c.publisher.start(SITE_PROJECT, FREE_USER)
@@ -974,6 +995,20 @@ describe("refresh", () => {
 describe("counted publishes", () => {
   const key = `${FREE_USER.id}:${publishDay(new Date(START))}`
 
+  it("lets the original error through when taking the count back throws, and logs that failure's name only", async () => {
+    const c = setup()
+    c.store.beginAttempt = async () => {
+      throw new Error("connection reset")
+    }
+    c.store.uncountPublish = async () => {
+      throw new TypeError("db down")
+    }
+    await expect(c.publisher.start(SITE_PROJECT, FREE_USER)).rejects.toThrow("connection reset")
+    const logged = errorLog.mock.calls.flat().map(String).join(" ")
+    expect(logged).toContain("TypeError")
+    expect(logged).not.toContain("db down")
+  })
+
   it("takes the count back when beginning the attempt throws", async () => {
     const c = setup()
     c.store.beginAttempt = async () => {
@@ -1160,6 +1195,38 @@ describe("setBadge", () => {
 })
 
 describe("teardown", () => {
+  it("deletes the site project when ensureProject finishes after teardown has lost the claim", async () => {
+    const c = setup()
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    const name = `site-${ID}`
+    c.vercel.vercel.ensureProject = async (projectName) => {
+      c.vercel.calls.ensureProject.push(projectName)
+      await c.publisher.teardown(ID)
+      c.vercel.projects.set(projectName, "prj_late")
+      return { id: "prj_late" }
+    }
+    await c.settle()
+    expect(c.vercel.calls.ensureProject).toContain(name)
+    expect(c.vercel.calls.deleteProject.filter((called) => called === name)).toHaveLength(2)
+    expect(c.vercel.projects.has(name)).toBe(false)
+  })
+
+  it("keeps that project when a newer attempt is still deploying", async () => {
+    const c = setup()
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    const name = `site-${ID}`
+    c.vercel.vercel.ensureProject = async (projectName) => {
+      c.vercel.calls.ensureProject.push(projectName)
+      const row = c.store.rows.get(ID)!
+      c.store.rows.set(ID, { ...row, attemptId: "44444444-4444-4444-8444-444444444444", gateStep: `upload:0:0@${c.clock.now()}` })
+      c.vercel.projects.set(projectName, "prj_kept")
+      return { id: "prj_kept" }
+    }
+    await c.settle()
+    expect(c.vercel.projects.has(name)).toBe(true)
+    expect(c.vercel.calls.deleteProject).not.toContain(name)
+  })
+
   it("deletes the Vercel project by name even without a row", async () => {
     const c = setup()
     await c.publisher.teardown(ID)

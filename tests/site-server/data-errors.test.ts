@@ -18,6 +18,7 @@ const MESSAGES = {
   failed: "Something went wrong. Try again.",
   tooLong: "This took too long. Try again.",
   tooMany: "Too many tries. Wait a minute and try again.",
+  busy: "This form is busy because the site is getting a lot of submissions. Wait a minute.",
   taken: "That was just taken. Choose another.",
   badInput: "Some details are missing or wrong.",
   notConnected: "This isn't set up yet.",

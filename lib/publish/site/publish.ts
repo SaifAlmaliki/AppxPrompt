@@ -10,7 +10,7 @@ import { and, count, desc, eq } from "drizzle-orm"
 
 import { db, messages, projects, sitePages, users, type Project, type SitePublish } from "@/db"
 import type { GateResult } from "@/lib/agent/web/quality-gate"
-import type { SiteFile } from "@/lib/generated-site/files"
+import { isSafeSitePath, type SiteFile } from "@/lib/generated-site/files"
 import { siteTemplateFiles } from "@/lib/generated-site/template-files"
 import type { ErrorKey, ErrorValues, Translator } from "@/lib/i18n/server"
 import { jobTimeoutSeconds, startJobRun } from "@/lib/jobs"
@@ -114,7 +114,10 @@ export type SitePublishDeps = {
   refreshGenerated(projectId: string): Promise<unknown>
   /** `getSiteRunner().openForBuild`. Never waits for a start. */
   openVm(projectId: string, userId: number): Promise<"running" | "starting" | "unavailable">
-  /** The stored files written into the running VM, then the gate's `build` step on them. */
+  /**
+   * The stored files written into the running VM, then any safe site path the VM still has that isn't stored and isn't
+   * in the template removed, then the gate's `build` step. `sync` itself only writes.
+   */
   gate(projectId: string, plan: SitePlan): Promise<SiteGateResult>
   /** `siteRuntimeSecrets(projectId, "live")`. */
   runtimeSecrets(projectId: string): Promise<Record<string, string>>
@@ -124,10 +127,11 @@ export type SitePublishDeps = {
   /** A build is active, or a planner turn is pending or running. */
   agentBusy(projectId: string): Promise<boolean>
   /**
-   * Has `advance(projectId, attemptId)` called by a Jobs delivery, after `delayMs`. A failure should carry the HTTP
-   * `status` it got, so a 429 or 5xx counts as passing.
+   * Has `advance(projectId, attemptId)` called by a Jobs delivery, after `delayMs`. When `look` is true, that delivery
+   * calls `refresh` instead, and does not run the stage. A failure should carry the HTTP `status` it got, so a 429 or
+   * 5xx counts as passing.
    */
-  enqueue(projectId: string, attemptId: string, delayMs?: number): Promise<void>
+  enqueue(projectId: string, attemptId: string, delayMs?: number, look?: boolean): Promise<void>
   /**
    * Runs after each stage a delivery ran, which may have ended the snapshot: `stopSitePreviewIfStale`, which stops a
    * preview VM left running with stale credentials once nothing uses it. Its failures are its own.
@@ -401,13 +405,21 @@ export function createSitePublisher(deps: SitePublishDeps) {
     return vars
   }
 
-  /** The site's Vercel project, made when it's missing, while the claim holds. Null when it was lost. */
+  /**
+   * The site's Vercel project, made when it's missing, while the claim holds. Null when it was lost. If `ensureProject`
+   * finishes after teardown has already deleted the project and dropped the claim, the project it just made is deleted
+   * by name, unless a newer attempt is still deploying: `ensureProject` is safe to repeat, so that attempt keeps it.
+   */
   async function claimSiteProject(run: Run): Promise<{ name: string; vercelProjectId: string } | null> {
     // A publish that was stopped or taken over makes no Vercel call at all.
     if (!(await move(run, {}))) return null
     const name = siteProjectName(run.projectId)
     const { id: vercelProjectId } = await run.sites.vercel.ensureProject(name)
-    if (!(await move(run, { vercelProjectId }))) return null
+    if (!(await move(run, { vercelProjectId }))) {
+      const current = await deps.store.get(run.projectId)
+      if (current?.status !== "deploying") await run.sites.vercel.deleteProject(name)
+      return null
+    }
     return { name, vercelProjectId }
   }
 
@@ -586,6 +598,14 @@ export function createSitePublisher(deps: SitePublishDeps) {
     if (token.claimed && now - token.at < STAGE_LEASE_MS) return
     const claimed = stageTokenText({ ...token, claimed: true, at: now })
     if (!(await deps.store.updateAttempt(projectId, attemptId, { gateStep: claimed }, { gateStep: row.gateStep }))) return
+    // A died delivery never reaches its own next enqueue. This look calls refresh once the lease is over: a healthy
+    // stage has moved on or still holds a fresh claim, so it does nothing, and a claim older than the lease is queued
+    // again by the watchdog. It does not run the stage.
+    try {
+      await deps.enqueue(projectId, attemptId, STAGE_LEASE_MS, true)
+    } catch (error) {
+      logFailure(projectId, "queueing a later look", error)
+    }
 
     const sites = deps.sites()
     const project = await deps.loadProject(projectId)
@@ -784,7 +804,15 @@ export function createSitePublisher(deps: SitePublishDeps) {
       keep = begun !== null
       return result
     } finally {
-      if (!keep) await deps.store.uncountPublish(user.id, day)
+      if (!keep) {
+        try {
+          await deps.store.uncountPublish(user.id, day)
+        } catch (error) {
+          // The name only: a failed query's message can carry its parameters, and this must not replace the error
+          // from the publish itself.
+          console.error(error instanceof Error ? error.name : typeof error)
+        }
+      }
     }
   }
 
@@ -1052,12 +1080,18 @@ export function productionSiteDeps(): SitePublishDeps {
         import("@/lib/generated-site/store"),
         import("@/lib/agent/web/quality-gate"),
       ])
-      // The gate's build step builds whatever the VM has, so it gets the stored files first. When it can't take them,
-      // it isn't running, and the publish opens it again.
-      const synced = await getSiteRunner()
-        .sync(projectId, await listSiteFiles(projectId))
-        .catch(() => false)
+      // The gate's build step builds whatever the VM has, so it gets the stored files first, and a file deleted from
+      // the store (and not part of the template) is removed. sync only writes; this is the only caller that deletes.
+      // When the VM can't take the files, or can't be listed, it isn't running, and the publish opens it again.
+      const runner = getSiteRunner()
+      const stored = await listSiteFiles(projectId)
+      const synced = await runner.sync(projectId, stored).catch(() => false)
       if (!synced) return { ok: false, vmLost: true }
+      const onVm = await runner.list(projectId).catch(() => null)
+      if (!onVm) return { ok: false, vmLost: true }
+      const keep = new Set([...stored.map((file) => file.path), ...siteTemplateFiles().map((file) => file.path)])
+      const extra = onVm.filter((path) => isSafeSitePath(path) && !keep.has(path))
+      if (extra.length > 0 && !(await runner.remove(projectId, extra).catch(() => false))) return { ok: false, vmLost: true }
       return runGateStep(projectId, "build", { build: true, plan })
     },
     async runtimeSecrets(projectId) {
@@ -1082,11 +1116,11 @@ export function productionSiteDeps(): SitePublishDeps {
         .limit(1)
       return last?.role === "user" && Date.now() - last.createdAt.getTime() < PLANNER_PENDING_MS
     },
-    async enqueue(projectId, attemptId, delayMs = 0) {
+    async enqueue(projectId, attemptId, delayMs = 0, look = false) {
       // A JobsError carries the status Jobs answered, so a 429 or 5xx counts as passing.
       await startJobRun({
         path: SITE_PUBLISH_PATH,
-        body: { projectId, attemptId },
+        body: look ? { projectId, attemptId, look: true } : { projectId, attemptId },
         retries: SITE_PUBLISH_RETRIES,
         delaySeconds: Math.ceil(Math.max(0, delayMs) / 1000),
         timeoutSeconds: Math.min(jobTimeoutSeconds(), SITE_PUBLISH_MAX_DURATION_S),

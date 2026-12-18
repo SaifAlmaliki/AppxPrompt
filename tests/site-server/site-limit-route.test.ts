@@ -87,6 +87,15 @@ describe("POST /api/apps/[projectId]/site-limit", () => {
     expect(mocks.take).not.toHaveBeenCalled()
   })
 
+  it("answers the whole site's allowance as busy, which is not the visitor's own limit", async () => {
+    mocks.limited = true
+    const response = await post(valid)
+    expect(response.status).toBe(429)
+    expect(response.headers.get("retry-after")).toBe("60")
+    expect(await response.json()).toEqual({ busy: true })
+    expect(mocks.take).not.toHaveBeenCalled()
+  })
+
   it("429s once the server key's own share is used up, before reading the body", async () => {
     mocks.limited = true
     const response = await post(valid)

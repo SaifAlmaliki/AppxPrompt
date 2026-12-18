@@ -72,6 +72,17 @@ export class RateLimited extends SiteError {
   }
 }
 
+/** The whole site's form allowance is used up, which is not this visitor's own limit. */
+export class SiteBusy extends SiteError {
+  retryAfterSeconds: number
+
+  constructor(retryAfterSeconds: number) {
+    super("rate_limited", "The site is busy.")
+    this.name = "SiteBusy"
+    this.retryAfterSeconds = Number.isFinite(retryAfterSeconds) ? Math.max(1, Math.ceil(retryAfterSeconds)) : 60
+  }
+}
+
 /** The request is wrong. Its message is the answer's, so keep it plain. */
 export class BadRequest extends SiteError {
   constructor(message: string) {

@@ -582,6 +582,7 @@ describe("the runners that aren't the VM", () => {
     const real = {
       open: vi.fn(),
       sync: vi.fn(),
+      list: vi.fn(async () => []),
       remove: vi.fn(async () => true),
       stop: vi.fn(),
       openForBuild: vi.fn(async () => "running" as const),
