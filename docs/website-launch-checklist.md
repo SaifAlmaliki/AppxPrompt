@@ -2,7 +2,7 @@
 
 Not run. No launch date is recorded here. Ticking these boxes against production is the owner's (plan step 2). Leave every box open until its check has been seen. If a cold website preview takes over 20 seconds, or a smoke test fails, stop before **Launch** and report.
 
-Order: apply the migrations, deploy the code with `WEB_PROJECTS` still unset, finish the checks below, then set `WEB_PROJECTS=1` only as the last item, after the smoke tests pass. Unsetting `WEB_PROJECTS` stays the kill switch: it hides the Website option and pauses previews, while published sites stay up.
+Order: apply the migrations, then deploy the code with `WEB_PROJECTS` still unset. The cold preview and the smoke tests need `WEB_PROJECTS=1`, with `SANDBOX_ALLOWED_USERS` limited to the test accounts. That is not Launch. While that list is set, anyone can see the Website choice and create a website, and only those accounts can open a preview. Launch is the last item: it empties the list, so previews work for everyone. If the cold preview takes over 20 seconds or a smoke test fails, unset `WEB_PROJECTS` and stop before Launch. Unsetting it stays the kill switch: it hides the Website option and pauses previews, while published sites stay up.
 
 The roadmap still says launch is not done. Recording a date there is plan step 3, and it is not this file.
 
@@ -35,7 +35,7 @@ Published sites use AppxPrompt's own Vercel team (`VERCEL_TOKEN` and `VERCEL_TEA
 
 Diff this list against `.env.example`. Every name there is set in production or consciously left empty. The three `VERCEL_*` names appear in the sandbox comment, not as their own lines. Commented names are listed too. Write the decision here. Do not copy a secret into this file.
 
-`WEB_PROJECTS` stays empty until **Launch**. `NEXT_PUBLIC_APP_URL` is a public https address. `SANDBOX_ALLOWED_USERS` is empty at launch.
+`WEB_PROJECTS` stays empty on the deploy in section 1. Set it to `1` for the cold preview and the smoke tests, with `SANDBOX_ALLOWED_USERS` limited to the test accounts. Launch empties that list. `NEXT_PUBLIC_APP_URL` is a public https address. `SANDBOX_ALLOWED_USERS` is empty at launch.
 
 - [ ] `NEXT_PUBLIC_APP_URL`. Check: production is a public `https://` address, not localhost.
 - [ ] `SESSION_COOKIE_LEGACY_UNTIL`. Check: an ISO timestamp the owner chose (the production deploy time plus 7 days), or empty on purpose. Empty or invalid means the old cookie is never accepted. This file does not pick the date.
@@ -82,8 +82,8 @@ Diff this list against `.env.example`. Every name there is set in production or 
 - [ ] `VERCEL_TEAM_ID` (named in the sandbox comment). Check: AppxPrompt's team id.
 - [ ] `VERCEL_PROJECT_ID` (named in the sandbox comment). Check: AppxPrompt's project id.
 - [ ] `VERCEL_TOKEN` (named in the sandbox comment). Check: a token for that team is set, and the value is not written here.
-- [ ] `SANDBOX_ALLOWED_USERS`. Check: empty at launch. A few ids belong only to the optional staged rollout, and Launch empties it again.
-- [ ] `WEB_PROJECTS`. Check: empty until Launch, then `1`.
+- [ ] `SANDBOX_ALLOWED_USERS`. Check: the test accounts from the cold preview through the smoke tests, then empty at Launch. Unset or blank allows every account.
+- [ ] `WEB_PROJECTS`. Check: empty on the section 1 deploy, `1` before the cold preview, and still `1` at Launch.
 - [ ] `SITE_TEMPLATE_SNAPSHOT_ID`. Check: the id printed by the template snapshot item below.
 - [ ] `SITE_PREVIEW_MAX_RUNNING`. Check: the chosen cap, or empty on purpose so it defaults to 100.
 - [ ] `SITES_VERCEL_TEAM_ID`. Check: empty when sites stay on AppxPrompt's team, or the separate team's id.
@@ -101,7 +101,8 @@ Diff this list against `.env.example`. Every name there is set in production or 
 ## 4. Template snapshot
 
 - [ ] Run `node --env-file=.env scripts/build-site-template.mjs` against the production team, and put the printed `SITE_TEMPLATE_SNAPSHOT_ID` in production. Check: production equals the id that command printed.
-- [ ] Open one website preview from cold. Check: under 20 s. Write the measured time beside this box when it is run.
+- [ ] Set `WEB_PROJECTS=1` and put only the test accounts in `SANDBOX_ALLOWED_USERS`. Redeploy. Check: a test account can open a website preview, and an account that is not listed cannot. This is the flag the cold preview and the smoke tests use. It is not Launch.
+- [ ] Open one website preview from cold, as one of those accounts. Check: under 20 s. Write the measured time beside this box when it is run. If it is over 20 s, unset `WEB_PROJECTS` and stop before Launch.
 - [ ] A preview request carries a client IP. Without one, the visitor form limit is skipped. If the preview has no client IP, write that down and check the limit on the live site instead. Check: the preview limited the visitor, or the note says it had no client IP and the live site limited the visitor.
 
 ## 5. Google Search Console
@@ -110,11 +111,13 @@ Diff this list against `.env.example`. Every name there is set in production or 
 
 ## 6. Staged rollout (optional)
 
-Only if the owner chooses to stage it. Skipping it leaves this box open, leaves `SANDBOX_ALLOWED_USERS` empty, and leaves `WEB_PROJECTS` unset until Launch.
+Optional. This watches usage for a few days. It does not turn the flag on, and skipping it does not turn the flag off. The cold preview and the smoke tests already require `WEB_PROJECTS=1` with the test accounts listed.
 
-- [ ] Put a few user ids in `SANDBOX_ALLOWED_USERS` with `WEB_PROJECTS=1`. Watch Vercel sandbox and deployment usage for a few days. Compare it with `sitePreviewDailyMs` and `siteBuildDailyMs` in `lib/plans.ts`, and record the numbers in the roadmap. Free's preview limits stay tight (Phase 1: 45 minutes a day per project and per user); lower them if usage says so. Check: the allow list is only those few ids, the usage numbers are in the roadmap next to the limits in `lib/plans.ts`, and Free's preview cap is still 45 minutes a day per project and per user unless those numbers say to lower it.
+- [ ] Watch Vercel sandbox and deployment usage for a few days. Compare it with `sitePreviewDailyMs` and `siteBuildDailyMs` in `lib/plans.ts`, and record the numbers in the roadmap. Free's preview limits stay tight (Phase 1: 45 minutes a day per project and per user); lower them if usage says so. Check: the usage numbers are in the roadmap next to the limits in `lib/plans.ts`, and Free's preview cap is still 45 minutes a day per project and per user unless those numbers say to lower it.
 
 ## 7. Smoke test as a normal Free user and a Pro user
+
+These accounts are in `SANDBOX_ALLOWED_USERS`, and `WEB_PROJECTS` is already `1`. If one of these checks fails, unset `WEB_PROJECTS` and stop before Launch.
 
 - [ ] **Free:** create a website, preview, build, publish. Check: the badge shows, and Your domain is locked.
 - [ ] **Pro:** connect a domain, then remove the badge. Check: the domain connects, and the badge is gone.
@@ -129,6 +132,6 @@ The installed Next 16.4.3 reports a known vulnerability, and `npm run build` sto
 
 ## 9. Launch
 
-This is the last item. Set `WEB_PROJECTS=1` only here, and only after the smoke tests pass.
+This is the last item, and only after the smoke tests pass. `WEB_PROJECTS` is already `1`. Launch empties the allow list so a preview works for every account.
 
-- [ ] Empty `SANDBOX_ALLOWED_USERS` and set `WEB_PROJECTS=1` for everyone, Free included. Redeploy. Check: the home page shows the Website choice when signed out. `WEB_PROJECTS` stays as the kill switch: unsetting it hides the Website option and pauses previews, while published sites stay up.
+- [ ] Empty `SANDBOX_ALLOWED_USERS`. Leave `WEB_PROJECTS=1`. Redeploy. Check: the home page shows the Website choice when signed out, and an account that was not in the test list can open a preview. `WEB_PROJECTS` stays as the kill switch: unsetting it hides the Website option and pauses previews, while published sites stay up.
