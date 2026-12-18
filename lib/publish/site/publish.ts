@@ -407,8 +407,10 @@ export function createSitePublisher(deps: SitePublishDeps) {
 
   /**
    * The site's Vercel project, made when it's missing, while the claim holds. Null when it was lost. If `ensureProject`
-   * finishes after teardown has already deleted the project and dropped the claim, the project it just made is deleted
-   * by name, unless a newer attempt is still deploying: `ensureProject` is safe to repeat, so that attempt keeps it.
+   * finishes after teardown has already deleted the project and dropped the claim, the id it returns is a new one, and
+   * that project is deleted by name. A project this row already owns is kept: suspend and a return to ready leave it
+   * in place so it can come back. A newer attempt that is still deploying keeps it too, because `ensureProject` is
+   * safe to repeat.
    */
   async function claimSiteProject(run: Run): Promise<{ name: string; vercelProjectId: string } | null> {
     // A publish that was stopped or taken over makes no Vercel call at all.
@@ -417,7 +419,8 @@ export function createSitePublisher(deps: SitePublishDeps) {
     const { id: vercelProjectId } = await run.sites.vercel.ensureProject(name)
     if (!(await move(run, { vercelProjectId }))) {
       const current = await deps.store.get(run.projectId)
-      if (current?.status !== "deploying") await run.sites.vercel.deleteProject(name)
+      const owned = current?.vercelProjectId === vercelProjectId
+      if (current?.status !== "deploying" && !owned) await run.sites.vercel.deleteProject(name)
       return null
     }
     return { name, vercelProjectId }

@@ -1211,6 +1211,56 @@ describe("teardown", () => {
     expect(c.vercel.projects.has(name)).toBe(false)
   })
 
+  it("keeps the live project when a suspend lands during ensureProject", async () => {
+    const c = setup()
+    await c.goLive()
+    const name = `site-${ID}`
+    const owned = (await c.store.get(ID))!.vercelProjectId!
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    c.vercel.vercel.ensureProject = async (projectName) => {
+      c.vercel.calls.ensureProject.push(projectName)
+      const row = c.store.rows.get(ID)!
+      c.store.rows.set(ID, { ...row, status: "suspended", attemptId: null, step: null, gateStep: null })
+      return { id: owned }
+    }
+    await c.settle()
+    expect(c.vercel.projects.get(name)).toBe(owned)
+    expect(c.vercel.calls.deleteProject).not.toContain(name)
+  })
+
+  it("keeps the live project when the row is ready again before the claim is saved", async () => {
+    const c = setup()
+    await c.goLive()
+    const name = `site-${ID}`
+    const owned = (await c.store.get(ID))!.vercelProjectId!
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    c.vercel.vercel.ensureProject = async (projectName) => {
+      c.vercel.calls.ensureProject.push(projectName)
+      const row = c.store.rows.get(ID)!
+      c.store.rows.set(ID, { ...row, status: "ready", attemptId: null, step: null, gateStep: null })
+      return { id: owned }
+    }
+    await c.settle()
+    expect(c.vercel.projects.get(name)).toBe(owned)
+    expect(c.vercel.calls.deleteProject).not.toContain(name)
+  })
+
+  it("deletes a project recreated after teardown of a live site", async () => {
+    const c = setup()
+    await c.goLive()
+    const name = `site-${ID}`
+    await c.publisher.start(SITE_PROJECT, FREE_USER)
+    c.vercel.vercel.ensureProject = async (projectName) => {
+      c.vercel.calls.ensureProject.push(projectName)
+      await c.publisher.teardown(ID)
+      c.vercel.projects.set(projectName, "prj_late")
+      return { id: "prj_late" }
+    }
+    await c.settle()
+    expect(c.vercel.projects.has(name)).toBe(false)
+    expect(c.vercel.calls.deleteProject.filter((called) => called === name).length).toBeGreaterThanOrEqual(2)
+  })
+
   it("keeps that project when a newer attempt is still deploying", async () => {
     const c = setup()
     await c.publisher.start(SITE_PROJECT, FREE_USER)
