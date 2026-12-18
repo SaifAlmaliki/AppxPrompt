@@ -18,6 +18,7 @@ import {
   type PlanId,
   type TopupId,
 } from "@/lib/plans"
+import { pricingFeatureIds, type PricingFeatureId } from "@/lib/pricing-features"
 import { cn } from "@/lib/utils"
 import {
   AlertDialog,
@@ -36,12 +37,10 @@ import { useSignInDialog } from "@/components/home/sign-in-dialog"
 
 type Translator = ReturnType<typeof useTranslations<never>>
 
-const FEATURE_IDS = ["credits", "build", "projects", "screens", "web", "stores"] as const
-
 // Edits the Free plan's credits cover after one small app is built, as the pricing copy has always said.
 const FREE_EDITS = 4
 
-function featureValue(t: Translator, plan: PlanId, id: (typeof FEATURE_IDS)[number]): string | false {
+function featureValue(t: Translator, plan: PlanId, id: PricingFeatureId, webProjects: boolean): string | false {
   switch (id) {
     case "credits":
       return plan === "free"
@@ -65,7 +64,11 @@ function featureValue(t: Translator, plan: PlanId, id: (typeof FEATURE_IDS)[numb
         ? t("pricing.features.projects.unlimited")
         : t("pricing.features.projects.free", { count: PLANS[plan].maxProjects })
     case "screens":
-      return t("pricing.features.screens", { count: PLANS[plan].maxScreens })
+      return t(webProjects ? "pricing.features.screensWeb" : "pricing.features.screens", { count: PLANS[plan].maxScreens })
+    case "websites":
+      return t(`pricing.features.websites.${plan}`)
+    case "domain":
+      return plan === "free" ? false : t("pricing.features.domain.pro")
     case "web":
       return t("pricing.features.web")
     case "stores":
@@ -73,8 +76,14 @@ function featureValue(t: Translator, plan: PlanId, id: (typeof FEATURE_IDS)[numb
   }
 }
 
+/** A missing row names itself. Free has no app-store export and, when websites are on, no custom domain. */
+function absentFeature(t: Translator, id: PricingFeatureId): string {
+  if (id === "domain" || id === "stores") return t(`pricing.features.${id}.free`)
+  return t("pricing.features.stores.free")
+}
+
 /** `checkout` is how the browser's trip to Stripe went, when it has just come back. */
-export function PricingPlans({ checkout }: { checkout: "pro" | "topup" | null }) {
+export function PricingPlans({ checkout, webProjects }: { checkout: "pro" | "topup" | null; webProjects: boolean }) {
   const { user, isPending, refresh } = useAuth()
   const { redirect, pending, error: redirectError } = useBillingRedirect()
   const { openSignIn } = useSignInDialog()
@@ -208,6 +217,7 @@ export function PricingPlans({ checkout }: { checkout: "pro" | "topup" | null })
       <div className="mx-auto grid max-w-4xl items-stretch gap-5 md:grid-cols-2">
         <PlanCard
           plan="free"
+          webProjects={webProjects}
           current={!isPending && !!user && !isPro}
           tagline={t("pricing.plans.free.tagline")}
           price={t("pricing.plans.free.price")}
@@ -235,6 +245,7 @@ export function PricingPlans({ checkout }: { checkout: "pro" | "topup" | null })
 
         <PlanCard
           plan="pro"
+          webProjects={webProjects}
           featured
           current={isPro}
           tagline={t("pricing.plans.pro.tagline")}
@@ -339,6 +350,7 @@ export function PricingPlans({ checkout }: { checkout: "pro" | "topup" | null })
 
 function PlanCard({
   plan,
+  webProjects,
   featured = false,
   current,
   tagline,
@@ -347,6 +359,7 @@ function PlanCard({
   action,
 }: {
   plan: PlanId
+  webProjects: boolean
   featured?: boolean
   current: boolean
   tagline: string
@@ -385,8 +398,8 @@ function PlanCard({
       {action}
 
       <ul className="space-y-3">
-        {FEATURE_IDS.map((id) => {
-          const value = featureValue(t, plan, id)
+        {pricingFeatureIds(webProjects).map((id) => {
+          const value = featureValue(t, plan, id, webProjects)
           return (
             <li key={id} className={cn("flex gap-2.5 text-sm", !value && "text-muted-foreground")}>
               <span
@@ -397,7 +410,7 @@ function PlanCard({
               >
                 {value ? <CheckIcon className="size-3" /> : <MinusIcon className="size-3" />}
               </span>
-              {value || t("pricing.features.stores.free")}
+              {value || absentFeature(t, id)}
             </li>
           )
         })}

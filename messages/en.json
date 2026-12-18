@@ -686,6 +686,8 @@
   "pricing": {
     "title": "Simple pricing for building apps",
     "subtitle": "Start free, and upgrade when you're ready to ship to the app stores.",
+    "titleWeb": "Simple pricing for building apps and websites",
+    "subtitleWeb": "Start free, and upgrade for the app stores, your own domain, and more.",
     "plans": {
       "free": {
         "tagline": "Try AppxPrompt and build your first apps.",
@@ -711,6 +713,15 @@
         "unlimited": "Unlimited projects"
       },
       "screens": "Up to {count, plural, one {# screen} other {# screens}} per project",
+      "screensWeb": "Up to {count, plural, one {# screen or page} other {# screens or pages}} per project",
+      "websites": {
+        "free": "Websites hosted at yourname.appxprompt.com, with a small AppxPrompt badge",
+        "pro": "Websites hosted for you, badge optional"
+      },
+      "domain": {
+        "free": "No custom domain",
+        "pro": "Your own domain for websites"
+      },
       "web": "Publish as a website",
       "stores": {
         "pro": "Export for iOS and Android",
@@ -789,6 +800,10 @@
       "topup": {
         "question": "What does a top-up change?",
         "answer": "Only your credit balance. A pack is a one-time payment, the credits never expire, and they are spent after this month's credits. Your plan, project limit, and app store export stay as they are."
+      },
+      "domain": {
+        "question": "Can I use my own domain for a website?",
+        "answer": "On Pro, yes. Add it in the Publish dialog and we'll show the DNS records to create. If you move to Free, it stays connected until you next publish."
       }
     }
   },
@@ -819,7 +834,9 @@
     },
     "screens": {
       "title": "This app needs more screens",
-      "description": "The Free plan allows {free, plural, one {# screen} other {# screens}} per project. Join Pro to build up to {pro, number, integer}."
+      "description": "The Free plan allows {free, plural, one {# screen} other {# screens}} per project. Join Pro to build up to {pro, number, integer}.",
+      "titleWeb": "This project needs more screens or pages",
+      "descriptionWeb": "The Free plan allows {free, plural, one {# screen or page} other {# screens or pages}} per project. Join Pro to build up to {pro, number, integer}."
     },
     "credits": {
       "title": "You're out of credits",
@@ -838,6 +855,7 @@
       "description": "Pro websites can live at a domain you own, like physioclinic.com, without the AppxPrompt badge. On Free, your site stays online at its appxprompt.com address."
     },
     "highlightCredits": "{credits} every month",
+    "highlightDomain": "Your own domain for websites, badge optional",
     "alreadyPro": {
       "title": "You've used this month's credits",
       "renews": "You'll get {count, number, integer} more when Pro renews on {date}.",

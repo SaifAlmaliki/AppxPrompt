@@ -45,6 +45,7 @@ export default async function RootLayout({
   const locale = await requestLocale();
   const dir = localeDirection(locale);
   const messages = await getMessages();
+  const webProjects = webProjectsEnabled();
 
   return (
     <html
@@ -61,7 +62,7 @@ export default async function RootLayout({
         >
           <DirectionProvider direction={dir}>
             <AuthProvider>
-              <UpgradeDialogProvider>{children}</UpgradeDialogProvider>
+              <UpgradeDialogProvider webProjects={webProjects}>{children}</UpgradeDialogProvider>
             </AuthProvider>
           </DirectionProvider>
         </NextIntlClientProvider>

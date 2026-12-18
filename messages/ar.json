@@ -686,6 +686,8 @@
   "pricing": {
     "title": "أسعار بسيطة لبناء التطبيقات",
     "subtitle": "ابدأ مجانًا، وارقَ بخطتك عندما تكون مستعدًا لنشر تطبيقك في متاجر التطبيقات.",
+    "titleWeb": "أسعار بسيطة لبناء التطبيقات والمواقع",
+    "subtitleWeb": "ابدأ مجانًا، وارقَ بخطتك لمتاجر التطبيقات ونطاقك الخاص وغير ذلك.",
     "plans": {
       "free": {
         "tagline": "جرّب AppxPrompt وابنِ أول تطبيقاتك.",
@@ -711,6 +713,15 @@
         "unlimited": "مشاريع غير محدودة"
       },
       "screens": "حتى {count, plural, zero {{count, number, integer} شاشة} one {شاشة واحدة} two {شاشتين} few {{count, number, integer} شاشات} many {{count, number, integer} شاشة} other {{count, number, integer} شاشة}} لكل مشروع",
+      "screensWeb": "حتى {count, plural, zero {{count, number, integer} شاشة أو صفحة} one {شاشة واحدة أو صفحة واحدة} two {شاشتين أو صفحتين} few {{count, number, integer} شاشات أو صفحات} many {{count, number, integer} شاشة أو صفحة} other {{count, number, integer} شاشة أو صفحة}} لكل مشروع",
+      "websites": {
+        "free": "مواقع مستضافة على yourname.appxprompt.com، مع شارة AppxPrompt صغيرة",
+        "pro": "مواقع مستضافة لك، والشارة اختيارية"
+      },
+      "domain": {
+        "free": "لا يوجد نطاق خاص",
+        "pro": "نطاقك الخاص للمواقع"
+      },
       "web": "النشر كموقع إلكتروني",
       "stores": {
         "pro": "التصدير إلى iOS و Android",
@@ -789,6 +800,10 @@
       "topup": {
         "question": "ماذا تغيّر باقة النقاط؟",
         "answer": "نقاطك فقط. الباقة دفعة لمرة واحدة، ولا تنتهي صلاحية نقاطها، وتُستخدم بعد نقاط هذا الشهر. تبقى خطتك وحدّ المشاريع وتصدير متاجر التطبيقات كما هي."
+      },
+      "domain": {
+        "question": "هل يمكنني استخدام نطاقي الخاص لموقع؟",
+        "answer": "في خطة Pro، نعم. أضفه في نافذة النشر وسنعرض سجلات DNS التي تنشئها. إذا انتقلت إلى الخطة المجانية، يبقى متصلًا حتى تنشر في المرة التالية."
       }
     }
   },
@@ -819,7 +834,9 @@
     },
     "screens": {
       "title": "يحتاج هذا التطبيق إلى مزيد من الشاشات",
-      "description": "تسمح الخطة المجانية بما يصل إلى {free, plural, zero {{free, number, integer} شاشة} one {شاشة واحدة} two {شاشتين} few {{free, number, integer} شاشات} many {{free, number, integer} شاشة} other {{free, number, integer} شاشة}} لكل مشروع. انضم إلى Pro لتبني ما يصل إلى {pro, plural, zero {{pro, number, integer} شاشة} one {شاشة واحدة} two {شاشتين} few {{pro, number, integer} شاشات} many {{pro, number, integer} شاشة} other {{pro, number, integer} شاشة}}."
+      "description": "تسمح الخطة المجانية بما يصل إلى {free, plural, zero {{free, number, integer} شاشة} one {شاشة واحدة} two {شاشتين} few {{free, number, integer} شاشات} many {{free, number, integer} شاشة} other {{free, number, integer} شاشة}} لكل مشروع. انضم إلى Pro لتبني ما يصل إلى {pro, plural, zero {{pro, number, integer} شاشة} one {شاشة واحدة} two {شاشتين} few {{pro, number, integer} شاشات} many {{pro, number, integer} شاشة} other {{pro, number, integer} شاشة}}.",
+      "titleWeb": "يحتاج هذا المشروع إلى مزيد من الشاشات أو الصفحات",
+      "descriptionWeb": "تسمح الخطة المجانية بما يصل إلى {free, plural, zero {{free, number, integer} شاشة أو صفحة} one {شاشة واحدة أو صفحة واحدة} two {شاشتين أو صفحتين} few {{free, number, integer} شاشات أو صفحات} many {{free, number, integer} شاشة أو صفحة} other {{free, number, integer} شاشة أو صفحة}} لكل مشروع. انضم إلى Pro لتبني ما يصل إلى {pro, plural, zero {{pro, number, integer} شاشة أو صفحة} one {شاشة واحدة أو صفحة واحدة} two {شاشتين أو صفحتين} few {{pro, number, integer} شاشات أو صفحات} many {{pro, number, integer} شاشة أو صفحة} other {{pro, number, integer} شاشة أو صفحة}}."
     },
     "credits": {
       "title": "نفدت نقاطك",
@@ -838,6 +855,7 @@
       "description": "يمكن لمواقع Pro أن تعمل على نطاق تملكه، مثل physioclinic.com، دون شارة AppxPrompt. أما في الخطة المجانية فيبقى موقعك متاحًا على عنوانه في appxprompt.com."
     },
     "highlightCredits": "{credits} كل شهر",
+    "highlightDomain": "نطاقك الخاص للمواقع، والشارة اختيارية",
     "alreadyPro": {
       "title": "لقد استخدمت نقاط هذا الشهر",
       "renews": "ستحصل على {count, number, integer} نقطة إضافية عند تجديد خطة Pro في {date}.",

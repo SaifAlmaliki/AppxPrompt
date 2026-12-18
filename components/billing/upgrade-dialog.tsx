@@ -56,7 +56,7 @@ export function useUpgradeDialog() {
   return openUpgrade
 }
 
-export function UpgradeDialogProvider({ children }: { children: React.ReactNode }) {
+export function UpgradeDialogProvider({ children, webProjects }: { children: React.ReactNode; webProjects: boolean }) {
   const [open, setOpen] = React.useState(false)
   // Stays on its reason while the dialog animates closed.
   const [reason, setReason] = React.useState<UpgradeReason>("credits")
@@ -68,12 +68,22 @@ export function UpgradeDialogProvider({ children }: { children: React.ReactNode 
   return (
     <UpgradeDialogContext.Provider value={openUpgrade}>
       {children}
-      <UpgradeDialog reason={reason} open={open} onOpenChange={setOpen} />
+      <UpgradeDialog reason={reason} open={open} onOpenChange={setOpen} webProjects={webProjects} />
     </UpgradeDialogContext.Provider>
   )
 }
 
-function UpgradeDialog({ reason, open, onOpenChange }: { reason: UpgradeReason; open: boolean; onOpenChange: (open: boolean) => void }) {
+function UpgradeDialog({
+  reason,
+  open,
+  onOpenChange,
+  webProjects,
+}: {
+  reason: UpgradeReason
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  webProjects: boolean
+}) {
   const { user } = useAuth()
   const { redirect, pending, error } = useBillingRedirect()
   const t = useTranslations()
@@ -89,8 +99,9 @@ function UpgradeDialog({ reason, open, onOpenChange }: { reason: UpgradeReason; 
   const highlights = [
     t("upgrade.highlightCredits", { credits: t("common.credits", { count: PRO_MONTHLY_CREDITS }) }),
     t("pricing.features.projects.unlimited"),
-    t("pricing.features.screens", { count: PLANS.pro.maxScreens }),
+    t(webProjects ? "pricing.features.screensWeb" : "pricing.features.screens", { count: PLANS.pro.maxScreens }),
     t("pricing.features.stores.pro"),
+    ...(webProjects ? [t("upgrade.highlightDomain")] : []),
   ]
 
   if (alreadyPro) {
@@ -127,8 +138,12 @@ function UpgradeDialog({ reason, open, onOpenChange }: { reason: UpgradeReason; 
             <Icon className="size-5" />
           </span>
           <DialogHeader className="gap-1 text-start">
-            <DialogTitle className="text-xl font-semibold tracking-tight text-white">{t(`upgrade.${reason}.title`)}</DialogTitle>
-            <DialogDescription className="text-white/85">{t(`upgrade.${reason}.description`, reasonValues)}</DialogDescription>
+            <DialogTitle className="text-xl font-semibold tracking-tight text-white">
+              {reason === "screens" && webProjects ? t("upgrade.screens.titleWeb") : t(`upgrade.${reason}.title`)}
+            </DialogTitle>
+            <DialogDescription className="text-white/85">
+              {reason === "screens" && webProjects ? t("upgrade.screens.descriptionWeb", reasonValues) : t(`upgrade.${reason}.description`, reasonValues)}
+            </DialogDescription>
           </DialogHeader>
         </div>
 

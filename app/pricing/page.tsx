@@ -7,6 +7,7 @@ import { SignInDialogProvider } from "@/components/home/sign-in-dialog"
 import { SiteHeader } from "@/components/home/site-header"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { EDIT_CREDITS, IMAGE_CREDITS, PLANS, PRO_MONTHLY_CREDITS, SCREEN_CREDITS, SMALL_APP_CREDITS } from "@/lib/plans"
+import { webProjectsEnabled } from "@/lib/web-projects/flags"
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("meta.pricing")
@@ -27,6 +28,7 @@ const QUESTIONS = ["used", "rollover", "topup", "downgrade", "publish"] as const
 
 export default async function PricingPage({ searchParams }: { searchParams: Promise<{ checkout?: string }> }) {
   const { checkout } = await searchParams
+  const webProjects = webProjectsEnabled()
   const t = await getTranslations()
 
   const answerValues = {
@@ -51,11 +53,11 @@ export default async function PricingPage({ searchParams }: { searchParams: Prom
 
         <main className="relative mx-auto max-w-6xl px-4 pb-24 sm:px-6">
           <section className="mx-auto max-w-2xl pt-14 pb-10 text-center sm:pt-20">
-            <h1 className="text-4xl font-semibold tracking-tight text-balance sm:text-5xl">{t("pricing.title")}</h1>
-            <p className="mt-5 text-base text-pretty text-muted-foreground sm:text-lg">{t("pricing.subtitle")}</p>
+            <h1 className="text-4xl font-semibold tracking-tight text-balance sm:text-5xl">{t(webProjects ? "pricing.titleWeb" : "pricing.title")}</h1>
+            <p className="mt-5 text-base text-pretty text-muted-foreground sm:text-lg">{t(webProjects ? "pricing.subtitleWeb" : "pricing.subtitle")}</p>
           </section>
 
-          <PricingPlans checkout={checkout === "success" ? "pro" : checkout === "topup" ? "topup" : null} />
+          <PricingPlans checkout={checkout === "success" ? "pro" : checkout === "topup" ? "topup" : null} webProjects={webProjects} />
 
           <section aria-labelledby="credit-costs" className="mx-auto mt-20 max-w-4xl">
             <h2 id="credit-costs" className="text-center text-2xl font-semibold tracking-tight">
@@ -86,7 +88,7 @@ export default async function PricingPage({ searchParams }: { searchParams: Prom
               {t("pricing.questions.heading")}
             </h2>
             <Accordion className="mt-6">
-              {QUESTIONS.map((id) => (
+              {(webProjects ? [...QUESTIONS, "domain" as const] : QUESTIONS).map((id) => (
                 <AccordionItem key={id} value={id}>
                   <AccordionTrigger>{t(`pricing.questions.${id}.question`)}</AccordionTrigger>
                   <AccordionContent>{t(`pricing.questions.${id}.answer`, answerValues)}</AccordionContent>
