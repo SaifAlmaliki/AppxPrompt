@@ -15,6 +15,13 @@ Sentry.init({
   //   SyntaxError: Unexpected end of input from that script (APPXPROMPT-B).
   denyUrls: [/\/[a-f0-9]{16}\/script\.js/, /^app:\/\/browser_declutter/],
 
+  // Injected Android WebView scripts (XBrowser-family). The host runs
+  // execute_auto_fill / needInjectCss through evaluateJavascript, which
+  // shows up as <anonymous> frames, then reads missing bridge globals
+  // xbrowser / swbrowser (APPXPROMPT-J, APPXPROMPT-K). denyUrls cannot
+  // drop those frames.
+  ignoreErrors: [/^(?:sw|x)browser is not defined$/],
+
   beforeSend: (event) => scrubSecrets(event),
   beforeSendTransaction: (event) => scrubSecrets(event),
   beforeBreadcrumb: (crumb) => scrubSecrets(crumb),
